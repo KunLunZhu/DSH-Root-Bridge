@@ -1,8 +1,8 @@
-# DSH Root Bridge v3.5
+# DSH Root Bridge v3.6
 
 **作者：渣男**
 
-**当前版本：v3.5**（v3.3 为首个公开发布版本）
+**当前版本：v3.6**（v3.3 为首个公开发布版本）
 
 给 DSH Go 用的 KernelSU / SukiSU 模块。把 Android root 能力以“单通道、可验证、可回滚”的方式交给 DSH Go 的 proot 环境：**排队执行、超时可回收、文件修改可回滚、只读分区可预演**。刷入即用，系统提示词自动带上 root 规则。
 
@@ -22,7 +22,7 @@
 
 ## 安装
 
-1. 在 KernelSU / SukiSU 中刷入发布包 `DSH-Root-Bridge-v3.5.zip`（见 Releases）。
+1. 在 KernelSU / SukiSU 中刷入发布包 `DSH-Root-Bridge-v3.6.zip`（见 Releases）。
 2. 重启手机。
 3. 启动 DSH Go；如果已经开着，重启一次 DSH Go 引擎。
 4. 验证：
@@ -65,8 +65,15 @@ dsh-root --status JOB_ID            # 查询任务状态
 在 SukiSU 的模块列表中点击「打开」进入（模块内置 `webroot/`，无需额外安装）。
 
 - **通道状态**：显示 WebUI 的 root 身份与 SELinux 上下文、worker / supervisor
-  是否运行、队列通道是否就绪、队列 / 运行中 / 已完成任务数量、默认超时、
+  是否运行、通道目录是否就绪、队列 / 运行中 / 已完成任务数量、默认超时、
   异常日志开关、overlay 条目数与 boot guard 状态。
+- **任务**：列出排队、运行中任务和最近 20 个已完成任务，显示状态、类型、耗时
+  与退出码；点开可查看该任务的 stdout / stderr。支持二次确认清理已完成记录。
+- **Worker 日志**：查看 `/data/adb/dsh-ksu-bridge/worker.log` 最后 8 KB，支持复制。
+- **自动刷新**：默认每 5 秒刷新状态、任务和 Worker 日志，可在设置中关闭；
+  页面切到后台时自动暂停。
+- **复制诊断**：一键复制版本、uid、SELinux 上下文、worker / supervisor 状态、
+  队列数量、超时、Overlay 与日志大小的摘要，便于反馈问题。
 - **测试 Root 通道**：向真实任务队列提交一个测试任务，由 worker 执行
   `id` 和去除末尾 NUL 的 `/proc/self/attr/current` 并返回结果，端到端确认
   队列与 worker 正常。

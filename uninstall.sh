@@ -22,7 +22,7 @@ fi
 
 # Remove the system-prompt plugin and its profile patch entry.
 PATCH="$ROOTFS/root/.dsh/profiles/web/cordis.patch.yml"
-for ver in v3.2 v3.3; do
+for ver in v3.2 v3.3 v3.6; do
   if [ -f "$PATCH" ] && grep -F -x -q "# dsh-root-bridge:$ver:begin" "$PATCH" 2>/dev/null; then
     sed '/^# dsh-root-bridge:'"$ver"':begin$/,/^# dsh-root-bridge:'"$ver"':end$/d' \
       "$PATCH" > "$PATCH.dsh-tmp" 2>/dev/null &&

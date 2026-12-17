@@ -1,7 +1,7 @@
 id=dsh-ksu-bridge
 name=DSH Root Bridge
-version=v3.5
-versionCode=30050
+version=v3.6
+versionCode=30060
 author=渣男
 updateJson=https://raw.githubusercontent.com/KunLunZhu/DSH-Root-Bridge/main/update.json
 description=单 worker 串行 root 通道 + 服务端超时 + 事务式文件修改 + 只读分区 overlay staging + 自动注入系统提示词规则（含禁用 android_shell）+ WebUI 状态/超时/异常日志。
