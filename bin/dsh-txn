@@ -1,0 +1,462 @@
+#!/system/bin/sh
+# Structured, journaled file-change helper. Runs as root from the single worker.
+# All writes happen either as an atomic rename on a writable filesystem, or as
+# a staged file applied by post-fs-data.sh via a bind mount.
+
+PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin
+STATEDIR=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
+TXROOT="$STATEDIR/transactions"
+OVROOT="$STATEDIR/overlay"
+JOB=${1:-}
+
+umask 077
+mkdir -p "$TXROOT" "$OVROOT" 2>/dev/null
+chmod 0700 "$STATEDIR" 2>/dev/null
+
+[ -n "$JOB" ] && [ -d "$JOB" ] || {
+  echo "dsh-txn: missing job directory" >&2
+  exit 2
+}
+
+op=$(cat "$JOB/op" 2>/dev/null)
+raw_target=$(cat "$JOB/target" 2>/dev/null)
+allow_empty=$(cat "$JOB/allow_empty" 2>/dev/null)
+case "$allow_empty" in
+  ''|0) allow_empty=0 ;;
+  1) allow_empty=1 ;;
+  *) echo "dsh-txn: invalid allow_empty flag" >&2; exit 2 ;;
+esac
+
+CLEAN_TMP=""
+TX=""
+TXID=""
+RESOLVED=""
+MODE=""
+OWNER_UID=""
+OWNER_GID=""
+CONTEXT=""
+LINKS=""
+HASH_BEFORE=""
+HASH_AFTER=""
+XATTRS_ORIG=""
+
+err() {
+  printf 'dsh-txn: %s\n' "$*" >&2
+}
+
+fail() {
+  err "$*"
+  exit 1
+}
+
+cleanup_tmp() {
+  if [ -n "$CLEAN_TMP" ]; then
+    rm -f "$CLEAN_TMP" 2>/dev/null
+    CLEAN_TMP=""
+  fi
+}
+trap cleanup_tmp EXIT
+
+hash_file() {
+  hf_h=$(sha256sum "$1" 2>/dev/null | cut -d ' ' -f1)
+  [ "${#hf_h}" -eq 64 ] || return 1
+  case "$hf_h" in
+    *[!0-9a-f]*) return 1 ;;
+  esac
+  printf '%s\n' "$hf_h"
+}
+
+xattrs_of() {
+  getfattr -d "$1" 2>/dev/null | tail -n +2
+}
+
+new_txid() {
+  printf '%s-%s-%s\n' "$(date +%s)" "$$" "${RANDOM:-0}"
+}
+
+resolve_allowed() {
+  ra_raw=$1
+  case "$ra_raw" in
+    /*) ;;
+    *) err "target must be absolute: $ra_raw"; return 1 ;;
+  esac
+  ra_resolved=$(readlink -f "$ra_raw" 2>/dev/null) || {
+    err "cannot resolve target: $ra_raw"
+    return 1
+  }
+  [ -n "$ra_resolved" ] || { err "cannot resolve target: $ra_raw"; return 1; }
+  case "$ra_resolved" in
+    /system|/system/*|/system_ext|/system_ext/*|/product|/product/*|/vendor|/vendor/*|/odm|/odm/*|/apex|/apex/*|/data|/data/*|/sdcard|/sdcard/*|/storage|/storage/*|/cache|/cache/*|/metadata|/metadata/*|/mnt|/mnt/*|/linkerconfig|/linkerconfig/*)
+      ;;
+    *)
+      err "target outside allowed roots: $ra_resolved"
+      return 1
+      ;;
+  esac
+  case "$ra_resolved" in
+    "$STATEDIR"|"$STATEDIR"/*)
+      err "target is inside bridge state: $ra_resolved"
+      return 1
+      ;;
+  esac
+  RESOLVED=$ra_resolved
+  return 0
+}
+
+load_meta() {
+  lm_f=$1
+  MODE=$(stat -c %a "$lm_f" 2>/dev/null) || return 1
+  OWNER_UID=$(stat -c %u "$lm_f" 2>/dev/null) || return 1
+  OWNER_GID=$(stat -c %g "$lm_f" 2>/dev/null) || return 1
+  CONTEXT=$(stat -c %C "$lm_f" 2>/dev/null) || return 1
+  LINKS=$(stat -c %h "$lm_f" 2>/dev/null)
+  case "$MODE$OWNER_UID$OWNER_GID" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  return 0
+}
+
+meta_matches() {
+  mm_f=$1
+  [ "$(stat -c %a "$mm_f" 2>/dev/null)" = "$MODE" ] || return 1
+  [ "$(stat -c %u "$mm_f" 2>/dev/null)" = "$OWNER_UID" ] || return 1
+  [ "$(stat -c %g "$mm_f" 2>/dev/null)" = "$OWNER_GID" ] || return 1
+  [ "$(stat -c %C "$mm_f" 2>/dev/null)" = "$CONTEXT" ] || return 1
+  return 0
+}
+
+apply_meta() {
+  am_f=$1
+  [ "$(stat -c %u "$am_f" 2>/dev/null)" = "$OWNER_UID" ] &&
+    [ "$(stat -c %g "$am_f" 2>/dev/null)" = "$OWNER_GID" ] ||
+    chown "$OWNER_UID:$OWNER_GID" "$am_f" || return 1
+  [ "$(stat -c %a "$am_f" 2>/dev/null)" = "$MODE" ] ||
+    chmod "$MODE" "$am_f" || return 1
+  [ "$(stat -c %C "$am_f" 2>/dev/null)" = "$CONTEXT" ] ||
+    chcon "$CONTEXT" "$am_f" || return 1
+  meta_matches "$am_f"
+}
+
+create_tx() {
+  TXID=$(new_txid)
+  TX="$TXROOT/$TXID"
+  mkdir -p "$TX" 2>/dev/null || return 1
+  chmod 0700 "$TX" 2>/dev/null
+  return 0
+}
+
+write_tx_field() {
+  printf '%s\n' "$2" > "$TX/$1" 2>/dev/null
+}
+
+record_meta() {
+  write_tx_field target "$RESOLVED"
+  write_tx_field op "$op"
+  write_tx_field mode "$MODE"
+  write_tx_field uid "$OWNER_UID"
+  write_tx_field gid "$OWNER_GID"
+  write_tx_field context "$CONTEXT"
+  write_tx_field links "$LINKS"
+  write_tx_field hash_before "$HASH_BEFORE"
+  write_tx_field hash_after "$HASH_AFTER"
+  write_tx_field time "$(date +%s)"
+}
+
+write_status() {
+  printf '%s\n' "$1" > "$TX/status" 2>/dev/null
+}
+
+backup_target() {
+  cp --preserve=motcxa "$RESOLVED" "$TX/backup" 2>/dev/null || return 1
+  bk_hash=$(hash_file "$TX/backup") || return 1
+  [ "$bk_hash" = "$HASH_BEFORE" ] || return 1
+  xattrs_of "$RESOLVED" > "$TX/xattrs.before" 2>/dev/null
+  return 0
+}
+
+restore_backup() {
+  rb_dir=$(dirname "$RESOLVED")
+  rb_tmp=$(mktemp -p "$rb_dir" .dsh-restore.XXXXXX) || return 1
+  CLEAN_TMP=$rb_tmp
+  cp --preserve=motcxa "$TX/backup" "$rb_tmp" 2>/dev/null || return 1
+  sync
+  mv -f "$rb_tmp" "$RESOLVED" 2>/dev/null || return 1
+  CLEAN_TMP=""
+  sync
+  rb_hash=$(hash_file "$RESOLVED") || return 1
+  [ "$rb_hash" = "$HASH_BEFORE" ]
+}
+
+prepare_tmp_copy() {
+  pt_dir=$1
+  pt_payload=$2
+  pt_tmp=$(mktemp -p "$pt_dir" .dsh-txn.XXXXXX) || return 1
+  CLEAN_TMP=$pt_tmp
+  cp --preserve=motcxa "$RESOLVED" "$pt_tmp" 2>/dev/null || return 1
+  cat "$pt_payload" > "$pt_tmp" 2>/dev/null || return 1
+  [ "$(hash_file "$pt_tmp")" = "$HASH_AFTER" ] || return 1
+  apply_meta "$pt_tmp" || return 1
+  [ "$(xattrs_of "$pt_tmp")" = "$XATTRS_ORIG" ] || return 1
+  TMPFILE=$pt_tmp
+  return 0
+}
+
+validate_payload() {
+  vp_file=$1
+  [ -f "$vp_file" ] || fail "payload file is missing"
+  vp_size=$(stat -c %s "$vp_file" 2>/dev/null) || fail "cannot stat payload"
+  case "$vp_size" in
+    ''|*[!0-9]*) fail "invalid payload size" ;;
+  esac
+  [ "$vp_size" -le 134217728 ] || fail "payload is larger than 128 MiB"
+  [ "$allow_empty" -eq 1 ] || [ "$vp_size" -gt 0 ] || fail "empty payload; pass --allow-empty only when intended"
+}
+
+validate_target() {
+  vt_raw=$1
+  resolve_allowed "$vt_raw" || return 1
+  [ -f "$RESOLVED" ] || { err "target is not a regular file: $RESOLVED"; return 1; }
+  load_meta "$RESOLVED" || { err "cannot read target metadata"; return 1; }
+  return 0
+}
+
+ensure_manifest_contains() {
+  em_target=$1
+  em_manifest="$OVROOT/manifest"
+  em_tmp=$(mktemp -p "$OVROOT" .manifest.XXXXXX) || return 1
+  if [ -f "$em_manifest" ]; then
+    grep -F -x -v -e "$em_target" "$em_manifest" > "$em_tmp" 2>/dev/null
+    em_rc=$?
+    [ "$em_rc" -le 1 ] || { rm -f "$em_tmp"; return 1; }
+  fi
+  printf '%s\n' "$em_target" >> "$em_tmp" || { rm -f "$em_tmp"; return 1; }
+  chmod 0600 "$em_tmp" 2>/dev/null
+  mv -f "$em_tmp" "$em_manifest" || { rm -f "$em_tmp"; return 1; }
+  return 0
+}
+
+remove_from_manifest() {
+  rm_target=$1
+  rm_manifest="$OVROOT/manifest"
+  rm_tmp=$(mktemp -p "$OVROOT" .manifest.XXXXXX) || return 1
+  grep -F -x -v -e "$rm_target" "$rm_manifest" > "$rm_tmp" 2>/dev/null
+  rm_rc=$?
+  [ "$rm_rc" -le 1 ] || { rm -f "$rm_tmp"; return 1; }
+  chmod 0600 "$rm_tmp" 2>/dev/null
+  mv -f "$rm_tmp" "$rm_manifest" || { rm -f "$rm_tmp"; return 1; }
+  return 0
+}
+
+do_replace() {
+  validate_target "$raw_target" || exit 1
+  TARGET=$RESOLVED
+  validate_payload "$JOB/payload" || exit 1
+  HASH_BEFORE=$(hash_file "$TARGET") || fail "cannot hash target"
+  HASH_AFTER=$(hash_file "$JOB/payload") || fail "cannot hash payload"
+  XATTRS_ORIG=$(xattrs_of "$TARGET")
+
+  if [ "$HASH_BEFORE" = "$HASH_AFTER" ]; then
+    printf 'status=unchanged\ntarget=%s\nhash=%s\n' "$TARGET" "$HASH_AFTER"
+    exit 0
+  fi
+
+  # Preserve the exact pre-image before touching the target directory.
+  create_tx || fail "cannot create transaction directory"
+  record_meta
+  backup_target || fail "backup/verify failed; target unchanged"
+  write_status "prepared"
+
+  if [ "$LINKS" != "1" ]; then
+    printf 'dsh-txn: warning: target has %s hard links; this replacement changes one directory entry\n' "$LINKS" >&2
+  fi
+
+  TMPFILE=""
+  if ! prepare_tmp_copy "$(dirname "$TARGET")" "$JOB/payload"; then
+    write_status "failed"
+    if [ -z "$CLEAN_TMP" ] && [ -z "$TMPFILE" ]; then
+      err "temp creation or metadata check failed; target unchanged (read-only target? use stage)"
+    else
+      err "temp write or metadata/xattr verification failed; target unchanged"
+    fi
+    exit 1
+  fi
+  write_status "prepared"
+
+  CUR_HASH=$(hash_file "$TARGET") || { write_status "failed"; fail "cannot re-hash target"; }
+  if [ "$CUR_HASH" != "$HASH_BEFORE" ]; then
+    write_status "failed"
+    fail "target changed while transaction was being prepared; no commit"
+  fi
+  if ! meta_matches "$TARGET"; then
+    write_status "failed"
+    fail "target metadata changed while transaction was being prepared; no commit"
+  fi
+
+  sync
+  if ! mv -f "$TMPFILE" "$TARGET" 2>/dev/null; then
+    write_status "failed"
+    fail "atomic rename failed; target unchanged"
+  fi
+  CLEAN_TMP=""
+  TMPFILE=""
+  sync
+
+  POST_HASH=$(hash_file "$TARGET") || { restore_backup; write_status "rolled_back"; fail "post-commit hash failed; restore attempted"; }
+  if [ "$POST_HASH" != "$HASH_AFTER" ] || ! meta_matches "$TARGET" || [ "$(xattrs_of "$TARGET")" != "$XATTRS_ORIG" ]; then
+    if restore_backup; then
+      write_status "rolled_back"
+      fail "post-commit verification failed; restored backup"
+    fi
+    write_status "rollback_failed"
+    fail "post-commit verification failed and restore failed"
+  fi
+
+  write_status "committed"
+  printf 'txid=%s\nop=replace\ntarget=%s\nstatus=committed\nhash_before=%s\nhash_after=%s\nbackup=%s\n' \
+    "$TXID" "$TARGET" "$HASH_BEFORE" "$HASH_AFTER" "$TX/backup"
+  exit 0
+}
+
+do_rollback() {
+  txid=$(cat "$JOB/txid" 2>/dev/null)
+  case "$txid" in
+    ''|*[!A-Za-z0-9._-]*) fail "invalid transaction id" ;;
+  esac
+  TXID=$txid
+  TX="$TXROOT/$TXID"
+  [ -d "$TX" ] || fail "transaction not found: $TXID"
+  target_path=$(cat "$TX/target" 2>/dev/null)
+  [ -n "$target_path" ] || fail "transaction has no target record"
+  resolve_allowed "$target_path" || exit 1
+  TARGET=$RESOLVED
+  op_record=$(cat "$TX/op" 2>/dev/null)
+  status_record=$(cat "$TX/status" 2>/dev/null)
+  [ "$status_record" = "committed" ] || fail "transaction is not committed (status=$status_record)"
+  HASH_BEFORE=$(cat "$TX/hash_before" 2>/dev/null)
+  HASH_AFTER=$(cat "$TX/hash_after" 2>/dev/null)
+  [ -f "$TX/backup" ] || fail "transaction backup is missing"
+  [ "$(hash_file "$TX/backup")" = "$HASH_BEFORE" ] || fail "transaction backup checksum is damaged"
+
+  if [ "$op_record" = "delete" ]; then
+    [ ! -e "$TARGET" ] || fail "target exists again since delete; not overwriting it"
+  else
+    [ -f "$TARGET" ] || fail "target is missing; not overwriting it"
+    cur=$(hash_file "$TARGET") || fail "cannot hash current target"
+    if [ "$cur" = "$HASH_BEFORE" ]; then
+      printf 'txid=%s\nstatus=already_rolled_back\ntarget=%s\n' "$TXID" "$TARGET"
+      exit 0
+    fi
+    [ "$cur" = "$HASH_AFTER" ] || fail "target changed since transaction; not overwriting it"
+  fi
+
+  MODE=$(cat "$TX/mode" 2>/dev/null)
+  OWNER_UID=$(cat "$TX/uid" 2>/dev/null)
+  OWNER_GID=$(cat "$TX/gid" 2>/dev/null)
+  CONTEXT=$(cat "$TX/context" 2>/dev/null)
+  [ -n "$MODE" ] && [ -n "$OWNER_UID" ] && [ -n "$OWNER_GID" ] && [ -n "$CONTEXT" ] || \
+    fail "transaction metadata is incomplete"
+
+  restore_backup || { write_status "rollback_failed"; fail "restore failed"; }
+  write_status "rolled_back"
+  printf 'txid=%s\nop=%s\ntarget=%s\nstatus=rolled_back\nhash_before=%s\nbackup=%s\n' \
+    "$TXID" "$op_record" "$TARGET" "$HASH_BEFORE" "$TX/backup"
+  exit 0
+}
+
+do_delete() {
+  validate_target "$raw_target" || exit 1
+  TARGET=$RESOLVED
+  HASH_BEFORE=$(hash_file "$TARGET") || fail "cannot hash target"
+  HASH_AFTER="deleted"
+  XATTRS_ORIG=$(xattrs_of "$TARGET")
+  create_tx || fail "cannot create transaction directory"
+  record_meta
+  backup_target || fail "backup/verify failed; target unchanged"
+  write_status "prepared"
+  sync
+  if ! rm -f "$TARGET" 2>/dev/null; then
+    write_status "failed"
+    fail "delete failed; target unchanged"
+  fi
+  sync
+  if [ -e "$TARGET" ]; then
+    if restore_backup; then
+      write_status "rolled_back"
+      fail "target still exists after delete; restored backup"
+    fi
+    write_status "rollback_failed"
+    fail "target still exists after delete; restore failed"
+  fi
+  write_status "committed"
+  printf 'txid=%s\nop=delete\ntarget=%s\nstatus=committed\nhash_before=%s\nbackup=%s\n' \
+    "$TXID" "$TARGET" "$HASH_BEFORE" "$TX/backup"
+  exit 0
+}
+
+do_stage() {
+  validate_target "$raw_target" || exit 1
+  TARGET=$RESOLVED
+  validate_payload "$JOB/payload" || exit 1
+  HASH_AFTER=$(hash_file "$JOB/payload") || fail "cannot hash payload"
+  XATTRS_ORIG=$(xattrs_of "$TARGET")
+  OVFILE="$OVROOT/files$TARGET"
+  OVDIR=$(dirname "$OVFILE")
+  mkdir -p "$OVDIR" 2>/dev/null || fail "cannot create overlay directory"
+
+  STAGE_TMP=$(mktemp -p "$OVDIR" .dsh-stage.XXXXXX) || fail "cannot create staging temp"
+  CLEAN_TMP=$STAGE_TMP
+  cp --preserve=motcxa "$TARGET" "$STAGE_TMP" 2>/dev/null || fail "cannot copy target metadata"
+  cat "$JOB/payload" > "$STAGE_TMP" 2>/dev/null || fail "cannot write staged content"
+  [ "$(hash_file "$STAGE_TMP")" = "$HASH_AFTER" ] || fail "staged hash mismatch"
+  apply_meta "$STAGE_TMP" || fail "staged metadata mismatch"
+  [ "$(xattrs_of "$STAGE_TMP")" = "$XATTRS_ORIG" ] || fail "staged xattr mismatch"
+  sync
+  mv -f "$STAGE_TMP" "$OVFILE" 2>/dev/null || fail "cannot place staged file"
+  CLEAN_TMP=""
+  sync
+  ensure_manifest_contains "$TARGET" || fail "cannot update overlay manifest"
+  printf 'op=stage\ntarget=%s\nstatus=staged\nhash_after=%s\nsource=%s\nreboot_required=1\n' \
+    "$TARGET" "$HASH_AFTER" "$OVFILE"
+  exit 0
+}
+
+do_unstage() {
+  resolve_allowed "$raw_target" || exit 1
+  TARGET=$RESOLVED
+  case "$TARGET" in
+    "$OVROOT"/*) fail "invalid target" ;;
+  esac
+  MANIFEST="$OVROOT/manifest"
+  OVFILE="$OVROOT/files$TARGET"
+  [ -f "$MANIFEST" ] || fail "no staged overlay manifest"
+  grep -F -x -q -e "$TARGET" "$MANIFEST" 2>/dev/null || fail "target is not staged: $TARGET"
+  remove_from_manifest "$TARGET" || fail "cannot update overlay manifest"
+
+  UNMOUNTED=0
+  if umount "$TARGET" 2>/dev/null; then
+    UNMOUNTED=1
+  fi
+  rm -f "$OVFILE" 2>/dev/null
+  d=$(dirname "$OVFILE")
+  base="$OVROOT/files"
+  while [ "$d" != "$base" ] && [ "$d" != "/" ] && [ "$d" != "." ]; do
+    rmdir "$d" 2>/dev/null || break
+    d=$(dirname "$d")
+  done
+  sync
+  printf 'op=unstage\ntarget=%s\nstatus=unstaged\nunmounted_now=%s\nreboot_required=%s\n' \
+    "$TARGET" "$UNMOUNTED" "$((1 - UNMOUNTED))"
+  exit 0
+}
+
+case "$op" in
+  replace) do_replace ;;
+  delete) do_delete ;;
+  rollback) do_rollback ;;
+  stage) do_stage ;;
+  unstage) do_unstage ;;
+  *)
+    echo "dsh-txn: unknown operation: $op" >&2
+    exit 2
+    ;;
+esac

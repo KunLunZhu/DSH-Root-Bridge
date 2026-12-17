@@ -1,0 +1,154 @@
+#!/bin/sh
+set -u
+
+LIB=${DSH_ROOT_LIB:-/usr/local/lib/dshroot/lib.sh}
+. "$LIB" || exit 126
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  dsh-apply replace TARGET [--from FILE | stdin] [--allow-empty]
+  dsh-apply delete TARGET
+  dsh-apply stage TARGET [--from FILE | stdin] [--allow-empty]
+  dsh-apply unstage TARGET
+  dsh-apply rollback TXID
+
+TARGET must be an absolute Android path. replace changes a writable file
+atomically. stage creates a systemless bind overlay entry that is applied on
+the next boot. unstage schedules removal and tries to unmount now.
+EOF
+}
+
+if [ ! -d "$dsh_channel" ] || ! dsh_ready; then
+  echo "dsh-apply: root bridge is not ready ($dsh_channel)" >&2
+  exit 126
+fi
+
+[ "$#" -ge 1 ] || { usage; exit 2; }
+op=$1
+shift
+
+allow_empty=0
+from=
+target=
+txid=
+
+case "$op" in
+  replace|stage)
+    [ "$#" -ge 1 ] || { usage; exit 2; }
+    target=$1
+    shift
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --from)
+          [ "$#" -ge 2 ] || { usage; exit 2; }
+          from=$2
+          shift 2
+          ;;
+        --allow-empty)
+          allow_empty=1
+          shift
+          ;;
+        *)
+          echo "dsh-apply: unknown option: $1" >&2
+          exit 2
+          ;;
+      esac
+    done
+    ;;
+  delete|unstage)
+    [ "$#" -eq 1 ] || { usage; exit 2; }
+    target=$1
+    ;;
+  rollback)
+    [ "$#" -eq 1 ] || { usage; exit 2; }
+    txid=$1
+    ;;
+  *)
+    usage
+    exit 2
+    ;;
+esac
+
+case "$op" in
+  replace|stage|delete|unstage)
+    [ -n "$target" ] || { usage; exit 2; }
+    nl='
+'
+    case "$target" in
+      /*) ;;
+      *) echo "dsh-apply: TARGET must be absolute" >&2; exit 2 ;;
+    esac
+    case "$target" in
+      *"$nl"*) echo "dsh-apply: TARGET must not contain a newline" >&2; exit 2 ;;
+    esac
+    ;;
+esac
+
+if [ "$op" = "rollback" ]; then
+  case "$txid" in
+    ''|*[!A-Za-z0-9._-]*) echo "dsh-apply: invalid transaction id" >&2; exit 2 ;;
+  esac
+fi
+
+if [ -n "$from" ] && [ ! -r "$from" ]; then
+  echo "dsh-apply: source file is not readable: $from" >&2
+  exit 2
+fi
+
+timeout=${DSH_ROOT_TIMEOUT:-300}
+case "$timeout" in
+  ''|*[!0-9]*) echo "dsh-apply: DSH_ROOT_TIMEOUT must be an integer" >&2; exit 2 ;;
+esac
+[ "$timeout" -ge 1 ] && [ "$timeout" -le 86400 ] || {
+  echo "dsh-apply: DSH_ROOT_TIMEOUT out of range (1..86400)" >&2
+  exit 2
+}
+
+id=$(dsh_new_id)
+job=$(dsh_begin_job "$id") || {
+  echo "dsh-apply: failed to create job" >&2
+  exit 126
+}
+now=$(date +%s)
+deadline=$((now + timeout))
+
+printf '%s\n' "txn" > "$job/kind" || exit 126
+printf '%s\n' "$op" > "$job/op" || exit 126
+printf '%s\n' "$deadline" > "$job/deadline" || exit 126
+printf '%s\n' "$allow_empty" > "$job/allow_empty" || exit 126
+if [ -n "$target" ]; then
+  printf '%s' "$target" > "$job/target" || exit 126
+fi
+if [ -n "$txid" ]; then
+  printf '%s' "$txid" > "$job/txid" || exit 126
+fi
+
+case "$op" in
+  replace|stage)
+    if [ -n "$from" ]; then
+      cp -- "$from" "$job/payload" || exit 126
+    else
+      cat > "$job/payload" || exit 126
+    fi
+    if [ "$allow_empty" -ne 1 ] && [ ! -s "$job/payload" ]; then
+      echo "dsh-apply: empty payload (use --allow-empty only if intended)" >&2
+      rm -rf "$job"
+      exit 2
+    fi
+    ;;
+esac
+
+dsh_submit_job "$job" "$id" || {
+  rm -rf "$job"
+  echo "dsh-apply: failed to submit job" >&2
+  exit 126
+}
+
+if ! dsh_wait_done "$id" $((timeout + 30)); then
+  echo "dsh-apply: no result yet; job=$id" >&2
+  exit 125
+fi
+
+dsh_emit_result "$id"
+exit $?

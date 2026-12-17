@@ -1,0 +1,18 @@
+#!/system/bin/sh
+if command -v ui_print >/dev/null 2>&1; then
+  ui_print "DSH Root Bridge v3.3: installing"
+fi
+
+if command -v set_perm >/dev/null 2>&1; then
+  set_perm "$MODPATH/service.sh" 0 0 0755
+  set_perm "$MODPATH/dsh-rootd.sh" 0 0 0755
+  set_perm "$MODPATH/watchdog.sh" 0 0 0755
+  set_perm "$MODPATH/boot-confirm.sh" 0 0 0755
+  set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
+  set_perm "$MODPATH/action.sh" 0 0 0755
+  set_perm "$MODPATH/uninstall.sh" 0 0 0755
+  set_perm "$MODPATH/bin/dsh-txn" 0 0 0755
+  set_perm "$MODPATH/client/dsh-root" 0 0 0755
+  set_perm "$MODPATH/client/dsh-apply" 0 0 0755
+  set_perm "$MODPATH/client/lib.sh" 0 0 0644
+fi

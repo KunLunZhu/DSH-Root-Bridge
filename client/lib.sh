@@ -1,0 +1,57 @@
+#!/bin/sh
+# DSH Root Bridge v3 client library.
+# All jobs go through one root-side worker; never submit a second job from here.
+
+dsh_channel="${DSH_ROOT_CHANNEL:-/dev/.dsh-root.v3}"
+dsh_queue="$dsh_channel/queue"
+dsh_running="$dsh_channel/running"
+dsh_done="$dsh_channel/done"
+
+dsh_ready() {
+  [ -d "$dsh_queue" ] && [ -d "$dsh_running" ] && [ -d "$dsh_done" ]
+}
+
+dsh_new_id() {
+  dsh_new_ts=$(date +%s%N 2>/dev/null) || dsh_new_ts=$(date +%s)
+  printf '%s-%s\n' "$dsh_new_ts" "$$"
+}
+
+dsh_begin_job() {
+  dsh_begin_id=$1
+  dsh_begin_dir="$dsh_channel/.new.$dsh_begin_id"
+  (umask 077; mkdir "$dsh_begin_dir") >/dev/null 2>&1 || return 1
+  printf '%s\n' "$dsh_begin_dir"
+}
+
+dsh_submit_job() {
+  dsh_submit_dir=$1
+  dsh_submit_id=$2
+  mv "$dsh_submit_dir" "$dsh_queue/$dsh_submit_id"
+}
+
+dsh_wait_done() {
+  dsh_wait_id=$1
+  dsh_wait_limit=$2
+  dsh_wait_start=$(date +%s)
+  dsh_wait_target="$dsh_done/$dsh_wait_id"
+  while [ ! -f "$dsh_wait_target/rc" ]; do
+    dsh_wait_now=$(date +%s)
+    if [ $((dsh_wait_now - dsh_wait_start)) -ge "$dsh_wait_limit" ]; then
+      return 124
+    fi
+    sleep 0.1
+  done
+  return 0
+}
+
+dsh_emit_result() {
+  dsh_result_id=$1
+  dsh_result_dir="$dsh_done/$dsh_result_id"
+  [ -f "$dsh_result_dir/stdout" ] && cat "$dsh_result_dir/stdout"
+  [ -f "$dsh_result_dir/stderr" ] && cat "$dsh_result_dir/stderr" >&2
+  dsh_result_rc=$(cat "$dsh_result_dir/rc" 2>/dev/null)
+  case "$dsh_result_rc" in
+    ''|*[!0-9]*) dsh_result_rc=125 ;;
+  esac
+  return "$dsh_result_rc"
+}

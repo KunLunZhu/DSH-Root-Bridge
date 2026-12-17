@@ -1,0 +1,69 @@
+#!/bin/sh
+set -u
+
+LIB=${DSH_ROOT_LIB:-/usr/local/lib/dshroot/lib.sh}
+. "$LIB" || exit 126
+
+if [ ! -d "$dsh_channel" ] || ! dsh_ready; then
+  echo "dsh-root: root bridge is not ready ($dsh_channel)" >&2
+  exit 126
+fi
+
+if [ "$#" -ge 1 ] && [ "$1" = "--status" ]; then
+  [ "$#" -eq 2 ] || { echo "usage: dsh-root --status JOB_ID" >&2; exit 2; }
+  id=$2
+  if [ -f "$dsh_done/$id/rc" ]; then
+    dsh_emit_result "$id"
+    exit $?
+  fi
+  if [ -d "$dsh_running/$id" ]; then
+    echo "running: $id" >&2
+    exit 3
+  fi
+  if [ -d "$dsh_queue/$id" ]; then
+    echo "queued: $id" >&2
+    exit 3
+  fi
+  echo "unknown job: $id" >&2
+  exit 2
+fi
+
+timeout=${DSH_ROOT_TIMEOUT:-300}
+case "$timeout" in
+  ''|*[!0-9]*) echo "dsh-root: DSH_ROOT_TIMEOUT must be an integer" >&2; exit 2 ;;
+esac
+[ "$timeout" -ge 1 ] && [ "$timeout" -le 86400 ] || {
+  echo "dsh-root: DSH_ROOT_TIMEOUT out of range (1..86400)" >&2
+  exit 2
+}
+
+id=$(dsh_new_id)
+job=$(dsh_begin_job "$id") || {
+  echo "dsh-root: failed to create job" >&2
+  exit 126
+}
+now=$(date +%s)
+deadline=$((now + timeout))
+
+printf '%s\n' "shell" > "$job/kind" || exit 126
+printf '%s\n' "$deadline" > "$job/deadline" || exit 126
+
+if [ "$#" -gt 0 ]; then
+  printf '%s\n' "$*" > "$job/script" || exit 126
+else
+  cat > "$job/script" || exit 126
+fi
+
+dsh_submit_job "$job" "$id" || {
+  rm -rf "$job"
+  echo "dsh-root: failed to submit job" >&2
+  exit 126
+}
+
+if ! dsh_wait_done "$id" $((timeout + 30)); then
+  echo "dsh-root: no result yet; job=$id" >&2
+  exit 125
+fi
+
+dsh_emit_result "$id"
+exit $?
