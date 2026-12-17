@@ -33,10 +33,12 @@ dsh-root 'id; cat /proc/self/attr/current'
 ```
 
 模块内置 `updateJson`，可在 SukiSU 的模块列表中检查更新；有新版本时只提示，
-由你确认后安装，不会静默升级。发布新版时仓库的 GitHub Actions 会自动清理
-jsDelivr 上的 `update.json` / `CHANGELOG.md` 缓存，避免最长 12 小时的延迟。
+由你确认后安装，不会静默升级。`update.json` 使用 GitHub Raw 地址（缓存 5 分钟），
+避免 jsDelivr 分支地址的 7 天客户端缓存被 SukiSU 的 OkHttp 长期复用。
 SukiSU 只在下拉刷新模块列表时检查更新，且同一次管理器进程内会缓存检查结果；
-如果刚发布后没有看到更新，先强制停止 SukiSU 再重新打开并下拉刷新。
+如果刚发布后没有看到更新，先下拉刷新，必要时强制停止 SukiSU 后重开再刷新。
+升级到 v3.5 前，旧版（v3.3 / v3.4）的更新地址仍指向 jsDelivr；如果管理器里
+一直不出现更新，请到系统设置中清除 SukiSU 的“缓存”（不要清数据），再重新检查。
 
 使用条件：
 

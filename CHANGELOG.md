@@ -5,9 +5,11 @@
 - 修复 WebUI「测试 Root 通道」在 root 正常时仍显示失败：
   - 测试命令不再直接 `exit`，避免杀掉 `ksu.exec` 的 libsu shell 导致 `errno=1`
   - 读取 `/proc/self/attr/current` 时去掉末尾 NUL，并补齐输出换行
-- 更新源继续使用 jsDelivr，新增 GitHub Actions 在 `update.json` / `CHANGELOG.md`
-  变化后自动清理缓存，避免最长 12 小时的发布延迟
-- 文档补充 SukiSU 检查模块更新的触发方式与缓存说明
+- 更新地址改为 `raw.githubusercontent.com`（缓存 5 分钟），避免 jsDelivr 分支地址
+  的 7 天客户端缓存被 SukiSU 的 OkHttp 长期复用
+- 保留 GitHub Actions 清理 jsDelivr 服务端缓存，兼容仍使用旧地址的 v3.3 / v3.4 安装
+- 文档补充 SukiSU 检查模块更新的触发方式与缓存说明；旧版如果一直看不到更新，
+  需要在系统设置中清除 SukiSU 的缓存（不是数据）后重新下拉刷新
 - `module.prop` 版本升为 v3.5（versionCode 30050）
 
 ## v3.4
