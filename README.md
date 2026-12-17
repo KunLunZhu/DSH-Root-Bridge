@@ -216,3 +216,10 @@ profile 重新加载插件。旧会话保留已有上下文，重启后的新会
 - 本模块面向 KernelSU / SukiSU 与默认包名的 DSH Go。
 - 修改启动关键文件前请保留 recovery / 救砖方案；boot guard 只能覆盖
   已经运行到本模块的启动阶段。
+
+## 开发与测试
+
+- `node tests/webui-persistent-shell.test.js`：在同一个持久 shell 中回归测试
+  WebUI 使用的全部 shell 命令，防顶层 `exit` 结束 SukiSU 的持久 shell
+- WebUI 持久 shell 约束、真机验收清单和发布检查见
+  [DEVELOPMENT.md](DEVELOPMENT.md)

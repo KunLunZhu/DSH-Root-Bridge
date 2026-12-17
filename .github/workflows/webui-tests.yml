@@ -1,0 +1,30 @@
+name: WebUI persistent shell test
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'webroot/**'
+      - 'tests/**'
+      - '.github/workflows/webui-tests.yml'
+  pull_request:
+    paths:
+      - 'webroot/**'
+      - 'tests/**'
+      - '.github/workflows/webui-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Run WebUI persistent-shell regression test
+        run: node tests/webui-persistent-shell.test.js
