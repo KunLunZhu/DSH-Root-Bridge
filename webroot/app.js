@@ -344,7 +344,7 @@ ls -1tr "$CHAN/queue" 2>/dev/null | while IFS= read -r jid; do
   [ -L "$d" ] && continue
   list_job queue "$jid" "$d"
   qcount=$((qcount+1))
-  [ "$qcount" -ge 20 ] && break
+  if [ "$qcount" -ge 20 ]; then break; fi
 done
 dcount=0
 ls -1t "$CHAN/done" 2>/dev/null | while IFS= read -r jid; do
@@ -354,8 +354,9 @@ ls -1t "$CHAN/done" 2>/dev/null | while IFS= read -r jid; do
   [ -L "$d" ] && continue
   list_job done "$jid" "$d"
   dcount=$((dcount+1))
-  [ "$dcount" -ge 20 ] && break
+  if [ "$dcount" -ge 20 ]; then break; fi
 done
+exit 0
 `;
 
   const CLEAN_DONE_CMD = `
