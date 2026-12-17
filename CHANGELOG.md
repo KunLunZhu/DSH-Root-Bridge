@@ -1,5 +1,16 @@
 # 更新日志
 
+## v3.4
+
+- 新增模块 WebUI（SukiSU 模块列表「打开」）：
+  - 查看 root 通道状态（worker / supervisor / 队列 / overlay）
+  - 一键测试 Root 通道
+  - 设置默认任务超时（1–86400 秒）
+  - 异常日志开关、查看与清空
+- `dsh-root` / `dsh-apply` 默认超时可读取通道中的持久配置
+- worker 支持按开关记录异常任务日志（失败、超时、输出超限、重启中断）
+- `module.prop` 版本升为 v3.4（versionCode 30040）
+
 ## v3.3（首个公开发布版本）
 
 - 单 worker 串行 root 通道（FIFO），任务超时自动清理进程组

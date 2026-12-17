@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>DSH Root Bridge</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="title-row">
+        <div>
+          <h1 id="moduleTitle">DSH Root Bridge</h1>
+          <div class="sub">KernelSU / SukiSU · 单 worker root 通道</div>
+        </div>
+        <span class="badge" id="versionBadge">v3.4</span>
+      </div>
+    </header>
+
+    <section class="card">
+      <div class="section-head">
+        <h2>通道状态</h2>
+        <button class="btn ghost" id="btnRefresh" type="button">刷新</button>
+      </div>
+      <div class="grid">
+        <div class="stat"><div class="k">Worker</div><div class="v" id="stWorker">—</div></div>
+        <div class="stat"><div class="k">Supervisor</div><div class="v" id="stSupervisor">—</div></div>
+        <div class="stat"><div class="k">队列通道</div><div class="v" id="stReady">—</div></div>
+        <div class="stat"><div class="k">默认任务超时</div><div class="v" id="stTimeout">—</div></div>
+        <div class="stat"><div class="k">异常日志</div><div class="v" id="stErrlog">—</div></div>
+        <div class="stat"><div class="k">Overlay</div><div class="v" id="stOverlay">—</div></div>
+      </div>
+      <div class="meta" id="stMeta">正在读取状态…</div>
+      <div class="meta" id="stCounts"></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn primary" id="btnTest" type="button">测试 Root 通道</button>
+      </div>
+      <pre class="result" id="testResult" hidden></pre>
+    </section>
+
+    <section class="card">
+      <div class="section-head"><h2>设置</h2></div>
+      <div class="setting">
+        <label for="timeoutInput">默认任务超时（秒）</label>
+        <div class="row" style="margin-top:7px">
+          <input id="timeoutInput" type="number" min="1" max="86400" step="1" inputmode="numeric" value="300">
+          <button class="btn" id="btnSaveTimeout" type="button">保存</button>
+        </div>
+        <div class="hint">范围 1–86400 秒，默认 300。保存后对之后通过 <code>dsh-root</code> / <code>dsh-apply</code> 提交的任务生效；环境变量 <code>DSH_ROOT_TIMEOUT</code> 仍会覆盖此设置。</div>
+      </div>
+      <div class="setting row-between">
+        <div>
+          <label for="logToggle">异常日志</label>
+          <div class="hint">开启后记录异常任务（非 0 退出、超时、输出超限、重启中断等）。关闭后不再记录新日志，已有日志保留。</div>
+        </div>
+        <label class="switch" aria-label="异常日志开关">
+          <input id="logToggle" type="checkbox">
+          <span class="slider"></span>
+        </label>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <h2>异常日志</h2>
+        <div class="row">
+          <button class="btn ghost" id="btnLoadLog" type="button">刷新</button>
+          <button class="btn ghost danger" id="btnClearLog" type="button">清空</button>
+        </div>
+      </div>
+      <div class="meta" id="logMeta"></div>
+      <pre id="logPre" class="log">暂无异常日志</pre>
+    </section>
+
+    <footer class="foot">状态与日志由本机 worker 写入；本页面通过 SukiSU WebUI 以 root 身份读取。</footer>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

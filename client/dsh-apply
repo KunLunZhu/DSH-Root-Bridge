@@ -96,7 +96,7 @@ if [ -n "$from" ] && [ ! -r "$from" ]; then
   exit 2
 fi
 
-timeout=${DSH_ROOT_TIMEOUT:-300}
+timeout=$(dsh_timeout_default)
 case "$timeout" in
   ''|*[!0-9]*) echo "dsh-apply: DSH_ROOT_TIMEOUT must be an integer" >&2; exit 2 ;;
 esac

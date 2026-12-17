@@ -25,6 +25,7 @@ LOG="$STATEDIR/worker.log"
 CURRENT_PGID=""
 JOB_FILE_LIMIT_KB=${DSH_ROOT_FILE_LIMIT_KB:-524288}
 MAX_OUTPUT_BYTES=${DSH_ROOT_MAX_OUTPUT_BYTES:-8388608}
+ERROR_LOG_LIMIT_BYTES=${DSH_ROOT_ERROR_LOG_BYTES:-262144}
 
 mkdir -p "$STATEDIR" 2>/dev/null
 chmod 0700 "$STATEDIR" 2>/dev/null
@@ -32,6 +33,59 @@ exec >> "$LOG" 2>&1
 
 log_msg() {
   printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
+}
+
+error_log_enabled() {
+  [ -f "$STATEDIR/config/error-log" ] || return 1
+  [ "$(cat "$STATEDIR/config/error-log" 2>/dev/null)" = "1" ]
+}
+
+append_error_log() {
+  al_reason=$1
+  al_jobdir=$2
+  al_rc=$3
+  error_log_enabled || return 0
+  [ -n "$al_jobdir" ] && [ -d "$al_jobdir" ] || return 0
+  al_file="$STATEDIR/error.log"
+  al_size=$(stat -c %s "$al_file" 2>/dev/null)
+  case "$al_size" in
+    ''|*[!0-9]*) al_size=0 ;;
+  esac
+  if [ "$al_size" -ge "$ERROR_LOG_LIMIT_BYTES" ]; then
+    mv -f "$al_file" "$al_file.1" 2>/dev/null
+  fi
+  al_kind=$(head -n 1 "$al_jobdir/kind" 2>/dev/null)
+  [ -n "$al_kind" ] || al_kind=unknown
+  al_cmd=""
+  if [ "$al_kind" = "shell" ]; then
+    al_cmd=$(head -c 300 "$al_jobdir/script" 2>/dev/null | tr '\n\t\r' '   ')
+  elif [ "$al_kind" = "txn" ]; then
+    al_op=$(head -n 1 "$al_jobdir/op" 2>/dev/null)
+    al_target=$(head -c 200 "$al_jobdir/target" 2>/dev/null | tr '\n\t\r' '   ')
+    al_cmd="op=$al_op target=$al_target"
+  fi
+  al_err=$(tail -c 300 "$al_jobdir/stderr" 2>/dev/null | tr '\n\t\r' '   ')
+  al_started=$(cat "$al_jobdir/started" 2>/dev/null)
+  al_ended=$(cat "$al_jobdir/ended" 2>/dev/null)
+  al_dur="?"
+  case "$al_started" in
+    ''|*[!0-9]*) ;;
+    *)
+      case "$al_ended" in
+        ''|*[!0-9]*) al_ended=$(date +%s) ;;
+      esac
+      al_dur=$((al_ended - al_started))
+      [ "$al_dur" -ge 0 ] 2>/dev/null || al_dur=0
+      ;;
+  esac
+  {
+    printf '%s job=%s kind=%s rc=%s reason=%s duration=%ss\n' \
+      "$(date '+%Y-%m-%d %H:%M:%S')" "${al_jobdir##*/}" "$al_kind" "$al_rc" "$al_reason" "$al_dur"
+    [ -n "$al_cmd" ] && printf '  cmd: %s\n' "$al_cmd"
+    [ -n "$al_err" ] && printf '  stderr: %s\n' "$al_err"
+  } >> "$al_file" 2>/dev/null
+  chmod 0600 "$al_file" 2>/dev/null
+  return 0
 }
 
 cleanup_on_exit() {
@@ -199,6 +253,7 @@ recover_stale() {
     esac
     printf '%s\n' "126" > "$job/rc"
     printf '%s\n' "dsh-root: worker restarted before execution; job was not run" >> "$job/stderr"
+    append_error_log "worker_restart_queued" "$job" "126"
     move_to_done "$job"
   done
 
@@ -219,6 +274,7 @@ recover_stale() {
     esac
     printf '%s\n' "125" > "$job/rc"
     printf '%s\n' "dsh-root: worker restarted while this job was running; state is unknown" >> "$job/stderr"
+    append_error_log "worker_restart_running" "$job" "125"
     move_to_done "$job"
   done
 }
@@ -229,6 +285,7 @@ finish_bad_job() {
   bad_msg=$3
   printf '%s\n' "$bad_rc" > "$bad_job/rc"
   printf '%s\n' "$bad_msg" >> "$bad_job/stderr"
+  append_error_log "invalid_job" "$bad_job" "$bad_rc"
   mv "$bad_job" "$DONE/${bad_job##*/}" 2>/dev/null || rm -rf "$bad_job"
 }
 
@@ -299,6 +356,7 @@ run_job() {
   if [ "$deadline" -le "$now" ]; then
     printf '%s\n' "124" > "$jobdir/rc"
     printf '%s\n' "dsh-root: deadline passed before job started" >> "$jobdir/stderr"
+    append_error_log "expired_before_start" "$jobdir" "124"
     move_to_done "$jobdir"
     return
   fi
@@ -353,6 +411,7 @@ run_job() {
 
   timed_out=0
   output_limited=0
+  output_truncated=0
   while kill -0 "$CURRENT_PGID" 2>/dev/null; do
     if [ "$(date +%s)" -ge "$deadline" ]; then
       timed_out=1
@@ -389,14 +448,29 @@ run_job() {
     trim_output_file "$jobdir/stderr"
     printf '%s\n' "dsh-root: output exceeded ${MAX_OUTPUT_BYTES} bytes; job group terminated" >> "$jobdir/stderr"
   elif output_limit_exceeded "$jobdir"; then
+    output_truncated=1
     trim_output_file "$jobdir/stdout"
     trim_output_file "$jobdir/stderr"
     printf '%s\n' "dsh-root: output exceeded ${MAX_OUTPUT_BYTES} bytes; output truncated, exit status preserved" >> "$jobdir/stderr"
+  else
+    output_truncated=0
   fi
 
   printf '%s\n' "$(date +%s)" > "$jobdir/ended"
   printf '%s\n' "$rc" > "$jobdir/rc"
   log_msg "end job=$id rc=$rc"
+  if [ "$rc" -ne 0 ] || [ "$output_limited" = "1" ] || [ "$output_truncated" = "1" ]; then
+    if [ "$timed_out" = "1" ]; then
+      log_reason=timeout
+    elif [ "$output_limited" = "1" ]; then
+      log_reason=output_limit
+    elif [ "$output_truncated" = "1" ]; then
+      log_reason=output_truncated
+    else
+      log_reason=failed
+    fi
+    append_error_log "$log_reason" "$jobdir" "$rc"
+  fi
   move_to_done "$jobdir"
 }
 

@@ -11,6 +11,19 @@ dsh_ready() {
   [ -d "$dsh_queue" ] && [ -d "$dsh_running" ] && [ -d "$dsh_done" ]
 }
 
+dsh_timeout_default() {
+  dsh_td=${DSH_ROOT_TIMEOUT:-}
+  if [ -z "$dsh_td" ] && [ -r "$dsh_channel/timeout" ]; then
+    dsh_td=$(cat "$dsh_channel/timeout" 2>/dev/null)
+    case "$dsh_td" in
+      ''|*[!0-9]*) dsh_td= ;;
+      *) [ "$dsh_td" -ge 1 ] && [ "$dsh_td" -le 86400 ] || dsh_td= ;;
+    esac
+  fi
+  [ -n "$dsh_td" ] || dsh_td=300
+  printf '%s\n' "$dsh_td"
+}
+
 dsh_new_id() {
   dsh_new_ts=$(date +%s%N 2>/dev/null) || dsh_new_ts=$(date +%s)
   printf '%s-%s\n' "$dsh_new_ts" "$$"

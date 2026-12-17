@@ -1,8 +1,8 @@
-# DSH Root Bridge v3.3
+# DSH Root Bridge v3.4
 
 **作者：渣男**
 
-**首个公开发布版本：v3.3**
+**当前版本：v3.4**（v3.3 为首个公开发布版本）
 
 给 DSH Go 用的 KernelSU / SukiSU 模块。把 Android root 能力以“单通道、可验证、可回滚”的方式交给 DSH Go 的 proot 环境：**排队执行、超时可回收、文件修改可回滚、只读分区可预演**。刷入即用，系统提示词自动带上 root 规则。
 
@@ -22,7 +22,7 @@
 
 ## 安装
 
-1. 在 KernelSU / SukiSU 中刷入发布包 `DSH-Root-Bridge-v3.3.zip`（见 Releases）。
+1. 在 KernelSU / SukiSU 中刷入发布包 `DSH-Root-Bridge-v3.4.zip`（见 Releases）。
 2. 重启手机。
 3. 启动 DSH Go；如果已经开着，重启一次 DSH Go 引擎。
 4. 验证：
@@ -51,8 +51,26 @@ dsh-root --status JOB_ID            # 查询任务状态
 ```
 
 - 非交互通道，无 TTY；命令结束后一次性返回输出。
-- 默认超时 300 秒，可用 `DSH_ROOT_TIMEOUT` 调整（1..86400）。
+- 默认超时 300 秒：可在模块 WebUI 设置持久默认值，也可用环境变量
+  `DSH_ROOT_TIMEOUT` 临时覆盖（1..86400，环境变量优先）。
 - `--status`：返回 3 表示任务仍在排队或运行，返回 2 表示未知任务。
+
+## 模块 WebUI
+
+在 SukiSU 的模块列表中点击「打开」进入（模块内置 `webroot/`，无需额外安装）。
+
+- **通道状态**：显示 WebUI 的 root 身份与 SELinux 上下文、worker / supervisor
+  是否运行、队列通道是否就绪、队列 / 运行中 / 已完成任务数量、默认超时、
+  异常日志开关、overlay 条目数与 boot guard 状态。
+- **测试 Root 通道**：向真实任务队列提交一个测试任务，由 worker 执行
+  `id; cat /proc/self/attr/current` 并返回结果，端到端确认队列与 worker 正常。
+- **默认任务超时**：设置 1–86400 秒，保存到通道目录的 `timeout` 文件。
+  之后 `dsh-root` / `dsh-apply` 在没有显式设置 `DSH_ROOT_TIMEOUT` 时使用它。
+- **异常日志开关**：默认关闭。开启后 worker 会把退出码非 0、超时、输出超限、
+  重启中断等异常任务记录到 `/data/adb/dsh-ksu-bridge/error.log`；关闭后不再
+  记录新日志，已有日志保留。页面可查看（最后 8 KB）和清空日志。
+  日志包含任务命令或操作摘要以及 stderr 片段（均有截断），可能包含敏感信息；
+  单个日志超过约 256 KiB 后轮转为 `error.log.1`。
 
 ## 修改系统文件：dsh-apply
 
@@ -149,11 +167,15 @@ profile 重新加载插件。旧会话保留已有上下文，重启后的新会
 | `DSH_ROOT_TIMEOUT` | `300` | 任务超时秒数（1..86400） |
 | `DSH_ROOT_MAX_OUTPUT_BYTES` | `8388608` | stdout / stderr 各自的大小上限（8 MiB） |
 | `DSH_ROOT_FILE_LIMIT_KB` | `524288` | 普通任务执行时 `ulimit -f` 的值（约 256 MiB） |
+| `DSH_ROOT_ERROR_LOG_BYTES` | `262144` | 异常日志轮转阈值（约 256 KiB） |
 | `DSH_ROOT_STATEDIR` | `/data/adb/dsh-ksu-bridge` | 状态、事务、overlay、日志目录 |
 | `DSH_ROOT_CHANNEL_NAME` | `.dsh-root.v3` | app 私有目录下的队列通道名 |
 
 - 状态目录：`/data/adb/dsh-ksu-bridge/`，日志为 `service.log`、
   `worker.log`、`watchdog.log`，overlay 日志为 `overlay/boot.log`。
+- 默认超时配置：通道目录下的 `timeout`（WebUI 写入）；异常日志开关：
+  `/data/adb/dsh-ksu-bridge/config/error-log`（`1` 开启、`0` 关闭）；
+  异常日志：`/data/adb/dsh-ksu-bridge/error.log`。
 - DSH rootfs 内的客户端：`/usr/local/bin/dsh-root`、`/usr/local/bin/dsh-apply`，
   库文件：`/usr/local/lib/dshroot/lib.sh`。
 - KernelSU 模块页的 action 按钮可直接查看 supervisor、overlay 条目和
