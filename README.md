@@ -32,6 +32,9 @@ dsh-root 'id; cat /proc/self/attr/current'
 # uid=0(root) ... context=u:r:ksu:s0
 ```
 
+模块内置 `updateJson`，可在 SukiSU 的模块列表中检查更新；有新版本时只提示，
+由你确认后安装，不会静默升级。
+
 使用条件：
 
 - KernelSU / SukiSU 环境（自带 busybox）。
