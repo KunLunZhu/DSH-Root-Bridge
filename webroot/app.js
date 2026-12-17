@@ -135,7 +135,7 @@ Q="$CHAN/queue/$JOB"
 mkdir -p "$NEW" 2>/dev/null || { echo 'STATUS=ERROR'; echo '无法创建测试任务目录'; exit 1; }
 printf '%s\\n' 'shell' > "$NEW/kind" || exit 1
 printf '%s\\n' "$(( $(date +%s) + 10 ))" > "$NEW/deadline" || exit 1
-printf '%s\\n' 'id; cat /proc/self/attr/current' > "$NEW/script" || exit 1
+printf '%s\\n' 'id; tr -d "\\0" < /proc/self/attr/current' > "$NEW/script" || exit 1
 mv "$NEW" "$Q" 2>/dev/null || { rm -rf "$NEW"; echo 'STATUS=ERROR'; echo '无法提交测试任务'; exit 1; }
 i=0
 while [ ! -f "$CHAN/done/$JOB/rc" ] && [ "$i" -lt 120 ]; do
@@ -153,9 +153,12 @@ echo "JOB=$JOB"
 echo "RC=$RC"
 echo '--- stdout ---'
 cat "$CHAN/done/$JOB/stdout" 2>/dev/null
+echo
 echo '--- stderr ---'
 cat "$CHAN/done/$JOB/stderr" 2>/dev/null
-exit "$RC"
+echo
+# 必须用子 shell：直接 exit 会杀掉 ksu.exec 的 libsu shell，导致 errno 变成 1
+(exit "$RC")
 `;
 
   const LOG_CMD = `

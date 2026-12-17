@@ -1,0 +1,26 @@
+name: Purge jsDelivr cache
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - update.json
+      - CHANGELOG.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Purge update.json and CHANGELOG.md
+        run: |
+          set -euo pipefail
+          for path in update.json CHANGELOG.md; do
+            echo "Purging ${path}"
+            curl -fsS "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main/${path}"
+            echo
+          done

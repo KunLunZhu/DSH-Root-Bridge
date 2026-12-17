@@ -1,5 +1,15 @@
 # 更新日志
 
+## v3.5
+
+- 修复 WebUI「测试 Root 通道」在 root 正常时仍显示失败：
+  - 测试命令不再直接 `exit`，避免杀掉 `ksu.exec` 的 libsu shell 导致 `errno=1`
+  - 读取 `/proc/self/attr/current` 时去掉末尾 NUL，并补齐输出换行
+- 更新源继续使用 jsDelivr，新增 GitHub Actions 在 `update.json` / `CHANGELOG.md`
+  变化后自动清理缓存，避免最长 12 小时的发布延迟
+- 文档补充 SukiSU 检查模块更新的触发方式与缓存说明
+- `module.prop` 版本升为 v3.5（versionCode 30050）
+
 ## v3.4
 
 - 新增模块 WebUI（SukiSU 模块列表「打开」）：

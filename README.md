@@ -1,8 +1,8 @@
-# DSH Root Bridge v3.4
+# DSH Root Bridge v3.5
 
 **作者：渣男**
 
-**当前版本：v3.4**（v3.3 为首个公开发布版本）
+**当前版本：v3.5**（v3.3 为首个公开发布版本）
 
 给 DSH Go 用的 KernelSU / SukiSU 模块。把 Android root 能力以“单通道、可验证、可回滚”的方式交给 DSH Go 的 proot 环境：**排队执行、超时可回收、文件修改可回滚、只读分区可预演**。刷入即用，系统提示词自动带上 root 规则。
 
@@ -22,7 +22,7 @@
 
 ## 安装
 
-1. 在 KernelSU / SukiSU 中刷入发布包 `DSH-Root-Bridge-v3.4.zip`（见 Releases）。
+1. 在 KernelSU / SukiSU 中刷入发布包 `DSH-Root-Bridge-v3.5.zip`（见 Releases）。
 2. 重启手机。
 3. 启动 DSH Go；如果已经开着，重启一次 DSH Go 引擎。
 4. 验证：
@@ -33,7 +33,10 @@ dsh-root 'id; cat /proc/self/attr/current'
 ```
 
 模块内置 `updateJson`，可在 SukiSU 的模块列表中检查更新；有新版本时只提示，
-由你确认后安装，不会静默升级。
+由你确认后安装，不会静默升级。发布新版时仓库的 GitHub Actions 会自动清理
+jsDelivr 上的 `update.json` / `CHANGELOG.md` 缓存，避免最长 12 小时的延迟。
+SukiSU 只在下拉刷新模块列表时检查更新，且同一次管理器进程内会缓存检查结果；
+如果刚发布后没有看到更新，先强制停止 SukiSU 再重新打开并下拉刷新。
 
 使用条件：
 
@@ -63,7 +66,8 @@ dsh-root --status JOB_ID            # 查询任务状态
   是否运行、队列通道是否就绪、队列 / 运行中 / 已完成任务数量、默认超时、
   异常日志开关、overlay 条目数与 boot guard 状态。
 - **测试 Root 通道**：向真实任务队列提交一个测试任务，由 worker 执行
-  `id; cat /proc/self/attr/current` 并返回结果，端到端确认队列与 worker 正常。
+  `id` 和去除末尾 NUL 的 `/proc/self/attr/current` 并返回结果，端到端确认
+  队列与 worker 正常。
 - **默认任务超时**：设置 1–86400 秒，保存到通道目录的 `timeout` 文件。
   之后 `dsh-root` / `dsh-apply` 在没有显式设置 `DSH_ROOT_TIMEOUT` 时使用它。
 - **异常日志开关**：默认关闭。开启后 worker 会把退出码非 0、超时、输出超限、
