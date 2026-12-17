@@ -271,6 +271,7 @@ echo "servicelogsize=$SS"
 `;
 
   const TEST_CMD = `
+(
 CHAN='${CHAN}'
 if [ ! -d "$CHAN/queue" ] || [ ! -d "$CHAN/done" ]; then
   echo 'STATUS=NO_CHANNEL'
@@ -309,9 +310,11 @@ echo
 rm -rf "$CHAN/done/$JOB" 2>/dev/null
 # 必须用子 shell：直接 exit 会杀掉 ksu.exec 的 libsu shell，导致 errno 变成 1
 (exit "$RC")
+)
 `;
 
   const TASK_CMD = `
+(
 CHAN='${CHAN}'
 echo "NOW=$(date +%s)"
 echo "QUEUE=$(ls -1 "$CHAN/queue" 2>/dev/null | wc -l)"
@@ -357,6 +360,7 @@ ls -1t "$CHAN/done" 2>/dev/null | while IFS= read -r jid; do
   if [ "$dcount" -ge 20 ]; then break; fi
 done
 exit 0
+)
 `;
 
   const CLEAN_DONE_CMD = `
@@ -391,6 +395,7 @@ rm -f "$STATE/error.log" "$STATE/error.log.1"
 
   function buildTaskDetailCmd(id, tag) {
     return `
+(
 CHAN='${CHAN}'
 JOB='${id}'
 STATUS='missing'
@@ -418,11 +423,13 @@ echo
 echo '${tag}:ERR'
 tail -c 65536 "$DIR/stderr" 2>/dev/null
 echo
+)
 `;
   }
 
   function buildSaveTimeoutCmd(value) {
     return `
+(
 T='${value}'
 CHAN='${CHAN}'
 case "$T" in
@@ -435,18 +442,21 @@ printf '%s\\n' "$T" > "$TMP" 2>/dev/null || { echo '写入超时配置失败' >&
 chmod 0644 "$TMP" 2>/dev/null
 mv -f "$TMP" "$CHAN/timeout" 2>/dev/null || { rm -f "$TMP"; echo '写入超时配置失败' >&2; exit 1; }
 echo "saved=$T"
+)
 `;
   }
 
   function buildLogToggleCmd(enabled) {
     const value = enabled ? '1' : '0';
     return `
+(
 STATE='${STATE}'
 mkdir -p "$STATE/config" 2>/dev/null || { echo '无法创建配置目录' >&2; exit 1; }
 chmod 0700 "$STATE/config" 2>/dev/null
 printf '%s\\n' '${value}' > "$STATE/config/error-log" 2>/dev/null || { echo '写入开关失败' >&2; exit 1; }
 chmod 0600 "$STATE/config/error-log" 2>/dev/null
 echo "enabled=${value}"
+)
 `;
   }
 
@@ -648,7 +658,12 @@ echo "enabled=${value}"
     const metaEl = $('taskMeta');
     try {
       const r = await ksuExec(TASK_CMD);
-      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      if (r.errno !== 0) {
+        const detail = [r.stderr.trim(), r.stdout.trim().slice(0, 300)]
+          .filter(Boolean)
+          .join(' | ');
+        throw new Error('exit ' + r.errno + (detail ? '：' + detail : ''));
+      }
       const parsed = parseTaskList(r.stdout);
       lastTaskCounts = parsed.meta;
       renderTaskList(parsed.rows, parsed.meta);

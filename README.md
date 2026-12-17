@@ -1,8 +1,8 @@
-# DSH Root Bridge v3.6.1
+# DSH Root Bridge v3.6.3
 
 **作者：渣男**
 
-**当前版本：v3.6.1**（v3.3 为首个公开发布版本）
+**当前版本：v3.6.3**（v3.3 为首个公开发布版本）
 
 给 DSH Go 用的 KernelSU / SukiSU 模块。把 Android root 能力以“单通道、可验证、可回滚”的方式交给 DSH Go 的 proot 环境：**排队执行、超时可回收、文件修改可回滚、只读分区可预演**。刷入即用，系统提示词自动带上 root 规则。
 
@@ -22,7 +22,7 @@
 
 ## 安装
 
-1. 在 KernelSU / SukiSU 中刷入发布包 `DSH-Root-Bridge-v3.6.1.zip`（见 Releases）。
+1. 在 KernelSU / SukiSU 中刷入发布包 `DSH-Root-Bridge-v3.6.3.zip`（见 Releases）。
 2. 重启手机。
 3. 启动 DSH Go；如果已经开着，重启一次 DSH Go 引擎。
 4. 验证：

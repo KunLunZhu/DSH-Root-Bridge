@@ -1,5 +1,15 @@
 # 更新日志
 
+## v3.6.3
+
+- 修复 WebUI「任务」面板再次显示“读取任务失败：exit 1”的问题：
+  SukiSU WebUI 的 `ksu.exec` 复用同一个 root shell，脚本中的顶层 `exit` 会结束该
+  shell，导致结果码变成 1；现在 WebUI 的 shell 脚本统一放在子 shell 中执行
+- 读取任务失败时显示 errno 与 stderr / stdout 摘要，便于定位真机环境差异
+- WebUI 资源引用带上版本号查询参数，避免 WebView 缓存旧脚本
+- WebUI 版本显示升至 v3.6.3
+- `module.prop` 版本升为 v3.6.3（versionCode 30063）
+
 ## v3.6.1
 
 - 修复 WebUI「任务」面板在已完成任务少于 20 条时显示“读取任务失败：exit 1”的问题：
