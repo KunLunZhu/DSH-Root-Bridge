@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#f7f5ff">
+  <meta name="theme-color" content="#fbfaff">
   <title>DSH Root Bridge</title>
   <script>
     (function () {
@@ -17,7 +17,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=3.8.2">
+  <link rel="stylesheet" href="style.css?v=3.8.3">
 </head>
 <body>
   <div class="wrap">
@@ -35,7 +35,7 @@
           <h1 id="moduleTitle">DSH Root Bridge</h1>
           <p class="sub">排队执行 · 可验证 · 可回滚</p>
         </div>
-        <span class="badge" id="versionBadge">v3.8.2</span>
+        <span class="badge" id="versionBadge">v3.8.3</span>
       </div>
     </header>
 
@@ -55,14 +55,56 @@
             <button class="btn ghost danger" id="btnRestart" type="button">重启后台</button>
           </div>
         </div>
-        <div class="grid">
-          <div class="stat"><div class="k">后台执行器</div><div class="v" id="stWorker">—</div></div>
-          <div class="stat"><div class="k">自动守护</div><div class="v" id="stSupervisor">—</div></div>
-          <div class="stat"><div class="k">root 通道</div><div class="v" id="stReady">—</div></div>
-          <div class="stat"><div class="k">自动加速</div><div class="v" id="stChroot">—</div></div>
-          <div class="stat"><div class="k">命令超时</div><div class="v" id="stTimeout">—</div></div>
-          <div class="stat"><div class="k">异常记录</div><div class="v" id="stErrlog">—</div></div>
-          <div class="stat"><div class="k">暂存修改</div><div class="v" id="stOverlay">—</div></div>
+        <div class="status-list">
+          <div class="stat status-row">
+            <span class="row-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.4-6 4.2 12L16 12h5"></path></svg>
+            </span>
+            <span class="k">后台执行器</span>
+            <span class="v" id="stWorker">—</span>
+          </div>
+          <div class="stat status-row">
+            <span class="row-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.2 2.9 8 7 10 4.1-2 7-5.8 7-10V6l-7-3z"></path><path d="m9 12 2 2 4-4"></path></svg>
+            </span>
+            <span class="k">自动守护</span>
+            <span class="v" id="stSupervisor">—</span>
+          </div>
+          <div class="stat status-row">
+            <span class="row-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="4"></rect><path d="m7.5 9.5 3 2.5-3 2.5"></path><path d="M13 14.5h3.5"></path></svg>
+            </span>
+            <span class="k">root 通道</span>
+            <span class="v" id="stReady">—</span>
+          </div>
+          <div class="stat status-row">
+            <span class="row-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3 5 13h5l-1 8 9-12h-6l1-6z"></path></svg>
+            </span>
+            <span class="k">自动加速</span>
+            <span class="v" id="stChroot">—</span>
+          </div>
+          <div class="stat status-row">
+            <span class="row-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 7.5V12l3 1.8"></path></svg>
+            </span>
+            <span class="k">命令超时</span>
+            <span class="v" id="stTimeout">—</span>
+          </div>
+          <div class="stat status-row">
+            <span class="row-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h7l4 4V20H7z"></path><path d="M14 3.5V8h4"></path><path d="M12 11v4"></path><circle cx="12" cy="17" r=".6" fill="currentColor" stroke="none"></circle></svg>
+            </span>
+            <span class="k">异常记录</span>
+            <span class="v" id="stErrlog">—</span>
+          </div>
+          <div class="stat status-row">
+            <span class="row-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5z"></path><path d="m3 13 9 5 9-5"></path></svg>
+            </span>
+            <span class="k">暂存修改</span>
+            <span class="v" id="stOverlay">—</span>
+          </div>
         </div>
         <div class="meta-stack">
           <div class="meta" id="stMeta" aria-live="polite">正在读取状态…</div>
@@ -378,6 +420,6 @@
     </button>
   </nav>
 
-  <script src="app.js?v=3.8.2"></script>
+  <script src="app.js?v=3.8.3"></script>
 </body>
 </html>

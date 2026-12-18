@@ -195,7 +195,7 @@
     const dark = themePreference === 'dark' || (themePreference === 'system' && systemDark);
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', dark ? '#11162a' : '#f7f5ff');
+    if (meta) meta.setAttribute('content', dark ? '#17162b' : '#fbfaff');
     document.querySelectorAll('.theme-option').forEach((btn) => {
       const active = btn.dataset.themeChoice === themePreference;
       btn.classList.toggle('active', active);
@@ -842,9 +842,12 @@ echo "enabled=${value}"
     const logToggle = $('logToggle');
     if (logToggle && !logToggle.disabled) logToggle.checked = on('errlog');
     const meta = $('stMeta');
-    meta.textContent = 'WebUI: uid=' + (data.uid || '?') +
-      ' · ' + (data.ctx || '未知上下文') + ' · boot_completed=' + (data.boot || '?');
+    const coreOk = on('worker') && on('supervisor') && on('ready');
+    meta.textContent = coreOk
+      ? '后台服务运行正常，可以放心使用'
+      : '后台服务未完全就绪，可点右上角「重启后台」';
     meta.classList.remove('error');
+    meta.classList.toggle('warn', !coreOk);
     $('stCounts').textContent = '队列 ' + (data.queue || '0') +
       ' · 运行中 ' + (data.running || '0') + ' · 已完成 ' + (data.done || '0');
     lastStatusAt = nowLabel();
@@ -869,6 +872,7 @@ echo "enabled=${value}"
       const meta = $('stMeta');
       meta.textContent = '读取状态失败：' + describeError(err) + '（状态已过期）';
       meta.classList.add('error');
+      meta.classList.remove('warn');
       $('stCounts').textContent = '';
       $('stUpdated').textContent = lastStatusAt ? '上次成功更新 ' + lastStatusAt : '尚未成功读取';
     } finally {
