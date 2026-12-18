@@ -4,43 +4,111 @@
 # chroot cannot resolve that private target. Before a chroot job we replace
 # each such symlink with a real hard link to the backing file (atomic rename),
 # which preserves POSIX hard-link semantics for both proot and chroot.
+#
+# The rootfs is large, so a full scan is cached in a marker file. New links
+# also update metadata under runtime/tawcroot/link; any entry newer than the
+# marker invalidates the cache. The cache is force-refreshed after 10 minutes
+# as a safety net.
+
+PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 ROOTFS=${1:-}
 APP_UID=${2:-}
 APP_GID=${3:-}
+MARKER=${4:-${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}/fake-links.marker}
 [ -n "$ROOTFS" ] && [ -d "$ROOTFS" ] || exit 0
 ROOTFS=${ROOTFS%/}
 PARENT=${ROOTFS%/*}
 BACK="$PARENT/tawcroot/link"
 [ -d "$BACK" ] || exit 0
 
-FIND=/system/bin/find
+FIND=${DSH_FIND:-/system/bin/find}
+CACHE_TTL=${DSH_FAKE_LINKS_TTL:-600}
 TAB=$(printf '\t')
 
-$FIND "$ROOTFS" -xdev -type l -printf '%l\t%p\n' 2>/dev/null |
-while IFS="$TAB" read -r target path; do
-  case "$target" in
-    tawcroot:link:*) ;;
-    *) continue ;;
+fix_from_list() {
+  while IFS="$TAB" read -r link_target link_path; do
+    case "$link_target" in
+      tawcroot:link:*) ;;
+      *) continue ;;
+    esac
+    link_id=${link_target#tawcroot:link:}
+    case "$link_id" in
+      ''|*[!A-Za-z0-9._-]*) continue ;;
+    esac
+    link_backing="$BACK/$link_id"
+    [ -f "$link_backing" ] || continue
+    link_tmp="${link_path}.dshfix.$$"
+    rm -f "$link_tmp" 2>/dev/null
+    if ln "$link_backing" "$link_tmp" 2>/dev/null && mv -f "$link_tmp" "$link_path" 2>/dev/null; then
+      continue
+    fi
+    rm -f "$link_tmp" 2>/dev/null
+    # Cross-filesystem fallback; the normal DSH Go layout is on the same data
+    # filesystem, so this path is only a safety net.
+    if cp -p "$link_backing" "$link_tmp" 2>/dev/null; then
+      [ -n "$APP_UID" ] && chown "$APP_UID:$APP_GID" "$link_tmp" 2>/dev/null
+      mv -f "$link_tmp" "$link_path" 2>/dev/null || rm -f "$link_tmp" 2>/dev/null
+    fi
+  done
+}
+
+if [ -n "$MARKER" ] && [ -f "$MARKER" ]; then
+  marker_mtime=$(stat -c %Y "$MARKER" 2>/dev/null)
+  now=$(date +%s)
+  fresh=0
+  case "$marker_mtime" in
+    ''|*[!0-9]*) fresh=0 ;;
+    *)
+      if [ $((now - marker_mtime)) -le "$CACHE_TTL" ]; then
+        fresh=1
+      fi
+      ;;
   esac
-  id=${target#tawcroot:link:}
-  case "$id" in
-    ''|*[!A-Za-z0-9._-]*) continue ;;
-  esac
-  backing="$BACK/$id"
-  [ -f "$backing" ] || continue
-  tmp="${path}.dshfix.$$"
-  rm -f "$tmp" 2>/dev/null
-  if ln "$backing" "$tmp" 2>/dev/null && mv -f "$tmp" "$path" 2>/dev/null; then
-    continue
+  if [ "$fresh" = 1 ]; then
+    # New backing ids change the link directory; new links that reuse an
+    # existing id touch its .cnt sidecar. Normal file writes only change the
+    # backing file's own mtime, which must not invalidate the cache.
+    invalid=0
+    newer=$($FIND "$BACK" -maxdepth 0 -newer "$MARKER" -print -quit 2>/dev/null)
+    [ -n "$newer" ] && invalid=1
+    if [ "$invalid" = 0 ]; then
+      newer=$($FIND "$BACK" -maxdepth 1 -type f -name '*.cnt' -newer "$MARKER" -print -quit 2>/dev/null)
+      [ -n "$newer" ] && invalid=1
+    fi
+    if [ "$invalid" = 0 ]; then
+      exit 0
+    fi
   fi
-  rm -f "$tmp" 2>/dev/null
-  # Cross-filesystem fallback; the normal DSH Go layout is on the same data
-  # filesystem, so this path is only a safety net.
-  if cp -p "$backing" "$tmp" 2>/dev/null; then
-    [ -n "$APP_UID" ] && chown "$APP_UID:$APP_GID" "$tmp" 2>/dev/null
-    mv -f "$tmp" "$path" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+fi
+
+marker_tmp=""
+if [ -n "$MARKER" ]; then
+  mkdir -p "${MARKER%/*}" 2>/dev/null
+  marker_tmp="$MARKER.tmp.$$"
+  if : > "$marker_tmp" 2>/dev/null; then
+    chmod 600 "$marker_tmp" 2>/dev/null
+  else
+    marker_tmp=""
   fi
-done
+fi
+
+TMPBASE=${TMPDIR:-/data/local/tmp}
+link_list=$(mktemp "$TMPBASE/dsh-fake-links.XXXXXX" 2>/dev/null) || link_list=""
+if [ -n "$link_list" ]; then
+  $FIND "$ROOTFS" -xdev -type l -printf '%l\t%p\n' 2>/dev/null > "$link_list"
+  find_rc=$?
+  fix_from_list < "$link_list"
+  rm -f "$link_list" 2>/dev/null
+  if [ "$find_rc" -eq 0 ] && [ -n "$marker_tmp" ]; then
+    mv -f "$marker_tmp" "$MARKER" 2>/dev/null || rm -f "$marker_tmp" 2>/dev/null
+  else
+    rm -f "$marker_tmp" 2>/dev/null
+  fi
+else
+  # No writable temp dir: still fix links, just don't update the cache.
+  $FIND "$ROOTFS" -xdev -type l -printf '%l\t%p\n' 2>/dev/null | fix_from_list
+  rm -f "$marker_tmp" 2>/dev/null
+fi
 
 exit 0

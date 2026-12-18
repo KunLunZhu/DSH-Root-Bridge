@@ -33,6 +33,9 @@ fs.mkdirSync(path.join(chan, 'done'), { recursive: true });
 fs.mkdirSync(path.join(state, 'config'), { recursive: true });
 fs.mkdirSync(path.join(state, 'overlay'), { recursive: true });
 fs.mkdirSync(moddir, { recursive: true });
+const doneHelper = path.join(moddir, 'bin', 'dsh-done-clean');
+fs.mkdirSync(path.dirname(doneHelper), { recursive: true });
+fs.copyFileSync(path.join(repoRoot, 'bin', 'dsh-done-clean'), doneHelper);
 fs.mkdirSync(sleepDir, { recursive: true });
 fs.writeFileSync(path.join(sleepDir, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 fs.writeFileSync(path.join(sleepDir, 'curl'), '#!/bin/sh\nprintf \'{"tag_name":"v9.9.9"}\\n\'\n', { mode: 0o755 });
@@ -218,6 +221,88 @@ async function main() {
       await runExpect(shell, 'save keep failure', badFn('20'), 1);
     });
 
+    await check('save task record retention and size limit', async () => {
+      const keepFn = evalCommandFunction('buildSaveDoneKeepCmd');
+      let out = await runExpect(shell, 'done keep valid', keepFn('100'), 0);
+      assert.match(out, /^saved=100$/m);
+      assert.equal(fs.readFileSync(path.join(state, 'config', 'done-keep'), 'utf8'), '100\n');
+      await runExpect(shell, 'done keep too low', keepFn('19'), 2);
+      await runExpect(shell, 'done keep too high', keepFn('501'), 2);
+      await runExpect(shell, 'done keep invalid', keepFn('abc'), 2);
+      await runExpect(shell, 'done keep set for cleanup test', keepFn('20'), 0);
+
+      const maxFn = evalCommandFunction('buildSaveDoneMaxCmd');
+      out = await runExpect(shell, 'done max valid', maxFn('200'), 0);
+      assert.match(out, /^saved=200$/m);
+      assert.equal(fs.readFileSync(path.join(state, 'config', 'done-max-mb'), 'utf8'), '200\n');
+      await runExpect(shell, 'done max too low', maxFn('19'), 2);
+      await runExpect(shell, 'done max too high', maxFn('2001'), 2);
+      await runExpect(shell, 'done max invalid', maxFn('abc'), 2);
+      await runExpect(shell, 'done max restore', maxFn('200'), 0);
+    });
+
+    await check('task record cleanup keeps the newest jobs', async () => {
+      const doneRoot = path.join(chan, 'done');
+      fs.rmSync(doneRoot, { recursive: true, force: true });
+      fs.mkdirSync(doneRoot, { recursive: true });
+      const base = Math.floor(Date.now() / 1000) - 3600;
+      for (let i = 1; i <= 25; i += 1) {
+        const dir = path.join(doneRoot, 'job-' + String(i).padStart(3, '0'));
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'rc'), '0\n');
+        fs.utimesSync(dir, base + i, base + i);
+      }
+
+      const statsOut = await runExpect(shell, 'done stats', evalTemplate('DONE_STATS_CMD'), 0);
+      assert.match(statsOut, /^count=25$/m);
+      assert.match(statsOut, /^keep=20$/m);
+      assert.match(statsOut, /^max_mb=200$/m);
+
+      const cleanOut = await runExpect(shell, 'done clean', evalTemplate('DONE_CLEAN_CMD'), 0);
+      assert.match(cleanOut, /^deleted=5$/m);
+      assert.match(cleanOut, /^kept=20$/m);
+      const remaining = fs.readdirSync(doneRoot).filter((name) => name.startsWith('job-'));
+      assert.equal(remaining.length, 20);
+      assert.equal(fs.existsSync(path.join(doneRoot, 'job-001')), false);
+      assert.equal(fs.existsSync(path.join(doneRoot, 'job-025')), true);
+
+      const keepFn = evalCommandFunction('buildSaveDoneKeepCmd');
+      await runExpect(shell, 'done keep restore', keepFn('100'), 0);
+      const statsAfter = await runExpect(shell, 'done stats after restore', evalTemplate('DONE_STATS_CMD'), 0);
+      assert.match(statsAfter, /^count=20$/m);
+      assert.match(statsAfter, /^keep=100$/m);
+    });
+
+    await check('task record cleanup enforces the size cap oldest-first', async () => {
+      const doneRoot = path.join(chan, 'done');
+      fs.rmSync(doneRoot, { recursive: true, force: true });
+      fs.mkdirSync(doneRoot, { recursive: true });
+      const base = Math.floor(Date.now() / 1000) - 3600;
+      const megabyte = Buffer.alloc(1024 * 1024, 'x');
+      for (let i = 1; i <= 25; i += 1) {
+        const dir = path.join(doneRoot, 'big-' + String(i).padStart(3, '0'));
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'rc'), '0\n');
+        fs.writeFileSync(path.join(dir, 'stdout'), megabyte);
+        fs.utimesSync(dir, base + i, base + i);
+      }
+      const maxFn = evalCommandFunction('buildSaveDoneMaxCmd');
+      await runExpect(shell, 'done max set for cap test', maxFn('20'), 0);
+
+      const before = await runExpect(shell, 'done size stats', evalTemplate('DONE_STATS_CMD'), 0);
+      const beforeKbMatch = before.match(/^size_kb=(\d+)$/m);
+      assert.ok(beforeKbMatch && Number(beforeKbMatch[1]) > 20 * 1024, 'fixture should exceed the cap');
+      const cleanOut = await runExpect(shell, 'done size clean', evalTemplate('DONE_CLEAN_CMD'), 0);
+      const afterKbMatch = cleanOut.match(/^size_kb=(\d+)$/m);
+      assert.ok(afterKbMatch && Number(afterKbMatch[1]) <= 20 * 1024, 'cleanup should fit under the cap');
+      assert.equal(fs.existsSync(path.join(doneRoot, 'big-001')), false, 'oldest job should be removed first');
+      assert.equal(fs.existsSync(path.join(doneRoot, 'big-025')), true, 'newest job should stay');
+
+      await runExpect(shell, 'done max restore', maxFn('200'), 0);
+      fs.rmSync(doneRoot, { recursive: true, force: true });
+      fs.mkdirSync(doneRoot, { recursive: true });
+    });
+
     await check('log toggle valid and failure paths', async () => {
       const fn = evalCommandFunction('buildLogToggleCmd');
       let out = await runExpect(shell, 'log toggle on', fn(true), 0);
@@ -267,6 +352,8 @@ async function main() {
       assert.match(out, /^accel=1$/m);
       assert.match(out, /^chroot=0$/m);
       assert.match(out, /^keep=20$/m);
+      assert.match(out, /^done_keep=100$/m);
+      assert.match(out, /^done_max_mb=200$/m);
     });
 
     await check('overlay and transaction listings', async () => {

@@ -17,7 +17,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=3.8.3">
+  <link rel="stylesheet" href="style.css?v=3.8.4">
 </head>
 <body>
   <div class="wrap">
@@ -35,7 +35,7 @@
           <h1 id="moduleTitle">DSH Root Bridge</h1>
           <p class="sub">排队执行 · 可验证 · 可回滚</p>
         </div>
-        <span class="badge" id="versionBadge">v3.8.3</span>
+        <span class="badge" id="versionBadge">v3.8.4</span>
       </div>
     </header>
 
@@ -166,7 +166,39 @@
             <button class="chip" type="button" data-keep="20">20 条</button>
             <button class="chip" type="button" data-keep="50">50 条</button>
           </div>
-          <p class="hint">自动只保留最近这么多条已经提交或已回滚的改动备份，更早的会删掉；失败或未完成的备份会留着。保存后可在「维护 → 清理旧备份」立即清理一次。</p>
+          <p class="hint">自动只保留最近这么多条已经提交或已回滚的事务备份，更早的会删掉；失败或未完成的备份会留着。保存后可在「维护 → 清理事务备份」立即清理一次。</p>
+        </div>
+        <div class="setting">
+          <div class="label-row">
+            <label for="doneKeepInput">任务记录最多保留（条）</label>
+            <span class="dirty-flag" id="doneKeepDirty" hidden>未保存</span>
+          </div>
+          <div class="input-line">
+            <input id="doneKeepInput" type="number" min="20" max="500" step="1" inputmode="numeric" value="100">
+            <button class="btn soft" id="btnSaveDoneKeep" type="button">保存</button>
+          </div>
+          <div class="quick-row" aria-label="常用任务保留数量">
+            <button class="chip" type="button" data-done-keep="50">50 条</button>
+            <button class="chip" type="button" data-done-keep="100">100 条</button>
+            <button class="chip" type="button" data-done-keep="200">200 条</button>
+          </div>
+          <p class="hint">已完成的任务只保留最近这么多条，更早的会自动清理；被清掉的任务不能用 <code>dsh-root --status</code> 再查。</p>
+        </div>
+        <div class="setting">
+          <div class="label-row">
+            <label for="doneMaxInput">任务记录最大占用（MB）</label>
+            <span class="dirty-flag" id="doneMaxDirty" hidden>未保存</span>
+          </div>
+          <div class="input-line">
+            <input id="doneMaxInput" type="number" min="20" max="2000" step="1" inputmode="numeric" value="200">
+            <button class="btn soft" id="btnSaveDoneMax" type="button">保存</button>
+          </div>
+          <div class="quick-row" aria-label="常用任务占用上限">
+            <button class="chip" type="button" data-done-max="100">100 MB</button>
+            <button class="chip" type="button" data-done-max="200">200 MB</button>
+            <button class="chip" type="button" data-done-max="500">500 MB</button>
+          </div>
+          <p class="hint">超过占用上限时从最旧的任务开始清理；最近 5 条和 1 分钟内刚结束的任务会保留，避免正在取结果的任务被打断。</p>
         </div>
         <div class="setting row-between">
           <div>
@@ -261,7 +293,7 @@
             <h2>最近改动</h2>
           </div>
           <div class="btn-row">
-            <button class="btn ghost danger" id="btnCleanTxn" type="button">清理旧备份</button>
+            <button class="btn ghost danger" id="btnCleanTxn" type="button">清理事务备份</button>
             <button class="btn ghost" id="btnLoadTxn" type="button">刷新</button>
           </div>
         </div>
@@ -279,6 +311,25 @@
             <div class="meta" id="txnMeta"></div>
           </div>
         </details>
+      </section>
+
+      <section class="card">
+        <div class="section-head">
+          <div class="section-title">
+            <span class="section-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 4h14v16H5z"></path>
+                <path d="M8 8h8"></path><path d="M8 12h8"></path><path d="M8 16h5"></path>
+              </svg>
+            </span>
+            <h2>任务记录</h2>
+          </div>
+          <div class="btn-row">
+            <button class="btn ghost danger" id="btnCleanDone" type="button">清理旧任务记录</button>
+            <button class="btn ghost" id="btnLoadDone" type="button">刷新</button>
+          </div>
+        </div>
+        <div class="meta" id="doneMeta" aria-live="polite">正在读取任务记录…</div>
       </section>
     </div>
 
@@ -353,7 +404,8 @@
             <div class="help-item"><b>异常记录</b><span>失败、超时等任务会写进「日志」，可能包含敏感输出。</span></div>
             <div class="help-item"><b>暂存修改</b><span>用 <code>dsh-apply stage</code> 暂存的文件重启后生效；重启后 600 秒内需要确认，否则自动停用。</span></div>
             <div class="help-item"><b>最近改动</b><span><code>dsh-apply replace/delete</code> 的修改记录；已提交的可以尝试回滚。</span></div>
-            <div class="help-item"><b>改动备份</b><span>默认自动保留最近 20 条已提交或已回滚的改动备份，更早的会清理；失败或未完成的备份会保留。可以在「设置」里改保留数量，也可以在「维护」里手动清理一次。</span></div>
+            <div class="help-item"><b>事务备份</b><span>默认自动保留最近 20 条已提交或已回滚的改动备份，更早的会清理；失败或未完成的备份会保留。可以在「设置」里改保留数量，也可以在「维护」里手动清理一次。</span></div>
+            <div class="help-item"><b>任务记录</b><span><code>dsh-root</code> 执行过的任务会留下命令和环境记录；默认保留最近 100 条、最多 200 MB，可在设置里修改，也能在维护页按当前设置清理一次。</span></div>
           </div>
         </details>
       </section>
@@ -420,6 +472,6 @@
     </button>
   </nav>
 
-  <script src="app.js?v=3.8.3"></script>
+  <script src="app.js?v=3.8.4"></script>
 </body>
 </html>

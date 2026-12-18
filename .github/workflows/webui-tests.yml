@@ -32,3 +32,5 @@ jobs:
         run: node tests/webui-persistent-shell.test.js
       - name: Run accelerator policy test
         run: node tests/accel-policy.test.js
+      - name: Run fake-link cache test
+        run: node tests/fake-links-cache.test.js

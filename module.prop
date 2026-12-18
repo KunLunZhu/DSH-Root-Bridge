@@ -1,7 +1,7 @@
 id=dsh-ksu-bridge
 name=DSH Root Bridge
-version=v3.8.3
-versionCode=30083
+version=v3.8.4
+versionCode=30084
 author=渣男
 updateJson=https://raw.githubusercontent.com/KunLunZhu/DSH-Root-Bridge/main/update.json
 description=让 DSH 用上真正的 root：命令排队、备份回滚、只读分区暂存；装包/构建等重命令自动 Chroot 加速。

@@ -33,6 +33,7 @@ WebUI 的 shell 命令遵守以下规则：
 ```sh
 node tests/webui-persistent-shell.test.js
 node tests/accel-policy.test.js
+node tests/fake-links-cache.test.js
 ```
 
 测试会从 `webroot/app.js` 提取实际的 WebUI shell 命令，在**同一个长期存活的
@@ -41,14 +42,16 @@ node tests/accel-policy.test.js
 - 命令退出码正确，且执行完命令后 shell 仍然存活
 - 状态读取
 - 保存超时（成功与参数非法）
+- 保存任务记录保留条数 / 占用上限（成功与参数非法）
 - 异常日志开关（成功与写入失败）
 - 异常日志读取与清空
 - Overlay 明细与最近事务列表命令
+- 任务记录统计与按保留数量 / 占用上限清理（含保留最近任务、超限时从最旧开始删）
 - 重启通道、检查更新命令的包装
 - 测试 Root 通道命令的超时与通道缺失分支
 
-CI 工作流 `.github/workflows/webui-tests.yml` 会在改动 `webroot/` 或 `tests/`
-时自动运行这个测试。发布涉及 WebUI 的版本前，必须本地跑通。
+CI 工作流 `.github/workflows/webui-tests.yml` 会在改动 `webroot/`、`client/`
+或 `tests/` 时自动运行上述三个测试。发布涉及 WebUI 的版本前，必须本地跑通。
 
 ## 真机验收清单
 
@@ -63,12 +66,13 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] 测试结果可以复制
 - [ ] 状态读取失败时显示“未知/过期”，不会保留绿色状态
 - [ ] 超时保存、异常日志开关、清空日志（页面内二次确认）
+- [ ] 任务记录保留条数（20–500）和占用上限（20–2000 MB）保存成功，状态页能同步；非法值被拒绝
 - [ ] 主题切换（跟随系统 / 浅色 / 深色）立即生效并持久化
 - [ ] 维护页：有 staged 文件时才显示 Overlay，能撤销；最近事务可以展开并回滚
 - [ ] 关于页：版本、作者、项目主页、更新日志、检查更新、打赏作者（支付宝 /
   微信二维码能正常显示）和帮助说明
 - [ ] 自动刷新状态、复制诊断
-- [ ] 页面中不包含「任务」和「Worker 日志」面板
+- [ ] 维护页包含任务记录卡片（显示已完成数量和占用），没有「Worker 日志」面板
 - [ ] 修改过的失败路径也在真机上触发过一次
 - [ ] WebUI 状态页显示「Chroot 加速：已就绪 / 已关闭 / 不可用」
 - [ ] 自动加速开关能立即写状态并在 worker 同步后生效；关闭时重命令不创建 chroot 任务
@@ -78,8 +82,11 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] 交互终端、管道输入、`DSH_ACCEL_DISABLE=1`、关闭自动加速时不切 chroot
 - [ ] chroot 任务超时后进程组、临时文件、挂载命名空间都清理干净
 - [ ] DSH Go 的 `tawcroot:link:*` 伪硬链接在 chroot 任务前可还原，Git 仓库在 proot 与 chroot 都能读
+- [ ] 连续执行 chroot 任务时，伪硬链接缓存会跳过未变化的重复扫描；新增/更新的 tawcroot 元数据或超过 TTL 后会重新扫描
 - [ ] 把「改动备份最多保留」改小后，旧 committed / rolled_back 记录会自动清理；failed / prepared / rollback_failed 记录保留
-- [ ] 维护页「清理旧备份」二次确认后立即按当前保留数量清理一次，数量刷新正确
+- [ ] 把任务记录保留条数改小后，旧任务自动清理；维护页「清理旧任务记录」二次确认后立即清理，数量和占用刷新正确
+- [ ] 维护页「清理事务备份」二次确认后立即按当前保留数量清理一次，数量刷新正确
+- [ ] 卸载模块后 `.dsh-root.v3` 通道目录被清理，`transactions/` 仍保留
 
 只跑 `dsh-root`、Node 测试或模拟 `ksu` 不算完整验收；必须在真实模块 WebUI
 里确认页面行为。
@@ -91,9 +98,11 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] 更新 `CHANGELOG.md`
 - [ ] `node --check webroot/app.js`
 - [ ] `node tests/webui-persistent-shell.test.js`
-- [ ] `sh -n dsh-rootd.sh uninstall.sh customize.sh`
+- [ ] `node tests/accel-policy.test.js`
+- [ ] `node tests/fake-links-cache.test.js`
+- [ ] `sh -n dsh-rootd.sh uninstall.sh customize.sh fix-fake-links.sh bin/dsh-done-clean bin/dsh-txn`
 - [ ] 按上一版相同的文件列表打包 zip，校验 zip 完整性
-- [ ] 新增的 `chroot-run.sh`、`accel-install.sh`、`fix-fake-links.sh` 和 `client/` 下新文件已包含在 zip 中
+- [ ] 新增的 `chroot-run.sh`、`accel-install.sh`、`fix-fake-links.sh`、`bin/dsh-done-clean` 和 `client/` 下新文件已包含在 zip 中
 - [ ] 发布前安装到手机完成真机验收
 - [ ] 提交、打 tag、推送，创建 GitHub Release 并上传 zip
 - [ ] 验证 Release 资产 SHA-256、远端 `update.json` 和 purge 工作流

@@ -7,7 +7,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
 
-Author: KunLunZhu (渣男) · Current version: v3.8.3
+Author: KunLunZhu (渣男) · Current version: v3.8.4
+
+> **v3.8.4 update:** Completed task records are now cleaned up automatically (keep the latest 100 or at most 200 MB by default), with a manual cleanup button on the Maintenance page; running `pytest` / `tox` / `nox` directly now takes the chroot route too; uninstall removes the app-private queue, and the pre-chroot fake-link scan is cached.
 
 > ## 🚀 v3.8 Major Update: A Real Leap Forward
 >
@@ -19,11 +21,12 @@ Author: KunLunZhu (渣男) · Current version: v3.8.3
 
 ## At a glance
 
-| What you get | Before | Now in v3.8 |
+| What you get | Before | Now in v3.8.4 |
 | --- | --- | --- |
 | Heavy commands | Everything took the slower proot route | Package installs, builds, tests, and similar work automatically take the **Chroot fast lane** |
 | Light commands / terminal | You had to pick a route yourself | Automatically stay on proot; interactive I/O keeps working normally |
-| Backups | One copy per change, growing forever | Keep the latest 20 by default; older ones are cleaned up automatically, with a configurable limit and a manual cleanup button |
+| Transaction backups | One copy per change, growing forever | Keep the latest 20 by default; older ones are cleaned up automatically, with a configurable limit and a manual cleanup button |
+| Task records | Completed jobs stayed in the queue forever | Keep the latest 100 and at most 200 MB by default; older jobs are cleaned up automatically |
 | Interface | Looked like a debug panel, hard to read | Soft light theme, one-row status bars, plain-language settings |
 | Permissions | Individual root commands | One queue, time limits, restricted root, and automatic ownership / security-context restoration |
 | When something goes wrong | Fix it yourself | If acceleration is unavailable, commands stay on proot; `dsh-root` / `dsh-apply` keep working |
@@ -59,7 +62,7 @@ flowchart TD
 | --- | --- | --- |
 | `npm / pnpm / pip` package installs | chroot | Heavy on file, process, and path operations |
 | `make / cmake / ninja / cargo / go` builds | chroot | Builds repeatedly read and write many files |
-| Running tests or bulk file processing | chroot | Long-running, syscall-intensive work |
+| `pytest / tox / nox` or bulk file processing | chroot | Long-running, syscall-intensive work |
 | `apt / dpkg` package management | chroot (restricted root) | Needs real root while avoiding sensitive host areas |
 | Small ordinary commands and interactive terminals | proot | Keeps immediate output and the original environment |
 | Commands with piped input, a TTY, or special directories | proot | Play it safe; do not switch blindly |
@@ -96,7 +99,8 @@ Many people are not afraid of root itself; they are afraid of breaking something
 | Power loss or failure halfway through editing a system file | The original is backed up first; new content is written to a temporary file and permissions, owner, and SELinux label are checked before an atomic replacement, then verified again; if something goes wrong, the backup is restored |
 | You want to undo a change | Replace/delete operations leave a transaction record that can be rolled back by transaction ID (TXID); recent records are visible in the WebUI |
 | A read-only system partition change prevents booting | Changes can be staged for the next boot, with individual rollback; if boot does not complete within 600 seconds, the whole staged set is disabled next time |
-| Old backups piling up | Only the latest 20 committed or rolled-back backups are kept by default; failed or unfinished backups are retained. The limit is configurable and the Maintenance page has a manual cleanup button |
+| Old transaction backups piling up | Only the latest 20 committed or rolled-back backups are kept by default; failed or unfinished backups are retained. The limit is configurable and the Maintenance page has a manual cleanup button |
+| Completed task records piling up | Keep the latest 100 and at most 200 MB by default, deleting from the oldest end; the newest five and anything finished in the last minute are kept |
 | The assistant does not know root is available | A short prompt is injected into new conversations, explaining `dsh-root`, `dsh-apply`, and `dsh-run` |
 | Heavy commands are slow in proot | The scheduler sends common package installs, builds, and tests to chroot while light commands stay on proot |
 | You cannot tell what the background service is doing | A built-in web console shows status, tests, restart, logs, staged changes, and transaction rollback |
@@ -113,7 +117,8 @@ A plain root shell can also run commands. What this module adds is discipline ar
 - **Manual acceleration**: `dsh-chroot 'command'` runs in chroot; `dsh-chroot --root` uses restricted root.
 - **A way back for system edits**: `dsh-apply` backs up files before changing them and supports rollback.
 - **Try read-only partition changes safely**: files on `/system` and similar partitions can be staged for the next boot; startup protection disables a bad batch.
-- **Backup cleanup**: keep the latest 20 by default, clean old backups automatically, and clean manually at any time.
+- **Transaction backup cleanup**: keep the latest 20 by default, clean old transaction backups automatically, and clean manually at any time.
+- **Task record cleanup**: keep the latest 100 and at most 200 MB by default, clean automatically, and clean manually from the Maintenance page; removed jobs can no longer be queried with `--status`.
 - **A built-in WebUI**: Status, Settings, Logs, Maintenance, and About pages, all explained in plain language.
 - **New conversations know the rules**: the assistant is told how the root bridge works without repeating the explanation.
 - **Local-first**: module scripts do not access the network; updates are confirmed by you in SukiSU.
@@ -134,7 +139,7 @@ A plain root shell can also run commands. What this module adds is discipline ar
 
 ## Installation
 
-1. Flash `DSH-Root-Bridge-v3.8.3.zip` in KernelSU / SukiSU.
+1. Flash `DSH-Root-Bridge-v3.8.4.zip` in KernelSU / SukiSU.
 2. Reboot the phone.
 3. Start (or restart) DSH Go.
 4. In SukiSU, open DSH Root Bridge → WebUI → tap **Test Root**.
@@ -210,9 +215,9 @@ dsh-chroot --root 'apt-get install -y hello'  # explicitly use restricted root
 Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance / About**.
 
 - **Status**: one full-width row each for Background Worker, Auto Supervisor, root bridge, auto-acceleration, error logging, command timeout, and staged changes. Buttons: Test Root, Restart background service, Copy diagnostics.
-- **Settings**: command timeout, backup retention (1–500, default 20), auto-acceleration toggle, error logging toggle, auto-refresh, appearance (System / Light / Dark).
+- **Settings**: command timeout, transaction backup retention (1–500, default 20), task record retention (20–500, default 100) and maximum size (20–2000 MB, default 200), auto-acceleration toggle, error logging toggle, auto-refresh, appearance (System / Light / Dark).
 - **Logs**: view recent error logs; copy or clear them (clear requires confirmation).
-- **Maintenance**: shows staged changes only when present, with individual undo; recent 5 change records are expandable and committed records can be rolled back; **Clean old backups** applies the current retention limit immediately.
+- **Maintenance**: shows staged changes only when present, with individual undo; recent 5 change records are expandable and committed records can be rolled back; **Clean transaction backups** applies the current retention limit immediately; the **Task records** card shows the completed-job count and disk usage, with a manual cleanup action.
 - **About**: version, author, project home, changelog, update check, support the author, and help.
 
 ## Safety notes
@@ -232,7 +237,8 @@ Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance 
 - **No root prompt in a new conversation**: restart the DSH Go engine (or reboot the phone); the prompt depends on the `web` profile and Cordis loading.
 - **Update check does not show a new version**: refresh the module list in SukiSU; clear SukiSU's cache (not data) if a fresh release is still hidden.
 - **Staged change did not take effect**: make sure you rebooted; if boot protection triggered, the whole staged batch is disabled and needs to be staged again.
-- **Old backups are taking space**: lower **Backup retention** in Settings, then tap **Clean old backups** on the Maintenance page.
+- **Transaction backups are taking space**: lower **Backup retention** in Settings, then tap **Clean transaction backups** on the Maintenance page.
+- **Task records are taking space**: lower **Task record retention** or **Task record maximum size** in Settings, then tap **Clean old task records** on the Maintenance page; removed jobs can no longer be queried with `dsh-root --status`.
 - **More detailed errors**: enable error logging on the Logs page, reproduce the issue, then check again.
 
 ## For tinkerers (technical reference)
@@ -259,6 +265,7 @@ Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance 
 | `DSH_ROOT_ERROR_LOG_BYTES` | `262144` | Error-log rotation threshold (about 256 KiB) |
 | `DSH_ROOT_STATEDIR` | `/data/adb/dsh-ksu-bridge` | State, transactions, staged files, and logs |
 | `DSH_ROOT_CHANNEL_NAME` | `.dsh-root.v3` | Queue channel name inside the app-private directory |
+| `DSH_FAKE_LINKS_TTL` | `600` | Cache lifetime for the fake-link scan (seconds); expiration forces a rescan |
 
 **Common paths**
 
@@ -267,6 +274,9 @@ Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance 
 - Error logging toggle: `/data/adb/dsh-ksu-bridge/config/error-log` (`1` on, `0` off)
 - Transaction backups: `/data/adb/dsh-ksu-bridge/transactions/<txid>/`
 - Backup retention: `/data/adb/dsh-ksu-bridge/config/txn-keep` (1–500, default 20)
+- Task record count limit: `/data/adb/dsh-ksu-bridge/config/done-keep` (20–500, default 100)
+- Task record size limit: `/data/adb/dsh-ksu-bridge/config/done-max-mb` (20–2000 MB, default 200)
+- Fake-link scan cache marker: `/data/adb/dsh-ksu-bridge/fake-links.marker`
 - Staged read-only files: `/data/adb/dsh-ksu-bridge/overlay/`
 - Clients: `/usr/local/bin/dsh-root`, `/usr/local/bin/dsh-apply`, `/usr/local/bin/dsh-run`, `/usr/local/bin/dsh-chroot`
 - Acceleration config: `/data/adb/dsh-ksu-bridge/config/accel` (`0` disables auto-acceleration; missing or `1` enables it)
@@ -286,11 +296,11 @@ It is removed automatically when the module is uninstalled; normal use requires 
 **Shared rootfs notes**
 
 - After a chroot job ends, ownership of files changed by the job is restored to the app and SELinux contexts are repaired. Real-root tasks such as `apt` / `dpkg` receive only the capabilities needed for package management and do not see the host’s `/proc`, `/sys`, or `/sdcard`.
-- DSH Go’s proot/tawcroot represents some hard links as `tawcroot:link:*` symbolic links. Before a chroot job, the module turns these back into real hard links so both chroot and proot can read them (for example, Git repositories).
+- DSH Go’s proot/tawcroot represents some hard links as `tawcroot:link:*` symbolic links. Before a chroot job, the module turns these back into real hard links so both chroot and proot can read them (for example, Git repositories). Scan results are cached; metadata changes in `runtime/tawcroot/link` invalidate the cache, and the scan is forced every 10 minutes.
 
 ## Uninstall
 
-Uninstall the module in KernelSU / SukiSU and reboot. Uninstalling stops background processes, removes the root clients and prompt plugin, and restores the original `npm` / `pnpm` / `apt` command entry points that auto-acceleration shadowed. Transaction backups remain under `/data/adb/dsh-ksu-bridge/` for debugging or recovery.
+Uninstall the module in KernelSU / SukiSU and reboot. Uninstalling stops background processes, removes the root clients and prompt plugin, clears the app-private `.dsh-root.v3` queue directory, and restores the original `npm` / `pnpm` / `apt` command entry points that auto-acceleration shadowed. Transaction backups remain under `/data/adb/dsh-ksu-bridge/` for debugging or recovery.
 
 ## Support the author
 
@@ -300,4 +310,5 @@ If this module saves you some trouble, you can support the author by scanning th
 
 - `node tests/webui-persistent-shell.test.js`: regression tests for commands used by the WebUI in one persistent shell
 - `node tests/accel-policy.test.js`: checks that the auto-scheduler does not send commands down the wrong route
+- `node tests/fake-links-cache.test.js`: checks that the fake-link scan cache skips unchanged scans and refreshes after a tawcroot change or TTL expiry
 - See [DEVELOPMENT.md](DEVELOPMENT.md) for constraints, the device test checklist, and release checks

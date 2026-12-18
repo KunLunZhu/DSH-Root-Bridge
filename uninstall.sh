@@ -1,6 +1,7 @@
 #!/system/bin/sh
 STATEDIR=/data/adb/dsh-ksu-bridge
 ROOTFS=/data/user/0/io.github.ccch1mneyyy.dsh_app/files/runtime/rootfs
+CHAN=/data/user/0/io.github.ccch1mneyyy.dsh_app/files/runtime/dev-view/.dsh-root.v3
 ROOTFS_CTX=""
 if [ -d "$ROOTFS/usr/local/bin" ]; then
   ctx_line=$(/system/bin/ls -Zd "$ROOTFS/usr/local/bin" 2>/dev/null)
@@ -15,6 +16,11 @@ pkill -f '/data/adb/modules/dsh-ksu-bridge/watchdog.sh' 2>/dev/null
 pkill -f '/data/adb/modules/dsh-ksu-bridge/dsh-rootd.sh' 2>/dev/null
 pkill -f '/data/adb/modules/dsh-ksu-bridge/boot-confirm.sh' 2>/dev/null
 sleep 1
+
+# The app-private channel holds job scripts, captured environment variables,
+# and command output. Remove it with the module; transaction backups under
+# STATEDIR are intentionally kept for recovery.
+rm -rf "$CHAN" 2>/dev/null
 
 # Remove the managed instruction block so a leftover note does not claim
 # that the root bridge still exists.
@@ -93,6 +99,7 @@ for d in sdcard storage system apex; do
   rmdir "$ROOTFS/$d" 2>/dev/null
 done
 rm -rf "$STATEDIR/overlay"
+rm -f "$STATEDIR/fake-links.marker"
 rm -f "$STATEDIR/supervisor.lock" "$STATEDIR/worker.lock" \
   "$STATEDIR/service.log" "$STATEDIR/worker.log" "$STATEDIR/watchdog.log"
 exit 0

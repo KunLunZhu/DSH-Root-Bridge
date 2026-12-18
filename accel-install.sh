@@ -71,7 +71,7 @@ fi
 
 # Names that are commonly syscall heavy and finish on their own. The shim
 # classifies subcommands; unknown subcommands stay in proot.
-for name in apt apt-get dpkg npm pnpm pip pip3 make cmake ninja meson cargo go git tar unzip zip rsync yarn; do
+for name in apt apt-get dpkg npm pnpm pip pip3 pytest py.test tox nox make cmake ninja meson cargo go git tar unzip zip rsync yarn; do
   cur="$LOCAL_BIN/$name"
 
   if [ -L "$cur" ] && [ "$(readlink "$cur" 2>/dev/null)" = "$SHIM_GUEST" ]; then
@@ -127,7 +127,7 @@ detect_rootfs_ctx
 if [ -n "$ROOTFS_CTX" ]; then
   /system/bin/chcon -R "$ROOTFS_CTX" "$SHIM_DIR" 2>/dev/null
   chcon_paths "$REAL_DIR"
-  for name in apt apt-get dpkg npm pnpm pip pip3 make cmake ninja meson cargo go git tar unzip zip rsync yarn; do
+  for name in apt apt-get dpkg npm pnpm pip pip3 pytest py.test tox nox make cmake ninja meson cargo go git tar unzip zip rsync yarn; do
     cur="$LOCAL_BIN/$name"
     if [ -L "$cur" ] && [ "$(readlink "$cur" 2>/dev/null)" = "$SHIM_GUEST" ]; then
       chcon_paths "$cur"

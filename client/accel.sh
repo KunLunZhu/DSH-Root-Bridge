@@ -195,6 +195,11 @@ dsh_accel_decide_argv() {
         DSH_ACCEL_BACKEND=chroot
       fi
       ;;
+    pytest|py.test|tox|nox)
+      if ! _dsh_accel_is_help "$@"; then
+        DSH_ACCEL_BACKEND=chroot
+      fi
+      ;;
     git)
       if _dsh_accel_exact_heavy_git "$@"; then
         DSH_ACCEL_BACKEND=chroot

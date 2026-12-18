@@ -24,6 +24,7 @@ DONE="$CHAN/done"
 CHROOT_READY="$CHAN/chroot-ready"
 ACCEL_MARKER="$CHAN/accel"
 TXN_BIN="$MODDIR/bin/dsh-txn"
+DONE_CLEAN="$MODDIR/bin/dsh-done-clean"
 LOG="$STATEDIR/worker.log"
 CURRENT_PGID=""
 APP_GID=""
@@ -341,7 +342,8 @@ install_accel_shims() {
 fix_rootfs_fake_links() {
   [ -d "$ROOTFS" ] || return 0
   [ -f "$MODDIR/fix-fake-links.sh" ] || return 0
-  /system/bin/sh "$MODDIR/fix-fake-links.sh" "$ROOTFS" "$APP_UID" "$APP_GID" >>"$LOG" 2>&1
+  /system/bin/sh "$MODDIR/fix-fake-links.sh" "$ROOTFS" "$APP_UID" "$APP_GID" \
+    "$STATEDIR/fake-links.marker" >>"$LOG" 2>&1
 }
 
 probe_chroot() {
@@ -452,6 +454,11 @@ recover_stale() {
     append_error_log "worker_restart_running" "$job" "125"
     move_to_done "$job"
   done
+}
+
+clean_done_jobs() {
+  [ -f "$DONE_CLEAN" ] || return 0
+  DSH_ROOT_STATEDIR="$STATEDIR" /system/bin/sh "$DONE_CLEAN" --clean "$CHAN" >/dev/null 2>&1
 }
 
 finish_bad_job() {
@@ -707,9 +714,11 @@ refresh_accel_channel
 install_chroot_layout
 probe_chroot
 recover_stale
+clean_done_jobs
 log_msg "worker ready uid=$(id -u) channel=$CHAN"
 
 loop_count=0
+jobs_since_done_clean=0
 while true; do
   if [ ! -d "$CHAN" ]; then
     setup_channel
@@ -729,6 +738,9 @@ while true; do
     else
       install_accel_shims
     fi
+  fi
+  if [ $((loop_count % 300)) -eq 0 ]; then
+    clean_done_jobs
   fi
 
   next_job=""
@@ -761,4 +773,9 @@ while true; do
 
   mv "$next_job" "$RUNNING/$id" 2>/dev/null || continue
   run_job "$RUNNING/$id"
+  jobs_since_done_clean=$((jobs_since_done_clean + 1))
+  if [ "$jobs_since_done_clean" -ge 20 ]; then
+    jobs_since_done_clean=0
+    clean_done_jobs
+  fi
 done

@@ -1,0 +1,162 @@
+#!/system/bin/sh
+# dsh-done-clean — prune completed root jobs in the app-private channel.
+#
+# Usage:
+#   dsh-done-clean [--stats|--clean] [CHANNEL]
+#
+# Completed jobs are kept newest first. At most `done-keep` (default 100)
+# jobs and `done-max-mb` (default 200 MB) are retained. The newest five and
+# anything that finished in the last minute are always kept so a client that
+# is polling for a result cannot lose it mid-read.
+
+PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+STATE=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
+DEFAULT_KEEP=100
+DEFAULT_MAX_MB=200
+MIN_KEEP=5
+RECENT_SECONDS=60
+
+usage() {
+  sed -n '3,8p' "$0" 2>/dev/null
+  exit "${1:-2}"
+}
+
+MODE=stats
+CHAN=""
+for arg in "$@"; do
+  case "$arg" in
+    --stats) MODE=stats ;;
+    --clean) MODE=clean ;;
+    -h|--help) usage 0 ;;
+    -*) echo "dsh-done-clean: unknown option: $arg" >&2; exit 2 ;;
+    *)
+      [ -z "$CHAN" ] || { echo "dsh-done-clean: too many arguments" >&2; exit 2; }
+      CHAN=$arg
+      ;;
+  esac
+done
+
+if [ -z "$CHAN" ]; then
+  APPDIR=${DSH_ROOT_APPDIR:-/data/user/0/io.github.ccch1mneyyy.dsh_app/files/runtime/dev-view}
+  CHAN="$APPDIR/${DSH_ROOT_CHANNEL_NAME:-.dsh-root.v3}"
+fi
+DONE="$CHAN/done"
+
+read_uint() {
+  ru_file=$1
+  ru_default=$2
+  ru_min=$3
+  ru_max=$4
+  ru_value=$ru_default
+  if [ -r "$ru_file" ]; then
+    ru_raw=$(cat "$ru_file" 2>/dev/null)
+    case "$ru_raw" in
+      ''|*[!0-9]*) ;;
+      *)
+        if [ "$ru_raw" -ge "$ru_min" ] && [ "$ru_raw" -le "$ru_max" ]; then
+          ru_value=$ru_raw
+        fi
+        ;;
+    esac
+  fi
+  printf '%s\n' "$ru_value"
+}
+
+count_done() {
+  cd_count=0
+  for cd_path in "$DONE"/*; do
+    [ -d "$cd_path" ] || continue
+    [ -L "$cd_path" ] && continue
+    cd_id=${cd_path##*/}
+    case "$cd_id" in
+      ''|*[!A-Za-z0-9._-]*) continue ;;
+    esac
+    cd_count=$((cd_count + 1))
+  done
+  printf '%s\n' "$cd_count"
+}
+
+size_kb_of() {
+  sk_path=$1
+  sk_value=$(du -sk "$sk_path" 2>/dev/null | cut -f1)
+  case "$sk_value" in
+    ''|*[!0-9]*) sk_value=0 ;;
+  esac
+  printf '%s\n' "$sk_value"
+}
+
+KEEP=$(read_uint "$STATE/config/done-keep" "$DEFAULT_KEEP" 20 500)
+MAX_MB=$(read_uint "$STATE/config/done-max-mb" "$DEFAULT_MAX_MB" 20 2000)
+MAX_KB=$((MAX_MB * 1024))
+
+if [ ! -d "$DONE" ]; then
+  printf 'count=0\nsize_kb=0\nkeep=%s\nmax_mb=%s\n' "$KEEP" "$MAX_MB"
+  printf 'deleted=0\nkept=0\nfreed_kb=0\n'
+  exit 0
+fi
+
+COUNT=$(count_done)
+TOTAL_KB=$(du -sk "$DONE" 2>/dev/null | cut -f1)
+case "$TOTAL_KB" in
+  ''|*[!0-9]*) TOTAL_KB=0 ;;
+esac
+
+if [ "$MODE" = stats ]; then
+  printf 'count=%s\nsize_kb=%s\nkeep=%s\nmax_mb=%s\n' \
+    "$COUNT" "$TOTAL_KB" "$KEEP" "$MAX_MB"
+  exit 0
+fi
+
+if [ "$COUNT" -le "$KEEP" ] && [ "$TOTAL_KB" -le "$MAX_KB" ]; then
+  printf 'deleted=0\nkept=%s\nsize_kb=%s\nfreed_kb=0\nkeep=%s\nmax_mb=%s\n' \
+    "$COUNT" "$TOTAL_KB" "$KEEP" "$MAX_MB"
+  exit 0
+fi
+
+now=$(date +%s)
+newest_start=$((COUNT - MIN_KEEP + 1))
+pos=0
+deleted=0
+freed_kb=0
+
+for id in $(ls -1tr "$DONE" 2>/dev/null); do
+  case "$id" in
+    ''|*[!A-Za-z0-9._-]*) continue ;;
+  esac
+  job="$DONE/$id"
+  [ -d "$job" ] || continue
+  [ -L "$job" ] && continue
+  pos=$((pos + 1))
+
+  # Delete from the oldest end until both limits fit again. The newest
+  # MIN_KEEP jobs and anything finished in the last minute are protected.
+  if [ "$COUNT" -le "$KEEP" ] && [ "$TOTAL_KB" -le "$MAX_KB" ]; then
+    break
+  fi
+  [ "$pos" -lt "$newest_start" ] || break
+
+  mtime=$(stat -c %Y "$job" 2>/dev/null)
+  case "$mtime" in
+    ''|*[!0-9]*) continue ;;
+  esac
+  if [ $((now - mtime)) -le "$RECENT_SECONDS" ]; then
+    continue
+  fi
+
+  job_kb=$(size_kb_of "$job")
+  if rm -rf "$job" 2>/dev/null; then
+    deleted=$((deleted + 1))
+    freed_kb=$((freed_kb + job_kb))
+    TOTAL_KB=$((TOTAL_KB - job_kb))
+    COUNT=$((COUNT - 1))
+  fi
+done
+
+kept=$(count_done)
+after_kb=$(du -sk "$DONE" 2>/dev/null | cut -f1)
+case "$after_kb" in
+  ''|*[!0-9]*) after_kb=0 ;;
+esac
+printf 'deleted=%s\nkept=%s\nsize_kb=%s\nfreed_kb=%s\nkeep=%s\nmax_mb=%s\n' \
+  "$deleted" "$kept" "$after_kb" "$freed_kb" "$KEEP" "$MAX_MB"
+exit 0

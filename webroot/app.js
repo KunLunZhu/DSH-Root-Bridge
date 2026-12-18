@@ -21,12 +21,17 @@
   let logBusy = false;
   let overlayBusy = false;
   let txnBusy = false;
+  let doneBusy = false;
   let updateBusy = false;
   let restartBusy = false;
   let timeoutDirty = false;
   let lastStatusTimeout = '300';
   let keepDirty = false;
   let lastStatusKeep = '20';
+  let doneKeepDirty = false;
+  let lastStatusDoneKeep = '100';
+  let doneMaxDirty = false;
+  let lastStatusDoneMax = '200';
   let lastStatusAt = '';
   let autoRefreshEnabled = true;
   let autoRefreshTimer = null;
@@ -284,6 +289,7 @@
     else if (name === 'maintenance') {
       loadOverlay(false);
       loadTransactions(false);
+      loadDone(false);
     }
   }
 
@@ -361,6 +367,16 @@
   function updateKeepDirtyFlag() {
     const flag = $('keepDirty');
     if (flag) flag.hidden = !keepDirty;
+  }
+
+  function updateDoneKeepDirtyFlag() {
+    const flag = $('doneKeepDirty');
+    if (flag) flag.hidden = !doneKeepDirty;
+  }
+
+  function updateDoneMaxDirtyFlag() {
+    const flag = $('doneMaxDirty');
+    if (flag) flag.hidden = !doneMaxDirty;
   }
 
   function fallbackCopyText(text) {
@@ -468,6 +484,18 @@ case "$K" in
 esac
 [ "$K" -ge 1 ] && [ "$K" -le 500 ] || K=20
 echo "keep=$K"
+DK=$(cat "$STATE/config/done-keep" 2>/dev/null)
+case "$DK" in
+  ''|*[!0-9]*) DK=100 ;;
+esac
+[ "$DK" -ge 20 ] && [ "$DK" -le 500 ] || DK=100
+echo "done_keep=$DK"
+DM=$(cat "$STATE/config/done-max-mb" 2>/dev/null)
+case "$DM" in
+  ''|*[!0-9]*) DM=200 ;;
+esac
+[ "$DM" -ge 20 ] && [ "$DM" -le 2000 ] || DM=200
+echo "done_max_mb=$DM"
 L=0
 [ -f "$STATE/config/error-log" ] && [ "$(cat "$STATE/config/error-log" 2>/dev/null)" = "1" ] && L=1
 echo "errlog=$L"
@@ -600,6 +628,32 @@ if [ -d "$TXROOT" ]; then
   done
 fi
 exit 0
+)
+`;
+
+  const DONE_STATS_CMD = `
+(
+CHAN='${CHAN}'
+STATE='${STATE}'
+MODDIR='${MODDIR}'
+if [ ! -f "$MODDIR/bin/dsh-done-clean" ]; then
+  echo 'ERROR=missing-helper'
+  exit 1
+fi
+DSH_ROOT_STATEDIR="$STATE" sh "$MODDIR/bin/dsh-done-clean" --stats "$CHAN"
+)
+`;
+
+  const DONE_CLEAN_CMD = `
+(
+CHAN='${CHAN}'
+STATE='${STATE}'
+MODDIR='${MODDIR}'
+if [ ! -f "$MODDIR/bin/dsh-done-clean" ]; then
+  echo 'ERROR=missing-helper'
+  exit 1
+fi
+DSH_ROOT_STATEDIR="$STATE" sh "$MODDIR/bin/dsh-done-clean" --clean "$CHAN"
 )
 `;
 
@@ -737,6 +791,52 @@ echo "saved=$T"
 `;
   }
 
+  function buildSaveDoneKeepCmd(value) {
+    return `
+(
+T='${value}'
+STATE='${STATE}'
+case "$T" in
+  ''|*[!0-9]*) echo '无效的任务保留数量' >&2; exit 2 ;;
+esac
+[ "$T" -ge 20 ] && [ "$T" -le 500 ] || { echo '任务保留数量必须在 20-500 条之间' >&2; exit 2; }
+mkdir -p "$STATE/config" 2>/dev/null || { echo '无法创建配置目录' >&2; exit 1; }
+chmod 0700 "$STATE/config" 2>/dev/null
+printf '%s\\n' "$T" > "$STATE/config/done-keep.new.$$" 2>/dev/null || { echo '写入配置失败' >&2; exit 1; }
+chmod 0600 "$STATE/config/done-keep.new.$$" 2>/dev/null
+mv -f "$STATE/config/done-keep.new.$$" "$STATE/config/done-keep" 2>/dev/null || {
+  rm -f "$STATE/config/done-keep.new.$$"
+  echo '写入配置失败' >&2
+  exit 1
+}
+echo "saved=$T"
+)
+`;
+  }
+
+  function buildSaveDoneMaxCmd(value) {
+    return `
+(
+T='${value}'
+STATE='${STATE}'
+case "$T" in
+  ''|*[!0-9]*) echo '无效的任务占用上限' >&2; exit 2 ;;
+esac
+[ "$T" -ge 20 ] && [ "$T" -le 2000 ] || { echo '任务占用上限必须在 20-2000 MB 之间' >&2; exit 2; }
+mkdir -p "$STATE/config" 2>/dev/null || { echo '无法创建配置目录' >&2; exit 1; }
+chmod 0700 "$STATE/config" 2>/dev/null
+printf '%s\\n' "$T" > "$STATE/config/done-max-mb.new.$$" 2>/dev/null || { echo '写入配置失败' >&2; exit 1; }
+chmod 0600 "$STATE/config/done-max-mb.new.$$" 2>/dev/null
+mv -f "$STATE/config/done-max-mb.new.$$" "$STATE/config/done-max-mb" 2>/dev/null || {
+  rm -f "$STATE/config/done-max-mb.new.$$"
+  echo '写入配置失败' >&2
+  exit 1
+}
+echo "saved=$T"
+)
+`;
+  }
+
   function buildLogToggleCmd(enabled) {
     const value = enabled ? '1' : '0';
     return `
@@ -838,6 +938,28 @@ echo "enabled=${value}"
         keepDirty = false;
       }
       updateKeepDirtyFlag();
+    }
+    const doneKeep = /^\d+$/.test(data.done_keep || '') ? data.done_keep : '100';
+    lastStatusDoneKeep = doneKeep;
+    const doneKeepInput = $('doneKeepInput');
+    if (doneKeepInput) {
+      if (!doneKeepDirty) {
+        if (document.activeElement !== doneKeepInput) doneKeepInput.value = doneKeep;
+      } else if (doneKeepInput.value.trim() === doneKeep) {
+        doneKeepDirty = false;
+      }
+      updateDoneKeepDirtyFlag();
+    }
+    const doneMax = /^\d+$/.test(data.done_max_mb || '') ? data.done_max_mb : '200';
+    lastStatusDoneMax = doneMax;
+    const doneMaxInput = $('doneMaxInput');
+    if (doneMaxInput) {
+      if (!doneMaxDirty) {
+        if (document.activeElement !== doneMaxInput) doneMaxInput.value = doneMax;
+      } else if (doneMaxInput.value.trim() === doneMax) {
+        doneMaxDirty = false;
+      }
+      updateDoneMaxDirtyFlag();
     }
     const logToggle = $('logToggle');
     if (logToggle && !logToggle.disabled) logToggle.checked = on('errlog');
@@ -1109,19 +1231,90 @@ echo "enabled=${value}"
   async function cleanTransactions() {
     const btn = $('btnCleanTxn');
     if (!btn) return;
-    if (!armTwoStepButton(btn, '清理旧备份', '确认清理')) return;
+    if (!armTwoStepButton(btn, '清理事务备份', '确认清理')) return;
     btn.disabled = true;
     btn.textContent = '清理中…';
     try {
       const kv = await runTxnAction('cleanup', '');
       const deleted = Number(kv.deleted || 0);
-      toast(deleted > 0 ? '已清理 ' + deleted + ' 条旧备份' : '没有需要清理的旧备份');
+      toast(deleted > 0 ? '已清理 ' + deleted + ' 条旧事务备份' : '没有需要清理的旧事务备份');
       await loadTransactions(false);
       await refreshStatus(false);
     } catch (err) {
       toast('清理失败：' + shortError(err));
     } finally {
-      if (btn.isConnected) resetArmedButton(btn, '清理旧备份');
+      if (btn.isConnected) resetArmedButton(btn, '清理事务备份');
+    }
+  }
+
+  function renderDone(kv) {
+    const meta = $('doneMeta');
+    if (!meta) return;
+    const count = Number(kv.count || 0) || 0;
+    const sizeKb = Number(kv.size_kb || 0) || 0;
+    const keep = kv.keep || '100';
+    const maxMb = kv.max_mb || '200';
+    meta.classList.remove('error');
+    if (count === 0) {
+      meta.textContent = '暂无任务记录 · 保留最近 ' + keep + ' 条 / 最多 ' + maxMb + ' MB';
+      return;
+    }
+    meta.textContent = '已完成 ' + count + ' 条 · 约 ' + formatBytes(sizeKb * 1024) +
+      ' · 保留最近 ' + keep + ' 条 / 最多 ' + maxMb + ' MB';
+  }
+
+  async function loadDone(manual) {
+    if (doneBusy) return;
+    doneBusy = true;
+    const btn = $('btnLoadDone');
+    const label = btn ? btn.textContent : '';
+    if (manual && btn) {
+      btn.disabled = true;
+      btn.textContent = '读取中…';
+    }
+    const meta = $('doneMeta');
+    try {
+      const r = await ksuExec(DONE_STATS_CMD);
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      const kv = parseKV(r.stdout);
+      if (kv.ERROR) throw new Error('任务记录工具缺失（请重新安装模块）');
+      renderDone(kv);
+    } catch (err) {
+      if (meta) {
+        meta.textContent = '读取任务记录失败：' + shortError(err);
+        meta.classList.add('error');
+      }
+      if (manual) toast('读取任务记录失败：' + shortError(err));
+    } finally {
+      doneBusy = false;
+      if (manual && btn) {
+        btn.disabled = false;
+        btn.textContent = label || '刷新';
+      }
+    }
+  }
+
+  async function cleanDone() {
+    const btn = $('btnCleanDone');
+    if (!btn) return;
+    if (!armTwoStepButton(btn, '清理旧任务记录', '确认清理')) return;
+    btn.disabled = true;
+    btn.textContent = '清理中…';
+    try {
+      const r = await ksuExec(DONE_CLEAN_CMD);
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      const kv = parseKV(r.stdout);
+      const deleted = Number(kv.deleted || 0) || 0;
+      const freed = (Number(kv.freed_kb || 0) || 0) * 1024;
+      toast(deleted > 0
+        ? '已清理 ' + deleted + ' 条旧任务记录，释放 ' + formatBytes(freed)
+        : '没有需要清理的旧任务记录');
+      await loadDone(false);
+      await refreshStatus(false);
+    } catch (err) {
+      toast('清理任务记录失败：' + shortError(err));
+    } finally {
+      if (btn.isConnected) resetArmedButton(btn, '清理旧任务记录');
     }
   }
 
@@ -1293,6 +1486,8 @@ echo "enabled=${value}"
       lines.push('默认超时: ' + (data.timeout || '?') + ' 秒 · 异常日志记录: ' + (data.errlog === '1' ? '开启' : '关闭'));
       lines.push('Chroot 加速: ' + (data.accel === '0' ? '已关闭' : (data.chroot === '1' ? '已就绪' : '不可用')));
       lines.push('改动备份: 最多保留 ' + (data.keep || '20') + ' 条');
+      lines.push('任务记录: 保留 ' + (data.done_keep || '100') + ' 条 · 最多 ' +
+        (data.done_max_mb || '200') + ' MB · 当前已完成 ' + (data.done || '0') + ' 条');
       lines.push('Overlay: ' + (data.overlay || '0') + ' 项' + (data.pending === '1' ? '（待确认）' : ''));
       lines.push('日志大小: error.log ' + (data.logsize || '0') +
         ' B · worker.log ' + (data.workerlogsize || '0') +
@@ -1410,6 +1605,68 @@ echo "enabled=${value}"
       keepDirty = false;
       updateKeepDirtyFlag();
       toast('已保存：最多保留 ' + value + ' 条改动备份');
+      await refreshStatus(false);
+    } catch (err) {
+      toast('保存失败：' + describeError(err));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label || '保存';
+    }
+  }
+
+  async function saveDoneKeep() {
+    const btn = $('btnSaveDoneKeep');
+    if (btn.disabled) return;
+    const raw = $('doneKeepInput').value.trim();
+    if (!/^\d+$/.test(raw)) {
+      toast('请输入整数条数');
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 20 || value > 500) {
+      toast('任务保留数量范围是 20-500 条');
+      return;
+    }
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const r = await ksuExec(buildSaveDoneKeepCmd(String(value)));
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      doneKeepDirty = false;
+      updateDoneKeepDirtyFlag();
+      toast('已保存：任务记录最多保留 ' + value + ' 条');
+      await refreshStatus(false);
+    } catch (err) {
+      toast('保存失败：' + describeError(err));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label || '保存';
+    }
+  }
+
+  async function saveDoneMax() {
+    const btn = $('btnSaveDoneMax');
+    if (btn.disabled) return;
+    const raw = $('doneMaxInput').value.trim();
+    if (!/^\d+$/.test(raw)) {
+      toast('请输入整数 MB 数');
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 20 || value > 2000) {
+      toast('任务占用上限范围是 20-2000 MB');
+      return;
+    }
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const r = await ksuExec(buildSaveDoneMaxCmd(String(value)));
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      doneMaxDirty = false;
+      updateDoneMaxDirtyFlag();
+      toast('已保存：任务记录最多占用 ' + value + ' MB');
       await refreshStatus(false);
     } catch (err) {
       toast('保存失败：' + describeError(err));
@@ -1629,6 +1886,56 @@ echo "enabled=${value}"
       });
     });
 
+    $('doneKeepInput').addEventListener('input', () => {
+      doneKeepDirty = true;
+      updateDoneKeepDirtyFlag();
+    });
+    $('doneKeepInput').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        saveDoneKeep();
+      } else if (ev.key === 'Escape') {
+        $('doneKeepInput').value = lastStatusDoneKeep;
+        doneKeepDirty = false;
+        updateDoneKeepDirtyFlag();
+        $('doneKeepInput').blur();
+      }
+    });
+    document.querySelectorAll('.chip[data-done-keep]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const input = $('doneKeepInput');
+        input.value = btn.dataset.doneKeep;
+        doneKeepDirty = true;
+        updateDoneKeepDirtyFlag();
+        input.focus();
+      });
+    });
+
+    $('doneMaxInput').addEventListener('input', () => {
+      doneMaxDirty = true;
+      updateDoneMaxDirtyFlag();
+    });
+    $('doneMaxInput').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        saveDoneMax();
+      } else if (ev.key === 'Escape') {
+        $('doneMaxInput').value = lastStatusDoneMax;
+        doneMaxDirty = false;
+        updateDoneMaxDirtyFlag();
+        $('doneMaxInput').blur();
+      }
+    });
+    document.querySelectorAll('.chip[data-done-max]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const input = $('doneMaxInput');
+        input.value = btn.dataset.doneMax;
+        doneMaxDirty = true;
+        updateDoneMaxDirtyFlag();
+        input.focus();
+      });
+    });
+
     $('btnRefresh').addEventListener('click', () => refreshStatus(true));
     $('btnRestart').addEventListener('click', restartWorker);
     $('btnTest').addEventListener('click', testChannel);
@@ -1636,6 +1943,8 @@ echo "enabled=${value}"
     $('btnCopyDiag').addEventListener('click', copyDiagnostics);
     $('btnSaveTimeout').addEventListener('click', saveTimeout);
     $('btnSaveKeep').addEventListener('click', saveKeep);
+    $('btnSaveDoneKeep').addEventListener('click', saveDoneKeep);
+    $('btnSaveDoneMax').addEventListener('click', saveDoneMax);
     $('accelToggle').addEventListener('change', onAccelToggle);
     $('logToggle').addEventListener('change', onLogToggle);
     $('btnLoadLog').addEventListener('click', () => loadLog(true));
@@ -1646,6 +1955,8 @@ echo "enabled=${value}"
     $('btnLoadTxn').addEventListener('click', () => loadTransactions(true));
     $('btnCleanTxn').addEventListener('click', cleanTransactions);
     $('txnList').addEventListener('click', onTxnListClick);
+    $('btnLoadDone').addEventListener('click', () => loadDone(true));
+    $('btnCleanDone').addEventListener('click', cleanDone);
     $('btnOpenHome').addEventListener('click', () => {
       if (!openExternalUrl(REPO_URL)) toast('无法打开项目主页');
     });

@@ -9,7 +9,9 @@
 
 **🌐 English readers: [Read this page in English](README_EN.md)**
 
-作者：渣男 · 当前版本：v3.8.3
+作者：渣男 · 当前版本：v3.8.4
+
+> **v3.8.4 更新：** 任务记录会自动清理（默认保留最近 100 条、最多 200 MB），维护页可以手动清理；单独运行 `pytest` / `tox` / `nox` 也会自动进 chroot；卸载会清理 app 私有队列，chroot 前的硬链接扫描也加上了缓存。
 
 > ## 🚀 v3.8 重大更新：质的飞跃
 >
@@ -21,11 +23,12 @@
 
 ## 一眼看懂这次升级
 
-| 体验 | 以前 | 现在 v3.8 |
+| 体验 | 以前 | 现在 v3.8.4 |
 | --- | --- | --- |
 | 重命令 | 不管多重都在 proot 里绕路 | 装包、构建、测试等自动进 **Chroot 快车道** |
 | 轻命令 / 终端 | 只能自己选路 | 自动留在 proot，交互和输出不憋着 |
 | 备份 | 改一次留一份，只增不减 | 默认保留最近 20 条，超出自动清理；可调数量，也能手动清一次 |
+| 任务记录 | 跑过的任务一直留在队列里 | 默认保留最近 100 条、最多 200 MB，超出自动清理 |
 | 界面 | 像调试面板，字还难懂 | 极浅配色、长条状态、设置全是大白话 |
 | 权限 | 一条条 root 命令 | 排队、限时、受限 root、文件属主与安全上下文自动恢复 |
 | 出问题 | 自己想办法 | 加速不可用时自动留在 proot，不影响 `dsh-root` / `dsh-apply` |
@@ -61,7 +64,7 @@ flowchart TD
 | --- | --- | --- |
 | `npm / pnpm / pip` 装包 | chroot | 文件、进程和路径操作非常密集 |
 | `make / cmake / ninja / cargo / go` 构建 | chroot | 编译链会反复读写大量文件 |
-| 跑测试、批量处理文件 | chroot | 长时间的系统调用密集型工作 |
+| `pytest / tox / nox`、批量处理文件 | chroot | 长时间的系统调用密集型工作 |
 | `apt / dpkg` 安装软件 | chroot（受限 root） | 需要真 root，同时尽量不碰宿主敏感区域 |
 | 普通小命令、交互终端 | proot | 需要即时输出和原有环境 |
 | 带管道输入、TTY 或特殊目录的命令 | proot | 稳妥优先，不乱切 |
@@ -98,7 +101,8 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 | 改系统文件写到一半失败或断电 | 先备份原文件；新内容写入临时文件并核对权限、属主、SELinux 标签后，再原子替换；替换后还会再校验，发现问题自动从备份恢复 |
 | 改坏了想反悔 | 替换或删除文件会留下事务记录，可以用事务号（TXID）回滚；最近记录也能在 WebUI 里直接看 |
 | 改了只读系统分区，开不了机怎么办 | 只读分区文件走“暂存”，重启后才生效，可以单独撤销；如果 600 秒内没完成启动，下次自动停用整批改动 |
-| 改动备份越攒越多 | 默认只保留最近 20 条已提交或已回滚的备份，超出自动清理；失败或未完成的备份会保留。保留数量可改，维护页还能手动清一次 |
+| 事务备份越攒越多 | 默认只保留最近 20 条已提交或已回滚的备份，超出自动清理；失败或未完成的备份会保留。保留数量可改，维护页还能手动清一次 |
+| 跑过的任务记录越攒越多 | 默认保留最近 100 条、最多 200 MB，超出后从最旧的任务开始清理；最近 5 条和 1 分钟内刚结束的任务会保留 |
 | 助手不知道手机有 root，反复解释 | 新对话自动带上一段小提示，告诉助手 `dsh-root` / `dsh-apply` / `dsh-run` 怎么用 |
 | 重命令在 proot 里太费劲 | 自动调度把装包、构建、测试送进 chroot 快车道，轻命令仍走 proot |
 | 不知道后台到底在干嘛 | 自带网页控制台：状态、测试、重启后台、日志、暂存修改、改动回滚都放在手边 |
@@ -113,7 +117,8 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 - **手动加速**：`dsh-chroot '命令'` 直接走 chroot，`dsh-chroot --root` 用受限 root。
 - **改系统文件留后路**：`dsh-apply` 修改前自动备份，写坏了可以回滚。
 - **只读分区也能试**：`/system` 这类分区上的已有文件，可以先暂存，重启后生效；启动异常会自动停用这批改动。
-- **备份不会无限长胖**：默认保留最近 20 条，自动清理旧备份，也能手动立刻清理。
+- **事务备份不会无限长胖**：默认保留最近 20 条，自动清理旧事务备份，也能手动立刻清理。
+- **任务记录不会无限长胖**：默认保留最近 100 条、最多 200 MB，超出自动清理；维护页可手动清理，被清理的任务不能用 `--status` 查。
 - **自带网页控制台**：状态页、设置页、日志页、维护页、关于页，一条条看得明白。
 - **新对话会自己开窍**：自动告诉助手“这台手机有 root 桥”，不用每次从零解释。
 - **本机运行，不偷偷升级**：模块脚本不联网；更新由你在 SukiSU 里确认。
@@ -134,7 +139,7 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 
 ## 安装
 
-1. 在 KernelSU / SukiSU 里刷入 `DSH-Root-Bridge-v3.8.3.zip`
+1. 在 KernelSU / SukiSU 里刷入 `DSH-Root-Bridge-v3.8.4.zip`
 2. 重启手机
 3. 启动（或重启）DSH Go
 4. 在 SukiSU 的模块列表里点 DSH Root Bridge → WebUI → 点「测试 Root 通道」
@@ -210,9 +215,9 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 底部导航从左到右是「状态 / 设置 / 日志 / 维护 / 关于」。
 
 - **状态**：一条条长条显示后台执行器、自动守护、root 通道、自动加速、异常记录、命令超时和暂存修改。可以「测试 Root 通道」「重启后台」「复制诊断」。
-- **设置**：命令超时、改动备份最多保留数量（1–500，默认 20）、自动加速开关、记录出错任务、自动刷新、外观（跟随系统 / 浅色 / 深色）。
+- **设置**：命令超时、事务备份最多保留数量（1–500，默认 20）、任务记录最多保留（20–500，默认 100）和最大占用（20–2000 MB，默认 200）、自动加速开关、记录出错任务、自动刷新、外观（跟随系统 / 浅色 / 深色）。
 - **日志**：看最近的异常日志，也可以复制或清空（清空要二次确认）。
-- **维护**：有暂存到 Overlay 的文件时才显示 Overlay 卡片，可以逐项撤销；最近 5 条修改记录折叠展示，已提交的可以回滚；「清理旧备份」可以立即按设置的保留数量清理一次。
+- **维护**：有暂存到 Overlay 的文件时才显示 Overlay 卡片，可以逐项撤销；最近 5 条修改记录折叠展示，已提交的可以回滚；「清理事务备份」可以立即按当前保留数量清理一次；「任务记录」卡片显示已完成任务数量和占用，并可按当前设置清理旧任务记录。
 - **关于**：版本、作者、项目主页、更新日志、检查更新、打赏作者和帮助说明。
 
 ## 安全提醒
@@ -232,7 +237,8 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 - **新对话里没有 root 提示词**：重启一次 DSH Go 引擎（或者重启手机）；提示词依赖 `web` profile 和 Cordis 加载。
 - **检查更新看不到新版本**：在 SukiSU 里下拉刷新模块列表；刚发布时可能有缓存，必要时清除 SukiSU 的“缓存”（不是数据）后再试。
 - **Overlay 没生效**：确认重启过手机；启动保护触发时会自动停用整批 Overlay，需要重新 `stage`。
-- **旧备份占空间**：到「设置」调小「改动备份最多保留」，再到「维护」点「清理旧备份」。
+- **事务备份占空间**：到「设置」调小「改动备份最多保留」，再到「维护」点「清理事务备份」。
+- **任务记录占空间**：到「设置」调小「任务记录最多保留」或「任务记录最大占用」，再到「维护」点「清理旧任务记录」；被清掉的任务不能用 `dsh-root --status` 再查。
 - **想看详细报错**：在 WebUI「日志」页开启异常记录，然后复现一次问题再回来查看。
 
 ## 给爱折腾的人（技术参考）
@@ -259,6 +265,7 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 | `DSH_ROOT_ERROR_LOG_BYTES` | `262144` | 异常日志轮转阈值（约 256 KiB） |
 | `DSH_ROOT_STATEDIR` | `/data/adb/dsh-ksu-bridge` | 状态、事务、Overlay、日志目录 |
 | `DSH_ROOT_CHANNEL_NAME` | `.dsh-root.v3` | app 私有目录下的队列通道名 |
+| `DSH_FAKE_LINKS_TTL` | `600` | 伪硬链接扫描缓存有效期（秒），过期后强制重扫 |
 
 **常用路径**
 
@@ -267,6 +274,9 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 - 异常日志开关：`/data/adb/dsh-ksu-bridge/config/error-log`（`1` 开启、`0` 关闭）
 - 事务备份：`/data/adb/dsh-ksu-bridge/transactions/<txid>/`
 - 备份保留数量：`/data/adb/dsh-ksu-bridge/config/txn-keep`（1–500，默认 20）
+- 任务记录保留条数：`/data/adb/dsh-ksu-bridge/config/done-keep`（20–500，默认 100）
+- 任务记录占用上限：`/data/adb/dsh-ksu-bridge/config/done-max-mb`（20–2000 MB，默认 200）
+- 伪硬链接扫描缓存标记：`/data/adb/dsh-ksu-bridge/fake-links.marker`
 - 只读分区暂存：`/data/adb/dsh-ksu-bridge/overlay/`
 - 客户端：`/usr/local/bin/dsh-root`、`/usr/local/bin/dsh-apply`、`/usr/local/bin/dsh-run`、`/usr/local/bin/dsh-chroot`
 - 加速配置：`/data/adb/dsh-ksu-bridge/config/accel`（`0` 关闭自动加速，缺省或 `1` 开启）
@@ -286,11 +296,11 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 **共享 rootfs 的技术说明**
 
 - chroot 任务退出后，会把本次改动过的文件属主还原给应用，并修复 SELinux 上下文；`apt/dpkg` 等真 root 任务只拿到装包所需的少量能力，看不到宿主 `/proc`、`/sys`、`/sdcard`。
-- DSH Go 的 proot/tawcroot 会把部分硬链接表示成 `tawcroot:link:*` 符号链接。chroot 任务开始前，模块会把这些链接还原成真实硬链接，保证 chroot 和 proot 都能正常读取（例如 Git 仓库）。
+- DSH Go 的 proot/tawcroot 会把部分硬链接表示成 `tawcroot:link:*` 符号链接。chroot 任务开始前，模块会把这些链接还原成真实硬链接，保证 chroot 和 proot 都能正常读取（例如 Git 仓库）；扫描结果会缓存，`runtime/tawcroot/link` 有新变化时自动失效，10 分钟强制刷新一次。
 
 ## 卸载
 
-在 KernelSU / SukiSU 中卸载模块并重启。卸载会停掉后台进程、移除 root 客户端和提示词插件，并把被自动加速覆盖的 `npm` / `pnpm` / `apt` 等命令入口恢复原样；事务备份会留在 `/data/adb/dsh-ksu-bridge/` 下，方便排查或恢复。
+在 KernelSU / SukiSU 中卸载模块并重启。卸载会停掉后台进程、移除 root 客户端和提示词插件，清掉 app 私有的 `.dsh-root.v3` 队列目录，并把被自动加速覆盖的 `npm` / `pnpm` / `apt` 等命令入口恢复原样；事务备份会留在 `/data/adb/dsh-ksu-bridge/` 下，方便排查或恢复。
 
 ## 打赏作者
 
@@ -300,4 +310,5 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 
 - `node tests/webui-persistent-shell.test.js`：在同一个持久 shell 里回归测试 WebUI 用到的命令
 - `node tests/accel-policy.test.js`：检查自动调度规则会不会把命令送错路
+- `node tests/fake-links-cache.test.js`：检查伪硬链接扫描缓存会跳过重复扫描，也会在 tawcroot 变化或超时后重扫
 - 更详细的约束、真机验收清单和发布检查见 [DEVELOPMENT.md](DEVELOPMENT.md)
