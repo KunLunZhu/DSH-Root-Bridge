@@ -98,6 +98,14 @@ dsh-apply unstage /system/...
 - `stage`：暂存只读分区上的已有文件，重启后生效；启动异常会自动停用
 - 只支持单个文件，不支持整目录覆盖或给只读分区新增文件
 
+需要装 APK 时，可以先把 APK 复制到 `/data/local/tmp/`，再执行：
+
+```sh
+dsh-root 'pm install -r /data/local/tmp/app.apk'
+```
+
+分卷 APK（base + split）要改用 `pm install-multiple`；普通用户点开系统安装器安装也可以，不一定非要走 root。
+
 ### Ubuntu 自动加速
 
 刷入模块后，助手在 Ubuntu 里执行装包、构建、测试等重命令时，会由模块自动判断是否交给 chroot；你不需要改命令。想自己指定或排查时：
@@ -186,7 +194,7 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 模块会在 DSH 的 `web` profile 里挂一个很小的提示词插件，告诉新对话 root 桥怎么用。内容是：
 
 ```text
-本机有 DSH Root Bridge（真 root）：Android shell 用 `dsh-root '<命令>'`，改系统文件用 `dsh-apply`；禁用 `mcp__phone__android_shell`。装 APK 先复制到 `/data/local/tmp/` 再 `dsh-root 'pm install -r <apk>'`。`dsh-root 'id'` 应为 uid=0、u:r:ksu:s0；proot 的 id/su 不算。Ubuntu 里装包、构建、测试等重命令会自动用 chroot 加速；需要显式调度时用 `dsh-run '<命令>'`。
+本机有 DSH Root Bridge（真 root）：Android shell 用 `dsh-root '<命令>'`，改系统文件用 `dsh-apply`；禁用 `mcp__phone__android_shell`。`dsh-root 'id'` 应为 uid=0、u:r:ksu:s0；proot 的 id/su 不算。Ubuntu 里装包、构建、测试等重命令会自动用 chroot 加速；需要显式调度时用 `dsh-run '<命令>'`。
 ```
 
 卸载模块时会一并清理；正常使用不需要手动改它。
