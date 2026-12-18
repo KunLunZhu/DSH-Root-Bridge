@@ -1,7 +1,7 @@
 id=dsh-ksu-bridge
 name=DSH Root Bridge
-version=v3.8.0
-versionCode=30080
+version=v3.8.1
+versionCode=30081
 author=渣男
 updateJson=https://raw.githubusercontent.com/KunLunZhu/DSH-Root-Bridge/main/update.json
 description=让 DSH 用上真正的 root：命令排队执行、改文件前自动备份并能回滚、只读分区可暂存；自带网页控制台，新对话自动知道怎么用。新增 Ubuntu 自动加速：装包、构建、测试等重命令自动选 chroot，其它仍走 proot。

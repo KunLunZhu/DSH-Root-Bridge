@@ -2,7 +2,7 @@
 
 **给 DSH Go 搭一座通往 root 的小桥。**
 
-作者：渣男 · 当前版本：v3.8.0
+作者：渣男 · 当前版本：v3.8.1
 
 DSH Go 的 Ubuntu 环境像一间舒服的小屋，但平时碰不到手机真正的系统。这个模块在门口搭了一座桥：助手可以把需要 root 权限的活交给它，它会排队、限时、留好退路。刷入后，新对话里的助手会自动知道这座桥怎么走。
 
@@ -53,7 +53,7 @@ DSH Go 的 Ubuntu 环境像一间舒服的小屋，但平时碰不到手机真�
 
 ## 安装
 
-1. 在 KernelSU / SukiSU 里刷入 `DSH-Root-Bridge-v3.8.0.zip`
+1. 在 KernelSU / SukiSU 里刷入 `DSH-Root-Bridge-v3.8.1.zip`
 2. 重启手机
 3. 启动（或重启）DSH Go
 4. 在 SukiSU 的模块列表里点 DSH Root Bridge → WebUI → 点「测试 Root 通道」

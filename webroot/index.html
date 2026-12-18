@@ -4,19 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#0b1220">
+  <meta name="theme-color" content="#f5f7fb">
   <title>DSH Root Bridge</title>
   <script>
     (function () {
       try {
         var pref = localStorage.getItem('dshRootBridgeTheme');
+        if (pref !== 'light' && pref !== 'dark' && pref !== 'system') pref = 'light';
         var dark = pref === 'dark' ||
-          (pref !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          (pref === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=3.8.0">
+  <link rel="stylesheet" href="style.css?v=3.8.1">
 </head>
 <body>
   <div class="wrap">
@@ -30,11 +31,11 @@
           </svg>
         </span>
         <div class="brand-copy">
-          <div class="eyebrow">KernelSU / SukiSU module</div>
+          <div class="eyebrow">KernelSU / SukiSU 模块</div>
           <h1 id="moduleTitle">DSH Root Bridge</h1>
-          <p class="sub">单 worker root 通道 · 可验证、可回滚</p>
+          <p class="sub">排队执行 · 可验证 · 可回滚</p>
         </div>
-        <span class="badge" id="versionBadge">v3.8.0</span>
+        <span class="badge" id="versionBadge">v3.8.1</span>
       </div>
     </header>
 
@@ -47,21 +48,21 @@
                 <path d="M3 12h4l2.5-6 4 12 2.5-6H21"></path>
               </svg>
             </span>
-            <h2>通道状态</h2>
+            <h2>运行状态</h2>
           </div>
           <div class="btn-row">
             <button class="btn ghost" id="btnRefresh" type="button">刷新</button>
-            <button class="btn ghost danger" id="btnRestart" type="button">重启通道</button>
+            <button class="btn ghost danger" id="btnRestart" type="button">重启后台</button>
           </div>
         </div>
         <div class="grid">
-          <div class="stat"><div class="k">Worker</div><div class="v" id="stWorker">—</div></div>
-          <div class="stat"><div class="k">Supervisor</div><div class="v" id="stSupervisor">—</div></div>
-          <div class="stat"><div class="k">通道目录</div><div class="v" id="stReady">—</div></div>
-          <div class="stat"><div class="k">Chroot 加速</div><div class="v" id="stChroot">—</div></div>
-          <div class="stat"><div class="k">默认任务超时</div><div class="v" id="stTimeout">—</div></div>
-          <div class="stat"><div class="k">日志记录</div><div class="v" id="stErrlog">—</div></div>
-          <div class="stat"><div class="k">Overlay</div><div class="v" id="stOverlay">—</div></div>
+          <div class="stat"><div class="k">后台执行器</div><div class="v" id="stWorker">—</div></div>
+          <div class="stat"><div class="k">自动守护</div><div class="v" id="stSupervisor">—</div></div>
+          <div class="stat"><div class="k">root 通道</div><div class="v" id="stReady">—</div></div>
+          <div class="stat"><div class="k">自动加速</div><div class="v" id="stChroot">—</div></div>
+          <div class="stat"><div class="k">命令超时</div><div class="v" id="stTimeout">—</div></div>
+          <div class="stat"><div class="k">异常记录</div><div class="v" id="stErrlog">—</div></div>
+          <div class="stat"><div class="k">暂存修改</div><div class="v" id="stOverlay">—</div></div>
         </div>
         <div class="meta-stack">
           <div class="meta" id="stMeta" aria-live="polite">正在读取状态…</div>
@@ -92,9 +93,10 @@
             <h2>设置</h2>
           </div>
         </div>
+        <p class="settings-note">按习惯调整即可，默认值一般就很合适。</p>
         <div class="setting">
           <div class="label-row">
-            <label for="timeoutInput">默认任务超时（秒）</label>
+            <label for="timeoutInput">命令超时时间（秒）</label>
             <span class="dirty-flag" id="timeoutDirty" hidden>未保存</span>
           </div>
           <div class="input-line">
@@ -106,12 +108,12 @@
             <button class="chip" type="button" data-timeout="900">15 分钟</button>
             <button class="chip" type="button" data-timeout="3600">1 小时</button>
           </div>
-          <p class="hint">范围 1–86400 秒，默认 300。保存后对之后通过 <code>dsh-root</code> / <code>dsh-apply</code> 提交的任务生效；环境变量 <code>DSH_ROOT_TIMEOUT</code> 仍会覆盖此设置。</p>
+          <p class="hint">超过这个时间还没结束，模块会自动停止它。默认 5 分钟；只影响需要 root 的任务，不影响 Ubuntu 里普通命令的自动加速。</p>
         </div>
         <div class="setting row-between">
           <div>
             <label for="accelToggle">自动加速</label>
-            <p class="hint">默认开启。把装包（apt/npm/pip）、构建、测试等吃系统调用的重命令自动交给 chroot；chroot 不可用或命令不适合时自动留在 proot。关闭后全部走 proot，直接写 <code>dsh-chroot</code> 仍可手动调度。</p>
+            <p class="hint">把装包、编译、跑测试这类比较慢的命令自动放到更快的方式里运行；普通命令和终端里的交互操作保持原样。关掉后全部按原来的方式运行。</p>
           </div>
           <label class="switch" aria-label="自动加速开关">
             <input id="accelToggle" type="checkbox" checked>
@@ -120,8 +122,8 @@
         </div>
         <div class="setting row-between">
           <div>
-            <label for="logToggle">异常日志</label>
-            <p class="hint">开启后记录异常任务（非 0 退出、超时、输出超限、重启中断等）。关闭后不再记录新日志，已有日志保留。</p>
+            <label for="logToggle">记录出错的任务</label>
+            <p class="hint">失败、超时或被中断的任务会写进「日志」，方便回头查原因。日志可能包含命令输出，发给别人前先看一眼。</p>
           </div>
           <label class="switch" aria-label="异常日志开关">
             <input id="logToggle" type="checkbox">
@@ -130,8 +132,8 @@
         </div>
         <div class="setting row-between">
           <div>
-            <label for="autoRefreshToggle">自动刷新状态</label>
-            <p class="hint">每 5 秒刷新一次通道状态；页面切到后台时暂停。</p>
+            <label for="autoRefreshToggle">自动刷新</label>
+            <p class="hint">停留在状态页时每 5 秒更新一次；页面切到后台时自动暂停。</p>
           </div>
           <label class="switch" aria-label="自动刷新状态开关">
             <input id="autoRefreshToggle" type="checkbox" checked>
@@ -139,12 +141,13 @@
           </label>
         </div>
         <div class="setting">
-          <label>界面主题</label>
+          <label>外观</label>
           <div class="theme-picker" role="group" aria-label="界面主题">
             <button class="theme-option" type="button" data-theme-choice="system">跟随系统</button>
             <button class="theme-option" type="button" data-theme-choice="light">浅色</button>
             <button class="theme-option" type="button" data-theme-choice="dark">深色</button>
           </div>
+          <p class="hint">默认是浅色；深色用了柔和的墨蓝，不会一片黑。</p>
         </div>
       </section>
     </div>
@@ -181,7 +184,7 @@
                 <path d="m12 3 9 5-9 5-9-5 9-5z"></path><path d="m3 13 9 5 9-5"></path>
               </svg>
             </span>
-            <h2>Overlay</h2>
+            <h2>暂存修改</h2>
           </div>
           <button class="btn ghost" id="btnLoadOverlay" type="button">刷新</button>
         </div>
@@ -197,13 +200,13 @@
                 <path d="M4 7h16"></path><path d="M4 12h16"></path><path d="M4 17h10"></path>
               </svg>
             </span>
-            <h2>最近事务</h2>
+            <h2>最近改动</h2>
           </div>
           <button class="btn ghost" id="btnLoadTxn" type="button">刷新</button>
         </div>
         <details class="fold" id="txnFold">
           <summary class="fold-summary">
-            <span class="meta" id="txnCount">暂无事务</span>
+            <span class="meta" id="txnCount">暂无改动记录</span>
             <span class="fold-chevron" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="m6 9 6 6 6-6"></path>
@@ -282,13 +285,13 @@
             </span>
           </summary>
           <div class="fold-body help-list">
-            <div class="help-item"><b>Worker / Supervisor</b><span>通道后台进程是否在运行。</span></div>
-            <div class="help-item"><b>通道目录</b><span>root 命令队列是否已经就绪。</span></div>
-            <div class="help-item"><b>默认任务超时</b><span>单次任务最多等待的时间；环境变量 <code>DSH_ROOT_TIMEOUT</code> 会覆盖这里。</span></div>
-            <div class="help-item"><b>Chroot 加速</b><span>自动把重命令放进独立挂载命名空间的 chroot，共用现有 Ubuntu 文件；退出后挂载自动消失。apt/dpkg 会以受限 root 执行并在结束后把改动的文件归属还原给应用。重命令默认最多等 1 小时，可用 <code>DSH_CHROOT_TIMEOUT</code> 覆盖。</span></div>
-            <div class="help-item"><b>异常日志</b><span>开启后会记录失败、超时等异常任务，可能包含敏感信息。</span></div>
-            <div class="help-item"><b>Overlay</b><span>用 <code>dsh-apply stage</code> 暂存的文件重启后生效；启动待确认需要在 600 秒内完成启动。</span></div>
-            <div class="help-item"><b>最近事务</b><span><code>dsh-apply replace/delete</code> 的修改记录，已提交的事务可以尝试回滚。</span></div>
+            <div class="help-item"><b>后台执行器 / 自动守护</b><span>负责排队执行 root 命令，以及让后台服务保持在线。</span></div>
+            <div class="help-item"><b>root 通道</b><span>root 命令队列是否已经准备好。</span></div>
+            <div class="help-item"><b>命令超时</b><span>单条 root 命令最多等待多长时间，超时会自动停止。</span></div>
+            <div class="help-item"><b>自动加速</b><span>把重命令自动交给更快的 chroot 运行，和 proot 共用同一个 Ubuntu；不合适的命令会留在 proot。apt/dpkg 结束后会把改动文件的归属还原给应用。</span></div>
+            <div class="help-item"><b>异常记录</b><span>失败、超时等任务会写进「日志」，可能包含敏感输出。</span></div>
+            <div class="help-item"><b>暂存修改</b><span>用 <code>dsh-apply stage</code> 暂存的文件重启后生效；重启后 600 秒内需要确认，否则自动停用。</span></div>
+            <div class="help-item"><b>最近改动</b><span><code>dsh-apply replace/delete</code> 的修改记录；已提交的可以尝试回滚。</span></div>
           </div>
         </details>
       </section>
@@ -296,7 +299,7 @@
 
     <footer class="foot">
       <span class="foot-dot" aria-hidden="true"></span>
-      <span>状态与日志由本机 worker 写入 · 本页面通过 SukiSU WebUI 以 root 读取</span>
+      <span>状态和日志只保存在本机 · 页面通过 SukiSU WebUI 读取</span>
     </footer>
   </div>
 
@@ -355,6 +358,6 @@
     </button>
   </nav>
 
-  <script src="app.js?v=3.8.0"></script>
+  <script src="app.js?v=3.8.1"></script>
 </body>
 </html>

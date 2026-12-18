@@ -32,7 +32,7 @@
   let clearArmTimer = null;
   let currentLogText = '';
   let currentTab = 'status';
-  let themePreference = 'system';
+  let themePreference = 'light';
   let lastStatusData = null;
 
   const $ = (id) => document.getElementById(id);
@@ -182,9 +182,9 @@
   function readThemePref() {
     try {
       const stored = localStorage.getItem(THEME_KEY);
-      return stored === 'light' || stored === 'dark' ? stored : 'system';
+      return stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'light';
     } catch (e) {
-      return 'system';
+      return 'light';
     }
   }
 
@@ -193,7 +193,7 @@
     const dark = themePreference === 'dark' || (themePreference === 'system' && systemDark);
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', dark ? '#070b14' : '#eef2f9');
+    if (meta) meta.setAttribute('content', dark ? '#121927' : '#f5f7fb');
     document.querySelectorAll('.theme-option').forEach((btn) => {
       const active = btn.dataset.themeChoice === themePreference;
       btn.classList.toggle('active', active);
@@ -942,7 +942,7 @@ echo "enabled=${value}"
     list.textContent = '';
     metaEl.classList.remove('error');
     if (!data.rows.length) {
-      countEl.textContent = data.total > 0 ? '共 ' + data.total + ' 条' : '暂无事务';
+      countEl.textContent = data.total > 0 ? '共 ' + data.total + ' 条' : '暂无改动记录';
       metaEl.textContent = '';
       return;
     }
@@ -1006,11 +1006,11 @@ echo "enabled=${value}"
         const meta = $('overlayMeta');
         if (card) card.hidden = false;
         if (meta) {
-          meta.textContent = '读取 Overlay 失败：' + shortError(err);
+          meta.textContent = '读取暂存修改失败：' + shortError(err);
           meta.classList.add('error');
         }
       } else if (manual) {
-        toast('读取 Overlay 失败：' + shortError(err));
+        toast('读取暂存修改失败：' + shortError(err));
       }
     } finally {
       overlayBusy = false;
@@ -1039,12 +1039,12 @@ echo "enabled=${value}"
       const count = $('txnCount');
       if (count) count.textContent = '读取失败';
       if (meta) {
-        meta.textContent = '读取事务失败：' + shortError(err);
+        meta.textContent = '读取改动记录失败：' + shortError(err);
         meta.classList.add('error');
       }
       const list = $('txnList');
       if (list) list.textContent = '';
-      if (manual) toast('读取事务失败：' + shortError(err));
+      if (manual) toast('读取改动记录失败：' + shortError(err));
     } finally {
       txnBusy = false;
       if (manual && btn) {
@@ -1074,14 +1074,14 @@ echo "enabled=${value}"
     const target = btn.dataset.overlayTarget || '';
     if (target.charAt(0) !== '/') {
       resetArmedButton(btn, '撤销');
-      toast('无效的 Overlay 目标');
+      toast('无效的暂存目标');
       return;
     }
     btn.disabled = true;
     btn.textContent = '撤销中…';
     try {
       await runTxnAction('unstage', target);
-      toast('已撤销 Overlay');
+      toast('已撤销暂存修改');
       await loadOverlay(false);
       await loadTransactions(false);
       await refreshStatus(false);
@@ -1099,14 +1099,14 @@ echo "enabled=${value}"
     const txid = btn.dataset.txnId || '';
     if (!/^[A-Za-z0-9._-]+$/.test(txid)) {
       resetArmedButton(btn, '回滚');
-      toast('无效的事务 ID');
+      toast('无效的改动记录');
       return;
     }
     btn.disabled = true;
     btn.textContent = '回滚中…';
     try {
       await runTxnAction('rollback', txid);
-      toast('已回滚事务');
+      toast('已回滚改动');
       await loadOverlay(false);
       await loadTransactions(false);
       await refreshStatus(false);
@@ -1120,7 +1120,7 @@ echo "enabled=${value}"
   async function restartWorker() {
     if (restartBusy) return;
     const btn = $('btnRestart');
-    if (!armTwoStepButton(btn, '重启通道', '确认重启')) return;
+    if (!armTwoStepButton(btn, '重启后台', '确认重启')) return;
     restartBusy = true;
     btn.disabled = true;
     btn.textContent = '重启中…';
@@ -1129,16 +1129,16 @@ echo "enabled=${value}"
       const out = (r.stdout || '').trim();
       if (r.errno !== 0) {
         throw new Error(out.indexOf('restarted=0') >= 0
-          ? '未能重启 worker，可能需要重启手机'
+          ? '未能重启后台，可能需要重启手机'
           : ((r.stderr || '').trim() || ('exit ' + r.errno)));
       }
-      toast('Root 通道已重启');
+      toast('后台已重启');
       refreshLive();
     } catch (err) {
       toast('重启失败：' + shortError(err));
     } finally {
       restartBusy = false;
-      if (btn.isConnected) resetArmedButton(btn, '重启通道');
+      if (btn.isConnected) resetArmedButton(btn, '重启后台');
     }
   }
 
