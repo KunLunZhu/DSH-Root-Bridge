@@ -25,6 +25,8 @@
   let restartBusy = false;
   let timeoutDirty = false;
   let lastStatusTimeout = '300';
+  let keepDirty = false;
+  let lastStatusKeep = '20';
   let lastStatusAt = '';
   let autoRefreshEnabled = true;
   let autoRefreshTimer = null;
@@ -193,7 +195,7 @@
     const dark = themePreference === 'dark' || (themePreference === 'system' && systemDark);
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', dark ? '#121927' : '#f5f7fb');
+    if (meta) meta.setAttribute('content', dark ? '#11162a' : '#f7f5ff');
     document.querySelectorAll('.theme-option').forEach((btn) => {
       const active = btn.dataset.themeChoice === themePreference;
       btn.classList.toggle('active', active);
@@ -356,6 +358,11 @@
     if (flag) flag.hidden = !timeoutDirty;
   }
 
+  function updateKeepDirtyFlag() {
+    const flag = $('keepDirty');
+    if (flag) flag.hidden = !keepDirty;
+  }
+
   function fallbackCopyText(text) {
     try {
       const ta = document.createElement('textarea');
@@ -455,6 +462,12 @@ echo "done=$(ls -1 "$CHAN/done" 2>/dev/null | wc -l)"
 T=$(cat "$CHAN/timeout" 2>/dev/null)
 [ -n "$T" ] || T=300
 echo "timeout=$T"
+K=$(cat "$STATE/config/txn-keep" 2>/dev/null)
+case "$K" in
+  ''|*[!0-9]*) K=20 ;;
+esac
+[ "$K" -ge 1 ] && [ "$K" -le 500 ] || K=20
+echo "keep=$K"
 L=0
 [ -f "$STATE/config/error-log" ] && [ "$(cat "$STATE/config/error-log" 2>/dev/null)" = "1" ] && L=1
 echo "errlog=$L"
@@ -636,8 +649,9 @@ curl -fsSL --max-time 10 -H 'Accept: application/vnd.github+json' '${UPDATE_API_
 `;
 
   function buildTxnActionCmd(op, value) {
-    const field = op === 'rollback' ? 'txid' : 'target';
+    const field = op === 'rollback' ? 'txid' : (op === 'cleanup' ? '' : 'target');
     const quoted = "'" + String(value).replace(/'/g, "'\\''") + "'";
+    const fieldWrite = field ? `printf '%s' ${quoted} > "$NEW/${field}" || exit 1` : '';
     return `
 (
 CHAN='${CHAN}'
@@ -653,7 +667,7 @@ printf '%s\\n' 'txn' > "$NEW/kind" || exit 1
 printf '%s\\n' '${op}' > "$NEW/op" || exit 1
 printf '%s\\n' "$(( $(date +%s) + 10 ))" > "$NEW/deadline" || exit 1
 printf '%s\\n' '0' > "$NEW/allow_empty" || exit 1
-printf '%s' ${quoted} > "$NEW/${field}" || exit 1
+    ${fieldWrite}
 mv "$NEW" "$Q" 2>/dev/null || { rm -rf "$NEW"; echo 'STATUS=ERROR'; echo '无法提交任务'; exit 1; }
 i=0
 while [ ! -f "$CHAN/done/$JOB/rc" ] && [ "$i" -lt 120 ]; do
@@ -695,6 +709,29 @@ TMP="$CHAN/.timeout.$$"
 printf '%s\\n' "$T" > "$TMP" 2>/dev/null || { echo '写入超时配置失败' >&2; exit 1; }
 chmod 0644 "$TMP" 2>/dev/null
 mv -f "$TMP" "$CHAN/timeout" 2>/dev/null || { rm -f "$TMP"; echo '写入超时配置失败' >&2; exit 1; }
+echo "saved=$T"
+)
+`;
+  }
+
+  function buildSaveKeepCmd(value) {
+    return `
+(
+T='${value}'
+STATE='${STATE}'
+case "$T" in
+  ''|*[!0-9]*) echo '无效的保留数量' >&2; exit 2 ;;
+esac
+[ "$T" -ge 1 ] && [ "$T" -le 500 ] || { echo '保留数量必须在 1-500 条之间' >&2; exit 2; }
+mkdir -p "$STATE/config" 2>/dev/null || { echo '无法创建配置目录' >&2; exit 1; }
+chmod 0700 "$STATE/config" 2>/dev/null
+printf '%s\\n' "$T" > "$STATE/config/txn-keep.new.$$" 2>/dev/null || { echo '写入配置失败' >&2; exit 1; }
+chmod 0600 "$STATE/config/txn-keep.new.$$" 2>/dev/null
+mv -f "$STATE/config/txn-keep.new.$$" "$STATE/config/txn-keep" 2>/dev/null || {
+  rm -f "$STATE/config/txn-keep.new.$$"
+  echo '写入配置失败' >&2
+  exit 1
+}
 echo "saved=$T"
 )
 `;
@@ -790,6 +827,17 @@ echo "enabled=${value}"
         timeoutDirty = false;
       }
       updateTimeoutDirtyFlag();
+    }
+    const keep = /^\d+$/.test(data.keep || '') ? data.keep : '20';
+    lastStatusKeep = keep;
+    const keepInput = $('keepInput');
+    if (keepInput) {
+      if (!keepDirty) {
+        if (document.activeElement !== keepInput) keepInput.value = keep;
+      } else if (keepInput.value.trim() === keep) {
+        keepDirty = false;
+      }
+      updateKeepDirtyFlag();
     }
     const logToggle = $('logToggle');
     if (logToggle && !logToggle.disabled) logToggle.checked = on('errlog');
@@ -1054,6 +1102,25 @@ echo "enabled=${value}"
     }
   }
 
+  async function cleanTransactions() {
+    const btn = $('btnCleanTxn');
+    if (!btn) return;
+    if (!armTwoStepButton(btn, '清理旧备份', '确认清理')) return;
+    btn.disabled = true;
+    btn.textContent = '清理中…';
+    try {
+      const kv = await runTxnAction('cleanup', '');
+      const deleted = Number(kv.deleted || 0);
+      toast(deleted > 0 ? '已清理 ' + deleted + ' 条旧备份' : '没有需要清理的旧备份');
+      await loadTransactions(false);
+      await refreshStatus(false);
+    } catch (err) {
+      toast('清理失败：' + shortError(err));
+    } finally {
+      if (btn.isConnected) resetArmedButton(btn, '清理旧备份');
+    }
+  }
+
   async function runTxnAction(op, value) {
     const r = await ksuExec(buildTxnActionCmd(op, value));
     const kv = parseKV(r.stdout);
@@ -1221,6 +1288,7 @@ echo "enabled=${value}"
         ' · 已完成 ' + (data.done || '0'));
       lines.push('默认超时: ' + (data.timeout || '?') + ' 秒 · 异常日志记录: ' + (data.errlog === '1' ? '开启' : '关闭'));
       lines.push('Chroot 加速: ' + (data.accel === '0' ? '已关闭' : (data.chroot === '1' ? '已就绪' : '不可用')));
+      lines.push('改动备份: 最多保留 ' + (data.keep || '20') + ' 条');
       lines.push('Overlay: ' + (data.overlay || '0') + ' 项' + (data.pending === '1' ? '（待确认）' : ''));
       lines.push('日志大小: error.log ' + (data.logsize || '0') +
         ' B · worker.log ' + (data.workerlogsize || '0') +
@@ -1307,6 +1375,37 @@ echo "enabled=${value}"
       timeoutDirty = false;
       updateTimeoutDirtyFlag();
       toast('已保存默认超时：' + value + ' 秒');
+      await refreshStatus(false);
+    } catch (err) {
+      toast('保存失败：' + describeError(err));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label || '保存';
+    }
+  }
+
+  async function saveKeep() {
+    const btn = $('btnSaveKeep');
+    if (btn.disabled) return;
+    const raw = $('keepInput').value.trim();
+    if (!/^\d+$/.test(raw)) {
+      toast('请输入整数条数');
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 1 || value > 500) {
+      toast('保留数量范围是 1-500 条');
+      return;
+    }
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const r = await ksuExec(buildSaveKeepCmd(String(value)));
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      keepDirty = false;
+      updateKeepDirtyFlag();
+      toast('已保存：最多保留 ' + value + ' 条改动备份');
       await refreshStatus(false);
     } catch (err) {
       toast('保存失败：' + describeError(err));
@@ -1501,12 +1600,38 @@ echo "enabled=${value}"
       });
     });
 
+    $('keepInput').addEventListener('input', () => {
+      keepDirty = true;
+      updateKeepDirtyFlag();
+    });
+    $('keepInput').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        saveKeep();
+      } else if (ev.key === 'Escape') {
+        $('keepInput').value = lastStatusKeep;
+        keepDirty = false;
+        updateKeepDirtyFlag();
+        $('keepInput').blur();
+      }
+    });
+    document.querySelectorAll('.chip[data-keep]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const input = $('keepInput');
+        input.value = btn.dataset.keep;
+        keepDirty = true;
+        updateKeepDirtyFlag();
+        input.focus();
+      });
+    });
+
     $('btnRefresh').addEventListener('click', () => refreshStatus(true));
     $('btnRestart').addEventListener('click', restartWorker);
     $('btnTest').addEventListener('click', testChannel);
     $('btnCopyTestResult').addEventListener('click', copyTestResult);
     $('btnCopyDiag').addEventListener('click', copyDiagnostics);
     $('btnSaveTimeout').addEventListener('click', saveTimeout);
+    $('btnSaveKeep').addEventListener('click', saveKeep);
     $('accelToggle').addEventListener('change', onAccelToggle);
     $('logToggle').addEventListener('change', onLogToggle);
     $('btnLoadLog').addEventListener('click', () => loadLog(true));
@@ -1515,6 +1640,7 @@ echo "enabled=${value}"
     $('btnLoadOverlay').addEventListener('click', () => loadOverlay(true));
     $('overlayList').addEventListener('click', onOverlayListClick);
     $('btnLoadTxn').addEventListener('click', () => loadTransactions(true));
+    $('btnCleanTxn').addEventListener('click', cleanTransactions);
     $('txnList').addEventListener('click', onTxnListClick);
     $('btnOpenHome').addEventListener('click', () => {
       if (!openExternalUrl(REPO_URL)) toast('无法打开项目主页');

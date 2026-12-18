@@ -2,7 +2,7 @@
 
 **给 DSH Go 搭一座通往 root 的小桥。**
 
-作者：渣男 · 当前版本：v3.8.1
+作者：渣男 · 当前版本：v3.8.2
 
 DSH Go 的 Ubuntu 环境像一间舒服的小屋，但平时碰不到手机真正的系统。这个模块在门口搭了一座桥：助手可以把需要 root 权限的活交给它，它会排队、限时、留好退路。刷入后，新对话里的助手会自动知道这座桥怎么走。
 
@@ -53,7 +53,7 @@ DSH Go 的 Ubuntu 环境像一间舒服的小屋，但平时碰不到手机真�
 
 ## 安装
 
-1. 在 KernelSU / SukiSU 里刷入 `DSH-Root-Bridge-v3.8.1.zip`
+1. 在 KernelSU / SukiSU 里刷入 `DSH-Root-Bridge-v3.8.2.zip`
 2. 重启手机
 3. 启动（或重启）DSH Go
 4. 在 SukiSU 的模块列表里点 DSH Root Bridge → WebUI → 点「测试 Root 通道」
@@ -119,10 +119,10 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 
 底部导航从左到右是「状态 / 设置 / 日志 / 维护 / 关于」。
 
-- **状态**：看 worker 和 supervisor 是否在运行、通道是否就绪、Chroot 加速状态、Overlay 数量。可以「测试 Root 通道」「重启通道」「复制诊断」，测试结果还能单独复制。
-- **设置**：默认任务超时（有 5 分钟 / 15 分钟 / 1 小时快捷按钮）、自动加速开关、异常日志开关、自动刷新状态、界面主题（跟随系统 / 浅色 / 深色）。
+- **状态**：看后台执行器、自动守护、root 通道、自动加速和暂存修改数量。可以「测试 Root 通道」「重启后台」「复制诊断」，测试结果还能单独复制。
+- **设置**：命令超时、改动备份最多保留数量、自动加速开关、记录出错任务、自动刷新、外观（跟随系统 / 浅色 / 深色）。
 - **日志**：看最近的异常日志，也可以复制或清空（清空要二次确认）。
-- **维护**：有暂存到 Overlay 的文件时才显示 Overlay 卡片，可以逐项撤销；最近 5 条修改记录折叠展示，已提交的可以回滚。
+- **维护**：有暂存到 Overlay 的文件时才显示 Overlay 卡片，可以逐项撤销；最近 5 条修改记录折叠展示，已提交的可以回滚；「清理旧备份」可以立即按设置的保留数量清理一次。
 - **关于**：版本、作者、项目主页、更新日志、检查更新、打赏作者和帮助说明。
 
 ## 安全提醒
@@ -174,6 +174,7 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 - 异常日志：`/data/adb/dsh-ksu-bridge/error.log`
 - 异常日志开关：`/data/adb/dsh-ksu-bridge/config/error-log`（`1` 开启、`0` 关闭）
 - 事务备份：`/data/adb/dsh-ksu-bridge/transactions/<txid>/`
+- 备份保留数量：`/data/adb/dsh-ksu-bridge/config/txn-keep`（1–500，默认 20）
 - 只读分区暂存：`/data/adb/dsh-ksu-bridge/overlay/`
 - 客户端：`/usr/local/bin/dsh-root`、`/usr/local/bin/dsh-apply`、`/usr/local/bin/dsh-run`、`/usr/local/bin/dsh-chroot`
 - 加速配置：`/data/adb/dsh-ksu-bridge/config/accel`（`0` 关闭自动加速，缺省或 `1` 开启）

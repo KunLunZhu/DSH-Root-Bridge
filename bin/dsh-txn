@@ -7,6 +7,8 @@ PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin
 STATEDIR=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
 TXROOT="$STATEDIR/transactions"
 OVROOT="$STATEDIR/overlay"
+KEEP_FILE="$STATEDIR/config/txn-keep"
+DEFAULT_KEEP=20
 JOB=${1:-}
 
 umask 077
@@ -166,6 +168,60 @@ write_status() {
   printf '%s\n' "$1" > "$TX/status" 2>/dev/null
 }
 
+txn_keep_limit() {
+  tkl_value=$DEFAULT_KEEP
+  if [ -f "$KEEP_FILE" ]; then
+    tkl_raw=$(cat "$KEEP_FILE" 2>/dev/null)
+    case "$tkl_raw" in
+      ''|*[!0-9]*) ;;
+      *)
+        if [ "$tkl_raw" -ge 1 ] && [ "$tkl_raw" -le 500 ]; then
+          tkl_value=$tkl_raw
+        fi
+        ;;
+    esac
+  fi
+  printf '%s\n' "$tkl_value"
+}
+
+prune_transactions() {
+  PRUNE_DELETED=0
+  PRUNE_KEPT=0
+  PRUNE_KEEP=$(txn_keep_limit)
+  pt_index=0
+  for pt_name in $(ls -1t "$TXROOT" 2>/dev/null); do
+    case "$pt_name" in
+      ''|*[!A-Za-z0-9._-]*) continue ;;
+    esac
+    pt_dir="$TXROOT/$pt_name"
+    [ -d "$pt_dir" ] || continue
+    [ -L "$pt_dir" ] && continue
+    pt_index=$((pt_index + 1))
+    if [ "$pt_index" -le "$PRUNE_KEEP" ]; then
+      PRUNE_KEPT=$((PRUNE_KEPT + 1))
+      continue
+    fi
+    if [ -n "$TX" ] && [ "$pt_dir" = "$TX" ]; then
+      PRUNE_KEPT=$((PRUNE_KEPT + 1))
+      continue
+    fi
+    pt_status=$(cat "$pt_dir/status" 2>/dev/null)
+    case "$pt_status" in
+      committed|rolled_back)
+        if rm -rf "$pt_dir" 2>/dev/null; then
+          PRUNE_DELETED=$((PRUNE_DELETED + 1))
+        else
+          PRUNE_KEPT=$((PRUNE_KEPT + 1))
+        fi
+        ;;
+      *)
+        PRUNE_KEPT=$((PRUNE_KEPT + 1))
+        ;;
+    esac
+  done
+  return 0
+}
+
 backup_target() {
   cp --preserve=motcxa "$RESOLVED" "$TX/backup" 2>/dev/null || return 1
   bk_hash=$(hash_file "$TX/backup") || return 1
@@ -314,6 +370,7 @@ do_replace() {
   write_status "committed"
   printf 'txid=%s\nop=replace\ntarget=%s\nstatus=committed\nhash_before=%s\nhash_after=%s\nbackup=%s\n' \
     "$TXID" "$TARGET" "$HASH_BEFORE" "$HASH_AFTER" "$TX/backup"
+  prune_transactions
   exit 0
 }
 
@@ -360,6 +417,7 @@ do_rollback() {
   write_status "rolled_back"
   printf 'txid=%s\nop=%s\ntarget=%s\nstatus=rolled_back\nhash_before=%s\nbackup=%s\n' \
     "$TXID" "$op_record" "$TARGET" "$HASH_BEFORE" "$TX/backup"
+  prune_transactions
   exit 0
 }
 
@@ -390,6 +448,7 @@ do_delete() {
   write_status "committed"
   printf 'txid=%s\nop=delete\ntarget=%s\nstatus=committed\nhash_before=%s\nbackup=%s\n' \
     "$TXID" "$TARGET" "$HASH_BEFORE" "$TX/backup"
+  prune_transactions
   exit 0
 }
 
@@ -449,12 +508,19 @@ do_unstage() {
   exit 0
 }
 
+do_cleanup() {
+  prune_transactions
+  printf 'deleted=%s\nkept=%s\nkeep=%s\n' "$PRUNE_DELETED" "$PRUNE_KEPT" "$PRUNE_KEEP"
+  exit 0
+}
+
 case "$op" in
   replace) do_replace ;;
   delete) do_delete ;;
   rollback) do_rollback ;;
   stage) do_stage ;;
   unstage) do_unstage ;;
+  cleanup) do_cleanup ;;
   *)
     echo "dsh-txn: unknown operation: $op" >&2
     exit 2

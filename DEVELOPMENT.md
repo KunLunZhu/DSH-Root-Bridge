@@ -78,6 +78,8 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] 交互终端、管道输入、`DSH_ACCEL_DISABLE=1`、关闭自动加速时不切 chroot
 - [ ] chroot 任务超时后进程组、临时文件、挂载命名空间都清理干净
 - [ ] DSH Go 的 `tawcroot:link:*` 伪硬链接在 chroot 任务前可还原，Git 仓库在 proot 与 chroot 都能读
+- [ ] 把「改动备份最多保留」改小后，旧 committed / rolled_back 记录会自动清理；failed / prepared / rollback_failed 记录保留
+- [ ] 维护页「清理旧备份」二次确认后立即按当前保留数量清理一次，数量刷新正确
 
 只跑 `dsh-root`、Node 测试或模拟 `ksu` 不算完整验收；必须在真实模块 WebUI
 里确认页面行为。

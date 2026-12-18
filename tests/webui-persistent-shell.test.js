@@ -200,6 +200,24 @@ async function main() {
       assert.match(out, /^saved=600$/m);
     });
 
+    await check('save transaction keep count', async () => {
+      const fn = evalCommandFunction('buildSaveKeepCmd');
+      let out = await runExpect(shell, 'save keep valid', fn('20'), 0);
+      assert.match(out, /^saved=20$/m);
+      assert.equal(fs.readFileSync(path.join(state, 'config', 'txn-keep'), 'utf8'), '20\n');
+      await runExpect(shell, 'save keep zero', fn('0'), 2);
+      await runExpect(shell, 'save keep too large', fn('501'), 2);
+      await runExpect(shell, 'save keep invalid', fn('abc'), 2);
+      out = await runExpect(shell, 'save keep after invalid', fn('21'), 0);
+      assert.match(out, /^saved=21$/m);
+      await runExpect(shell, 'restore keep', fn('20'), 0);
+
+      const stateFile = path.join(tmpRoot, 'state-keep-is-a-file');
+      fs.writeFileSync(stateFile, 'x');
+      const badFn = evalCommandFunction('buildSaveKeepCmd', { STATE: stateFile });
+      await runExpect(shell, 'save keep failure', badFn('20'), 1);
+    });
+
     await check('log toggle valid and failure paths', async () => {
       const fn = evalCommandFunction('buildLogToggleCmd');
       let out = await runExpect(shell, 'log toggle on', fn(true), 0);
@@ -248,6 +266,7 @@ async function main() {
       assert.match(out, /^supervisor=0$/m);
       assert.match(out, /^accel=1$/m);
       assert.match(out, /^chroot=0$/m);
+      assert.match(out, /^keep=20$/m);
     });
 
     await check('overlay and transaction listings', async () => {
@@ -289,6 +308,9 @@ async function main() {
       const txnAction = evalCommandFunction('buildTxnActionCmd', { CHAN: missing });
       const actionOut = await runExpect(shell, 'txn action missing channel', txnAction('unstage', '/system/etc/hosts'), 3);
       assert.match(actionOut, /^STATUS=NO_CHANNEL$/m);
+
+      const cleanupAction = txnAction('cleanup', '');
+      await runExpect(shell, 'txn cleanup missing channel', cleanupAction, 3);
     });
 
     await check('restart and update command wrappers', async () => {

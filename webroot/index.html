@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#f5f7fb">
+  <meta name="theme-color" content="#f7f5ff">
   <title>DSH Root Bridge</title>
   <script>
     (function () {
@@ -17,7 +17,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=3.8.1">
+  <link rel="stylesheet" href="style.css?v=3.8.2">
 </head>
 <body>
   <div class="wrap">
@@ -35,7 +35,7 @@
           <h1 id="moduleTitle">DSH Root Bridge</h1>
           <p class="sub">排队执行 · 可验证 · 可回滚</p>
         </div>
-        <span class="badge" id="versionBadge">v3.8.1</span>
+        <span class="badge" id="versionBadge">v3.8.2</span>
       </div>
     </header>
 
@@ -109,6 +109,22 @@
             <button class="chip" type="button" data-timeout="3600">1 小时</button>
           </div>
           <p class="hint">超过这个时间还没结束，模块会自动停止它。默认 5 分钟；只影响需要 root 的任务，不影响 Ubuntu 里普通命令的自动加速。</p>
+        </div>
+        <div class="setting">
+          <div class="label-row">
+            <label for="keepInput">改动备份最多保留（条）</label>
+            <span class="dirty-flag" id="keepDirty" hidden>未保存</span>
+          </div>
+          <div class="input-line">
+            <input id="keepInput" type="number" min="1" max="500" step="1" inputmode="numeric" value="20">
+            <button class="btn soft" id="btnSaveKeep" type="button">保存</button>
+          </div>
+          <div class="quick-row" aria-label="常用保留数量">
+            <button class="chip" type="button" data-keep="10">10 条</button>
+            <button class="chip" type="button" data-keep="20">20 条</button>
+            <button class="chip" type="button" data-keep="50">50 条</button>
+          </div>
+          <p class="hint">自动只保留最近这么多条已经提交或已回滚的改动备份，更早的会删掉；失败或未完成的备份会留着。保存后可在「维护 → 清理旧备份」立即清理一次。</p>
         </div>
         <div class="setting row-between">
           <div>
@@ -202,7 +218,10 @@
             </span>
             <h2>最近改动</h2>
           </div>
-          <button class="btn ghost" id="btnLoadTxn" type="button">刷新</button>
+          <div class="btn-row">
+            <button class="btn ghost danger" id="btnCleanTxn" type="button">清理旧备份</button>
+            <button class="btn ghost" id="btnLoadTxn" type="button">刷新</button>
+          </div>
         </div>
         <details class="fold" id="txnFold">
           <summary class="fold-summary">
@@ -292,6 +311,7 @@
             <div class="help-item"><b>异常记录</b><span>失败、超时等任务会写进「日志」，可能包含敏感输出。</span></div>
             <div class="help-item"><b>暂存修改</b><span>用 <code>dsh-apply stage</code> 暂存的文件重启后生效；重启后 600 秒内需要确认，否则自动停用。</span></div>
             <div class="help-item"><b>最近改动</b><span><code>dsh-apply replace/delete</code> 的修改记录；已提交的可以尝试回滚。</span></div>
+            <div class="help-item"><b>改动备份</b><span>默认自动保留最近 20 条已提交或已回滚的改动备份，更早的会清理；失败或未完成的备份会保留。可以在「设置」里改保留数量，也可以在「维护」里手动清理一次。</span></div>
           </div>
         </details>
       </section>
@@ -358,6 +378,6 @@
     </button>
   </nav>
 
-  <script src="app.js?v=3.8.1"></script>
+  <script src="app.js?v=3.8.2"></script>
 </body>
 </html>
