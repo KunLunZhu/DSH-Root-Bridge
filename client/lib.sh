@@ -3,12 +3,18 @@
 # All jobs go through one root-side worker; never submit a second job from here.
 
 dsh_channel="${DSH_ROOT_CHANNEL:-/dev/.dsh-root.v3}"
-dsh_queue="$dsh_channel/queue"
+dsh_queue_root="$dsh_channel/queue"
+dsh_queue_chroot="$dsh_channel/queue-chroot"
+dsh_queue="$dsh_queue_root"
 dsh_running="$dsh_channel/running"
 dsh_done="$dsh_channel/done"
 
 dsh_ready() {
-  [ -d "$dsh_queue" ] && [ -d "$dsh_running" ] && [ -d "$dsh_done" ]
+  [ -d "$dsh_queue_root" ] && [ -d "$dsh_running" ] && [ -d "$dsh_done" ]
+}
+
+dsh_chroot_ready() {
+  dsh_ready && [ -d "$dsh_queue_chroot" ]
 }
 
 dsh_timeout_default() {
@@ -39,7 +45,13 @@ dsh_begin_job() {
 dsh_submit_job() {
   dsh_submit_dir=$1
   dsh_submit_id=$2
-  mv "$dsh_submit_dir" "$dsh_queue/$dsh_submit_id"
+  dsh_submit_lane=${3:-root}
+  case "$dsh_submit_lane" in
+    chroot) dsh_submit_queue="$dsh_queue_chroot" ;;
+    *) dsh_submit_queue="$dsh_queue_root" ;;
+  esac
+  [ -d "$dsh_submit_queue" ] || return 1
+  mv "$dsh_submit_dir" "$dsh_submit_queue/$dsh_submit_id"
 }
 
 dsh_wait_done() {

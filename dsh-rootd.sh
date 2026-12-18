@@ -1,6 +1,8 @@
 #!/system/bin/sh
 # Single-worker root command daemon for DSH Go.
-# Job dirs live under the app-private channel; one directory is processed at a time.
+# Job dirs live under the app-private channel; one job is processed at a time.
+# DESIGN RED LINE: never start a second worker or execute root/chroot/txn jobs
+# concurrently. queue/ and queue-chroot/ only set priority. See DEVELOPMENT.md.
 
 PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin
 BB=/data/adb/ksu/bin/busybox
@@ -18,7 +20,8 @@ APPDIR=${DSH_ROOT_APPDIR:-/data/user/0/$PKG/files/runtime/dev-view}
 ROOTFS=${DSH_ROOT_ROOTFS:-/data/user/0/$PKG/files/runtime/rootfs}
 CHAN_NAME=${DSH_ROOT_CHANNEL_NAME:-.dsh-root.v3}
 CHAN="$APPDIR/$CHAN_NAME"
-QUEUE="$CHAN/queue"
+QUEUE_ROOT="$CHAN/queue"
+QUEUE_CHROOT="$CHAN/queue-chroot"
 RUNNING="$CHAN/running"
 DONE="$CHAN/done"
 CHROOT_READY="$CHAN/chroot-ready"
@@ -150,7 +153,7 @@ install_clients() {
     fi
   done
 
-  for name in lib.sh accel.sh; do
+  for name in lib.sh accel.sh accel-policy; do
     src="$MODDIR/client/$name"
     dst="$ROOTFS/usr/local/lib/dshroot/$name"
     if [ -f "$src" ] && { [ "$ic_force" = "1" ] || [ ! -f "$dst" ]; }; then
@@ -186,7 +189,7 @@ install_prompt_plugin() {
   chown "$APP_UID:$APP_UID" "$ppp_dir" 2>/dev/null
   chcon_rootfs_paths "$ppp_dir"
   if [ "$ppp_force" = "1" ] || [ ! -f "$ppp_file" ] || \
-     ! grep -F -q 'dsh-root-bridge:v3.8.2:prompt' "$ppp_file" 2>/dev/null; then
+     ! grep -F -q 'dsh-root-bridge:v3.8.5:prompt' "$ppp_file" 2>/dev/null; then
     cp "$ppp_src" "$ppp_file.new.$$" 2>/dev/null &&
       chmod 0644 "$ppp_file.new.$$" &&
       chown "$APP_UID:$APP_UID" "$ppp_file.new.$$" 2>/dev/null &&
@@ -260,9 +263,9 @@ setup_channel() {
   detect_app_groups
   detect_rootfs_context
 
-  mkdir -p "$CHAN" "$QUEUE" "$RUNNING" "$DONE" 2>/dev/null
-  chown "$APP_UID:$APP_GID" "$CHAN" "$QUEUE" 2>/dev/null
-  chmod 0700 "$CHAN" "$QUEUE" 2>/dev/null
+  mkdir -p "$CHAN" "$QUEUE_ROOT" "$QUEUE_CHROOT" "$RUNNING" "$DONE" 2>/dev/null
+  chown "$APP_UID:$APP_GID" "$CHAN" "$QUEUE_ROOT" "$QUEUE_CHROOT" 2>/dev/null
+  chmod 0700 "$CHAN" "$QUEUE_ROOT" "$QUEUE_CHROOT" 2>/dev/null
   chown 0:0 "$RUNNING" "$DONE" 2>/dev/null
   chmod 0755 "$RUNNING" "$DONE" 2>/dev/null
   refresh_accel_channel
@@ -417,17 +420,19 @@ move_to_done() {
 }
 
 recover_stale() {
-  for job in "$QUEUE"/*; do
-    [ -d "$job" ] || continue
-    [ -L "$job" ] && continue
-    id=${job##*/}
-    case "$id" in
-      ''|*[!A-Za-z0-9._-]*) rm -rf "$job"; continue ;;
-    esac
-    printf '%s\n' "126" > "$job/rc"
-    printf '%s\n' "dsh-root: worker restarted before execution; job was not run" >> "$job/stderr"
-    append_error_log "worker_restart_queued" "$job" "126"
-    move_to_done "$job"
+  for queue_dir in "$QUEUE_ROOT" "$QUEUE_CHROOT"; do
+    for job in "$queue_dir"/*; do
+      [ -d "$job" ] || continue
+      [ -L "$job" ] && continue
+      id=${job##*/}
+      case "$id" in
+        ''|*[!A-Za-z0-9._-]*) rm -rf "$job"; continue ;;
+      esac
+      printf '%s\n' "126" > "$job/rc"
+      printf '%s\n' "dsh-root: worker restarted before execution; job was not run" >> "$job/stderr"
+      append_error_log "worker_restart_queued" "$job" "126"
+      move_to_done "$job"
+    done
   done
 
   for job in "$RUNNING"/*; do
@@ -526,18 +531,34 @@ run_job() {
   jobdir=$1
   id=${jobdir##*/}
   deadline=$(cat "$jobdir/deadline" 2>/dev/null)
+  job_timeout=$(cat "$jobdir/timeout" 2>/dev/null)
+  now=$(date +%s)
 
   case "$deadline" in
     ''|*[!0-9]*)
-      finish_bad_job "$jobdir" 2 "dsh-root: invalid job deadline"
-      return
+      if [ -z "$job_timeout" ]; then
+        finish_bad_job "$jobdir" 2 "dsh-root: invalid job deadline"
+        return
+      fi
+      case "$job_timeout" in
+        ''|*[!0-9]*)
+          finish_bad_job "$jobdir" 2 "dsh-root: invalid job timeout"
+          return
+          ;;
+      esac
+      if [ "$job_timeout" -lt 1 ] || [ "$job_timeout" -gt 86400 ]; then
+        finish_bad_job "$jobdir" 2 "dsh-root: job timeout out of range"
+        return
+      fi
+      # dsh-root / dsh-apply use timeout-from-start, so waiting behind a long
+      # chroot job does not consume the root command's own execution timeout.
+      deadline=$((now + job_timeout))
       ;;
   esac
 
-  now=$(date +%s)
   if [ "$deadline" -le "$now" ]; then
     printf '%s\n' "124" > "$jobdir/rc"
-    printf '%s\n' "dsh-root: deadline passed before job started" >> "$jobdir/stderr"
+    printf '%s\n' "dsh-root: deadline passed while queued; job was not executed" >> "$jobdir/stderr"
     append_error_log "expired_before_start" "$jobdir" "124"
     move_to_done "$jobdir"
     return
@@ -666,7 +687,7 @@ run_job() {
 
   if [ "$timed_out" = "1" ]; then
     rc=124
-    printf '%s\n' "dsh-root: job timed out after $((deadline - job_start))s total" >> "$jobdir/stderr"
+    printf '%s\n' "dsh-root: job timed out after $((deadline - job_start))s" >> "$jobdir/stderr"
   fi
   if [ "$output_limited" = "1" ]; then
     rc=125
@@ -743,20 +764,25 @@ while true; do
     clean_done_jobs
   fi
 
+  # Single worker, no concurrency: privileged jobs (root shell and txn) are
+  # checked first. Only when that queue is empty is the next chroot job taken.
   next_job=""
-  for job in "$QUEUE"/*; do
-    [ -d "$job" ] || continue
-    [ -L "$job" ] && continue
-    id=${job##*/}
-    case "$id" in
-      ''|*[!A-Za-z0-9._-]*)
-        log_msg "discarding invalid job id"
-        rm -rf "$job" 2>/dev/null
-        continue
-        ;;
-    esac
-    next_job=$job
-    break
+  for queue_dir in "$QUEUE_ROOT" "$QUEUE_CHROOT"; do
+    for job in "$queue_dir"/*; do
+      [ -d "$job" ] || continue
+      [ -L "$job" ] && continue
+      id=${job##*/}
+      case "$id" in
+        ''|*[!A-Za-z0-9._-]*)
+          log_msg "discarding invalid job id"
+          rm -rf "$job" 2>/dev/null
+          continue
+          ;;
+      esac
+      next_job=$job
+      break
+    done
+    [ -n "$next_job" ] && break
   done
 
   if [ -z "$next_job" ]; then

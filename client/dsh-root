@@ -25,7 +25,7 @@ if [ "$#" -ge 1 ] && [ "$1" = "--status" ]; then
     echo "running: $id" >&2
     exit 3
   fi
-  if [ -d "$dsh_queue/$id" ]; then
+  if [ -d "$dsh_queue_root/$id" ] || [ -d "$dsh_queue_chroot/$id" ]; then
     echo "queued: $id" >&2
     exit 3
   fi
@@ -47,11 +47,9 @@ job=$(dsh_begin_job "$id") || {
   echo "dsh-root: failed to create job" >&2
   exit 126
 }
-now=$(date +%s)
-deadline=$((now + timeout))
 
 printf '%s\n' "shell" > "$job/kind" || exit 126
-printf '%s\n' "$deadline" > "$job/deadline" || exit 126
+printf '%s\n' "$timeout" > "$job/timeout" || exit 126
 
 if [ "$#" -gt 0 ]; then
   printf '%s\n' "$*" > "$job/script" || exit 126
@@ -59,14 +57,20 @@ else
   cat > "$job/script" || exit 126
 fi
 
-dsh_submit_job "$job" "$id" || {
+dsh_submit_job "$job" "$id" root || {
   rm -rf "$job"
   echo "dsh-root: failed to submit job" >&2
   exit 126
 }
 
 if ! dsh_wait_done "$id" $((timeout + 30)); then
-  echo "dsh-root: no result yet; job=$id" >&2
+  if [ -d "$dsh_queue_root/$id" ]; then
+    echo "dsh-root: 仍在排队（job=$id），稍后会自动执行；先用 dsh-root --status $id 查状态，不要重复提交" >&2
+  elif [ -d "$dsh_running/$id" ]; then
+    echo "dsh-root: 仍在运行（job=$id）；用 dsh-root --status $id 查状态，不要重复提交" >&2
+  else
+    echo "dsh-root: 还没有结果（job=$id）；先用 dsh-root --status $id 查状态，不要重复提交" >&2
+  fi
   exit 125
 fi
 

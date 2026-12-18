@@ -26,6 +26,32 @@ WebUI 的 shell 命令遵守以下规则：
 - 读取失败时保留 `errno`、`stderr` 和 `stdout` 摘要，先用真实错误定位，不要先
   猜测是不是缓存或 WebView 问题。
 
+## 单 worker 设计红线
+
+模块的 root、chroot、txn 任务必须始终由**同一个 worker 串行执行**：
+
+- 只允许一个 `dsh-rootd.sh` 实例运行，由 `worker.lock` 和 watchdog 保证。
+- 不得增加第二个 worker，不得让 worker 并发处理两个 job，也不得绕过队列直接执行
+  root / chroot / txn 任务。
+- `queue/` 和 `queue-chroot/` 拆开只用于优先级：先取 `queue/`，为空时才取
+  `queue-chroot/`；每轮仍然只执行一个 job。客户端可以同时排队多个任务，但它们不能
+  并发执行。
+- 原因：root 命令、事务备份和 chroot 共用 rootfs、事务目录、job 目录、SELinux /
+  属主清理以及 done 状态。并发会带来文件覆盖写、备份与回滚交错、文件归属竞争和
+  队列状态不一致，风险远大于收益。
+- 长 chroot 任务运行期间 root 命令会等待，这是单 worker 的刻意取舍。确实需要响应
+  root 时，让长任务留在 proot（`dsh-run --proot -- <命令>` 或
+  `DSH_ACCEL_DISABLE=1`），不要为此引入并发。
+
+## 任务超时字段
+
+- `deadline`（绝对秒）用于 WebUI 测试、事务动作和 chroot 任务，排队时间也计入；过期
+  的排队任务不会执行。
+- `timeout`（秒）用于 `dsh-root` 和 `dsh-apply`，worker 真正开始执行时才换算成
+  deadline；排队不消耗 root 命令自己的执行超时。
+- 客户端等不到结果会返回退出码 125 并打印 job 号，可用 `dsh-root --status <id>`
+  继续查；排队中的任务稍后仍会执行，不要重复提交同一个任务。
+
 ## 回归测试
 
 需要 Node.js 18+：
@@ -33,6 +59,8 @@ WebUI 的 shell 命令遵守以下规则：
 ```sh
 node tests/webui-persistent-shell.test.js
 node tests/accel-policy.test.js
+node tests/queue-lanes.test.js
+node tests/dsh-run-proot.test.js
 node tests/fake-links-cache.test.js
 ```
 
@@ -51,7 +79,10 @@ node tests/fake-links-cache.test.js
 - 测试 Root 通道命令的超时与通道缺失分支
 
 CI 工作流 `.github/workflows/webui-tests.yml` 会在改动 `webroot/`、`client/`
-或 `tests/` 时自动运行上述三个测试。发布涉及 WebUI 的版本前，必须本地跑通。
+或 `tests/` 时自动运行上述五个测试。发布涉及 WebUI 的版本前，必须本地跑通。
+
+命令/子命令的自动调度规则只维护在 `client/accel-policy`；新增命令时改这一张表，
+安装器会按它生成 shim 名单，运行时分类器和 `dsh-run` 也读取同一张表。
 
 ## 真机验收清单
 
@@ -99,6 +130,8 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] `node --check webroot/app.js`
 - [ ] `node tests/webui-persistent-shell.test.js`
 - [ ] `node tests/accel-policy.test.js`
+- [ ] `node tests/queue-lanes.test.js`
+- [ ] `node tests/dsh-run-proot.test.js`
 - [ ] `node tests/fake-links-cache.test.js`
 - [ ] `sh -n dsh-rootd.sh uninstall.sh customize.sh fix-fake-links.sh bin/dsh-done-clean bin/dsh-txn`
 - [ ] 按上一版相同的文件列表打包 zip，校验 zip 完整性

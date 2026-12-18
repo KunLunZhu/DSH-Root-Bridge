@@ -1,6 +1,6 @@
 # DSH Root Bridge
 
-**让 DSH 用上真正的 root，也让它学会自动挑最快的路。**
+**让手机里的 DSH 真正用上 root：能看系统、装 APK、改文件，改坏能回滚，重活自动加速。**
 
 [![English README](https://img.shields.io/badge/English-README-7c5cfc?style=flat-square)](README_EN.md)
 [![Version](https://img.shields.io/github/v/release/KunLunZhu/DSH-Root-Bridge?style=flat-square&color=7c5cfc)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
@@ -9,21 +9,25 @@
 
 **🌐 English readers: [Read this page in English](README_EN.md)**
 
-作者：渣男 · 当前版本：v3.8.4
+作者：渣男 · 当前版本：v3.8.5
 
-> **v3.8.4 更新：** 任务记录会自动清理（默认保留最近 100 条、最多 200 MB），维护页可以手动清理；单独运行 `pytest` / `tox` / `nox` 也会自动进 chroot；卸载会清理 app 私有队列，chroot 前的硬链接扫描也加上了缓存。
+> **v3.8.5 更新：** 这次主要让平时用起来更顺：看 Git 状态、看日志、看压缩包这类轻活不再绕远路；root 命令排队时不再莫名超时；强制留在普通通道的开关也修好了。自动调度规则统一到一张表，以后加新命令更省事。
 
-> ## 🚀 v3.8 重大更新：质的飞跃
->
-> 这是 DSH Root Bridge 至今最大的一次升级：从“给助手一条 root 命令”，进化为一套**会自己判断、主动挑路、用完自动收拾**的 root 调度系统。
->
-> 装包、构建、测试这类重活自动走上 **Chroot 快车道**；普通命令、交互终端和拿不准的操作继续留在 **proot**。不用学新命令、不用二选一，环境不满足时会自动留在 proot。
->
-> **不是“多了一个 root 命令”，而是给 DSH 配了一位有规矩、会留后路、还很会安排路线的 root 值班员。**
+## 它能帮你做什么
+
+装了这个模块，DSH 里的助手就可以：
+
+- 直接查看手机里的系统、APK 和模块
+- 用 root 安装 APK，或者修改系统文件；改之前自动留备份，改坏了能回滚
+- 把只读分区上的文件先暂存，重启后才生效；新系统起不来会自动停用
+- 在 Ubuntu 里装包、编译、跑测试时自动挑条快的路，普通命令不受影响
+- 所有操作排队按顺序执行，不会同时抢着改文件；还带一个网页控制台，能看状态、日志和改动记录
+
+> **从 v3.8 开始，它不只是多了一条 root 命令，而是给助手配了一个会排队、会留后路、会自己挑路的 root 值班员。**
 
 ## 一眼看懂这次升级
 
-| 体验 | 以前 | 现在 v3.8.4 |
+| 体验 | 以前 | 现在 v3.8.5 |
 | --- | --- | --- |
 | 重命令 | 不管多重都在 proot 里绕路 | 装包、构建、测试等自动进 **Chroot 快车道** |
 | 轻命令 / 终端 | 只能自己选路 | 自动留在 proot，交互和输出不憋着 |
@@ -95,8 +99,8 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 
 | 你可能担心 | 它怎么兜底 |
 | --- | --- |
-| 两条 root 命令一起跑，互相抢写 | 所有任务进同一条队，只有一个后台执行器按顺序干活 |
-| 命令卡死、手机发热、留下幽灵进程 | 从提交开始算超时；超时先礼后兵，先 TERM 再 KILL 整个进程组 |
+| 两条 root 命令一起跑，互相抢写 | root 指令和自动 chroot 分两条队，但只有一个后台执行器按顺序干活；root 指令优先跑，始终不并发 |
+| 命令卡死、手机发热、留下幽灵进程 | root 命令排队不消耗执行超时，真正开始执行后才计时；超时先礼后兵，先 TERM 再 KILL 整个进程组 |
 | 手机重启后任务偷偷重跑，半截操作变两份 | 没跑的任务标“未执行”，跑到一半的标“状态未知”，绝不自动重跑 |
 | 改系统文件写到一半失败或断电 | 先备份原文件；新内容写入临时文件并核对权限、属主、SELinux 标签后，再原子替换；替换后还会再校验，发现问题自动从备份恢复 |
 | 改坏了想反悔 | 替换或删除文件会留下事务记录，可以用事务号（TXID）回滚；最近记录也能在 WebUI 里直接看 |
@@ -139,7 +143,7 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 
 ## 安装
 
-1. 在 KernelSU / SukiSU 里刷入 `DSH-Root-Bridge-v3.8.4.zip`
+1. 在 KernelSU / SukiSU 里刷入 `DSH-Root-Bridge-v3.8.5.zip`
 2. 重启手机
 3. 启动（或重启）DSH Go
 4. 在 SukiSU 的模块列表里点 DSH Root Bridge → WebUI → 点「测试 Root 通道」
@@ -205,10 +209,12 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 ```
 
 - 只有非交互、没有管道输入的命令才会自动切到 chroot；你的交互终端仍走 proot，输出不会憋到最后。
+- `git status` / `diff` / `log` / `show` / `blame` / `grep` / `add` 这类轻操作留在 proot，不白付 chroot 的启动时间；`tar -tf` / `unzip -l` 这种只查看压缩包的也不切；只有 `clone` / `fetch` / `checkout` / `reset` 以及真正解压、打包等批量操作才自动走 chroot。
 - chroot 与 proot 共用同一个 Ubuntu 目录，两边安装的东西都能看到。
 - chroot 不可用、命令不适合或自动加速被关闭时，会自动留在 proot；`dsh-root` 和 `dsh-apply` 不受影响。
 - `apt` / `dpkg` 结束时会自动把改动的文件归属还原给应用，避免回到 proot 后写不动。
 - 自动加速默认最多等 1 小时，可用环境变量 `DSH_CHROOT_TIMEOUT` 调整；`DSH_ACCEL_DISABLE=1` 可临时禁用一次自动选路。
+- root 命令在排队时不会因为等太久被判超时；客户端等不到结果会打印 job 号，可用 `dsh-root --status <id>` 继续查，不要重复提交。
 
 ## WebUI 五个页面
 
@@ -250,14 +256,14 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 | `0` | 任务成功 |
 | 其他 | 命令自己的返回码 |
 | `124` | 超时了，进程组已被清理 |
-| `125` | 输出超过上限，或 worker 重启时任务正在运行（状态未知） |
+| `125` | 输出超过上限，worker 重启时任务正在运行（状态未知），或客户端等待超时（任务仍在排队/运行，可用 job 号查询） |
 | `126` | root 桥没就绪，或 worker 重启时任务还在排队（没执行） |
 
 **环境变量**
 
 | 名称 | 默认值 | 说明 |
 | --- | --- | --- |
-| `DSH_ROOT_TIMEOUT` | `300` | 任务超时秒数，1–86400 |
+| `DSH_ROOT_TIMEOUT` | `300` | `dsh-root` / `dsh-apply` 任务的执行超时秒数，1–86400；排队时间不算 |
 | `DSH_CHROOT_TIMEOUT` | `3600` | chroot 任务超时秒数，1–86400 |
 | `DSH_ACCEL_DISABLE` | 未设置 | 设为 `1` 时本次自动选路直接走 proot |
 | `DSH_ROOT_MAX_OUTPUT_BYTES` | `8388608` | 标准输出 / 错误输出各自的大小上限（8 MiB） |
@@ -281,14 +287,14 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 - 客户端：`/usr/local/bin/dsh-root`、`/usr/local/bin/dsh-apply`、`/usr/local/bin/dsh-run`、`/usr/local/bin/dsh-chroot`
 - 加速配置：`/data/adb/dsh-ksu-bridge/config/accel`（`0` 关闭自动加速，缺省或 `1` 开启）
 - Chroot 探测日志：`/data/adb/dsh-ksu-bridge/chroot-probe.log`
-- 加速调度器：`/usr/local/lib/dshroot/accel.sh`，命令入口映射在 `/usr/local/lib/dsh-accel/`
+- 加速调度器：`/usr/local/lib/dshroot/accel.sh`；唯一策略表：`/usr/local/lib/dshroot/accel-policy`；命令入口映射在 `/usr/local/lib/dsh-accel/`
 
 **系统提示词自动注入**
 
 模块会在 DSH 的 `web` profile 里挂一个很小的提示词插件，告诉新对话 root 桥怎么用。内容是：
 
 ```text
-本机有 DSH Root Bridge（真 root）：Android shell 用 `dsh-root '<命令>'`，改系统文件用 `dsh-apply`；禁用 `mcp__phone__android_shell`。`dsh-root 'id'` 应为 uid=0、u:r:ksu:s0；proot 的 id/su 不算。Ubuntu 里装包、构建、测试等重命令会自动用 chroot 加速；需要显式调度时用 `dsh-run '<命令>'`。
+本机有 DSH Root Bridge（真 root）：Android 命令用 `dsh-root '<命令>'`（命令含单引号时改用双引号或转义）；改系统文件内容优先用 `dsh-apply`（replace/delete/stage/unstage/rollback，先 `--help`），它不支持的操作再用 `dsh-root`；禁用 `mcp__phone__android_shell`。`dsh-root 'id'` 应为 uid=0、context=u:r:ksu:s0；proot 的 id/su 不算。返回 `job=<id>` 时用 `dsh-root --status <id>` 查状态，别重复提交。Ubuntu 只有部分已接入的常见重命令（装包、构建、测试、压缩等）会自动走 chroot；其他需要强制时用 `dsh-run`（`--chroot`/`--proot`，root chroot 加 `--root`，命令放 `--` 后）。
 ```
 
 卸载模块时会一并清理；正常使用不需要手动改它。
@@ -310,5 +316,7 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 
 - `node tests/webui-persistent-shell.test.js`：在同一个持久 shell 里回归测试 WebUI 用到的命令
 - `node tests/accel-policy.test.js`：检查自动调度规则会不会把命令送错路
+- `node tests/queue-lanes.test.js`：检查 root 队列和 chroot 队列会不会分错
+- `node tests/dsh-run-proot.test.js`：检查 `dsh-run --proot` 会不会真的留在 proot
 - `node tests/fake-links-cache.test.js`：检查伪硬链接扫描缓存会跳过重复扫描，也会在 tawcroot 变化或超时后重扫
 - 更详细的约束、真机验收清单和发布检查见 [DEVELOPMENT.md](DEVELOPMENT.md)

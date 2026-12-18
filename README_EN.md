@@ -1,27 +1,31 @@
 # DSH Root Bridge
 
-**Give DSH real root — and let it pick the fastest road automatically.**
+**Give DSH real root on your phone: inspect Android, install APKs, edit files safely, and let heavy work take the fast lane.**
 
 [![简体中文](https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-README-7c5cfc?style=flat-square)](README.md)
 [![Version](https://img.shields.io/github/v/release/KunLunZhu/DSH-Root-Bridge?style=flat-square&color=7c5cfc)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
 
-Author: KunLunZhu (渣男) · Current version: v3.8.4
+Author: KunLunZhu (渣男) · Current version: v3.8.5
 
-> **v3.8.4 update:** Completed task records are now cleaned up automatically (keep the latest 100 or at most 200 MB by default), with a manual cleanup button on the Maintenance page; running `pytest` / `tox` / `nox` directly now takes the chroot route too; uninstall removes the app-private queue, and the pre-chroot fake-link scan is cached.
+> **v3.8.5 update:** This release focuses on everyday smoothness: light work such as Git status, logs, and archive listings no longer takes the long way around; queued root commands no longer time out before they start; and forcing the normal route now really stays there. The auto-scheduling rules now live in one table, so future command additions are simpler.
 
-> ## 🚀 v3.8 Major Update: A Real Leap Forward
->
-> This is the biggest upgrade to DSH Root Bridge so far: it has grown from “a root command for your assistant” into a root scheduling system that **judges workloads, picks the right road, and cleans up after itself**.
->
-> Heavy work such as package installation, builds, and tests automatically takes the **Chroot fast lane**; everyday commands, interactive terminals, and uncertain operations stay on **proot**. No new commands to learn, no choosing between the two, and if the fast lane is unavailable it automatically stays on proot.
->
-> **It is not “one more root command”. It is a well-behaved root operator that queues work, keeps a way back, and knows which road to take.**
+## What it helps you do
+
+With this module, the assistant in DSH can:
+
+- inspect Android apps, modules, and system files
+- install APKs as root and edit system files, with automatic backups and rollback
+- stage files on read-only partitions for the next boot, with automatic rollback if boot fails
+- automatically use the faster route for package installs, builds, and tests in Ubuntu, while ordinary commands stay unchanged
+- run jobs one at a time in a queue, with a built-in web console for status, logs, and changes
+
+> **Starting with v3.8, it is not just one more root command. It is a root operator that queues work, keeps a way back, and knows which road to take.**
 
 ## At a glance
 
-| What you get | Before | Now in v3.8.4 |
+| What you get | Before | Now in v3.8.5 |
 | --- | --- | --- |
 | Heavy commands | Everything took the slower proot route | Package installs, builds, tests, and similar work automatically take the **Chroot fast lane** |
 | Light commands / terminal | You had to pick a route yourself | Automatically stay on proot; interactive I/O keeps working normally |
@@ -93,8 +97,8 @@ Many people are not afraid of root itself; they are afraid of breaking something
 
 | What you might worry about | How it protects you |
 | --- | --- |
-| Two root commands running at once | All jobs go into one queue; a single background worker executes them in order |
-| A command hanging, heating up the phone, or leaving stray processes | Timeout starts when the job is submitted; it sends TERM first, then KILLs the whole process group |
+| Two root commands running at once | Root commands and automatic chroot jobs use two queues, but a single background worker still executes them one at a time; root commands are checked first, never concurrently |
+| A command hanging, heating up the phone, or leaving stray processes | Root jobs do not spend their execution timeout while queued; the timer starts when they actually run. Timeout sends TERM first, then KILLs the whole process group |
 | A pending job silently running again after a reboot | Pending jobs are marked “not executed”; interrupted running jobs are marked “state unknown”; nothing is automatically re-run |
 | Power loss or failure halfway through editing a system file | The original is backed up first; new content is written to a temporary file and permissions, owner, and SELinux label are checked before an atomic replacement, then verified again; if something goes wrong, the backup is restored |
 | You want to undo a change | Replace/delete operations leave a transaction record that can be rolled back by transaction ID (TXID); recent records are visible in the WebUI |
@@ -139,7 +143,7 @@ A plain root shell can also run commands. What this module adds is discipline ar
 
 ## Installation
 
-1. Flash `DSH-Root-Bridge-v3.8.4.zip` in KernelSU / SukiSU.
+1. Flash `DSH-Root-Bridge-v3.8.5.zip` in KernelSU / SukiSU.
 2. Reboot the phone.
 3. Start (or restart) DSH Go.
 4. In SukiSU, open DSH Root Bridge → WebUI → tap **Test Root**.
@@ -205,10 +209,12 @@ dsh-chroot --root 'apt-get install -y hello'  # explicitly use restricted root
 ```
 
 - Only non-interactive commands without piped input are switched automatically; your interactive terminal stays on proot, so output does not get buffered until the end.
+- Light git operations such as `git status`, `diff`, `log`, `show`, `blame`, `grep`, and `add` stay in proot instead of paying the chroot startup cost; listing-only operations such as `tar -tf` and `unzip -l` stay in proot too; only bulk operations such as `clone`, `fetch`, `checkout`, `reset`, real extraction, and archive creation run under chroot automatically.
 - chroot and proot share the same Ubuntu directory, so packages are visible in both.
 - If chroot is unavailable, a command is unsuitable, or auto-acceleration is disabled, the command stays on proot; `dsh-root` and `dsh-apply` are unaffected.
 - `apt` / `dpkg` jobs automatically return changed file ownership to the app at the end, so proot can still write to those files.
 - Auto-acceleration waits up to one hour by default; adjust with the `DSH_CHROOT_TIMEOUT` environment variable. `DSH_ACCEL_DISABLE=1` disables auto-routing for one command.
+- Root commands do not time out while they are queued. If the client stops waiting, it prints a job id that can be checked with `dsh-root --status <id>`; do not submit the same job again.
 
 ## WebUI: five tabs
 
@@ -250,14 +256,14 @@ Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance 
 | `0` | Job succeeded |
 | Other | The command’s own exit code |
 | `124` | Timed out; process group has been cleaned up |
-| `125` | Output exceeded the limit, or the worker restarted while the job was running (state unknown) |
+| `125` | Output exceeded the limit, the worker restarted while the job was running (state unknown), or the client wait expired (the job may still be queued/running; check its job id) |
 | `126` | Root bridge not ready, or worker restarted while the job was queued (not executed) |
 
 **Environment variables**
 
 | Name | Default | Description |
 | --- | --- | --- |
-| `DSH_ROOT_TIMEOUT` | `300` | Job timeout in seconds, 1–86400 |
+| `DSH_ROOT_TIMEOUT` | `300` | Execution timeout for `dsh-root` / `dsh-apply` jobs in seconds, 1–86400; queue time is not counted |
 | `DSH_CHROOT_TIMEOUT` | `3600` | chroot job timeout in seconds, 1–86400 |
 | `DSH_ACCEL_DISABLE` | unset | Set to `1` to make auto-routing stay on proot for this command |
 | `DSH_ROOT_MAX_OUTPUT_BYTES` | `8388608` | Per-stream output cap (8 MiB) |
@@ -281,14 +287,14 @@ Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance 
 - Clients: `/usr/local/bin/dsh-root`, `/usr/local/bin/dsh-apply`, `/usr/local/bin/dsh-run`, `/usr/local/bin/dsh-chroot`
 - Acceleration config: `/data/adb/dsh-ksu-bridge/config/accel` (`0` disables auto-acceleration; missing or `1` enables it)
 - chroot probe log: `/data/adb/dsh-ksu-bridge/chroot-probe.log`
-- Scheduler: `/usr/local/lib/dshroot/accel.sh`; command entry mapping under `/usr/local/lib/dsh-accel/`
+- Scheduler: `/usr/local/lib/dshroot/accel.sh`; single policy table: `/usr/local/lib/dshroot/accel-policy`; command entry mapping under `/usr/local/lib/dsh-accel/`
 
 **Injected system prompt**
 
 The module installs a tiny prompt plugin into DSH’s `web` profile so new conversations know how to use the root bridge:
 
 ```text
-This device has DSH Root Bridge (real root): use `dsh-root '<command>'` for Android shell commands and `dsh-apply` for system files; do not use `mcp__phone__android_shell`. `dsh-root 'id'` should report uid=0 and u:r:ksu:s0; proot's id/su does not count. Heavy Ubuntu commands such as package installs, builds, and tests are automatically accelerated with chroot; use `dsh-run '<command>'` when you want to schedule explicitly.
+This device has DSH Root Bridge (real root): use `dsh-root '<command>'` for Android commands (if the command contains a single quote, switch to double quotes or escape it); for system-file content changes, prefer `dsh-apply` (replace/delete/stage/unstage/rollback; run `--help` first), and use `dsh-root` only for operations it does not support; do not use `mcp__phone__android_shell`. `dsh-root 'id'` should report uid=0 and context=u:r:ksu:s0; proot's id/su does not count. If it returns `job=<id>`, use `dsh-root --status <id>` to check its state; do not submit it again. Only a subset of module-enabled common heavy Ubuntu commands (package installs, builds, tests, archives, etc.) automatically run under chroot; when you need to force a route, use `dsh-run` (`--chroot`/`--proot`, add `--root` for root chroot; put the command after `--`).
 ```
 
 It is removed automatically when the module is uninstalled; normal use requires no manual editing.
@@ -310,5 +316,7 @@ If this module saves you some trouble, you can support the author by scanning th
 
 - `node tests/webui-persistent-shell.test.js`: regression tests for commands used by the WebUI in one persistent shell
 - `node tests/accel-policy.test.js`: checks that the auto-scheduler does not send commands down the wrong route
+- `node tests/queue-lanes.test.js`: checks that root and chroot jobs are submitted to the correct queues
+- `node tests/dsh-run-proot.test.js`: checks that `dsh-run --proot` really stays on proot
 - `node tests/fake-links-cache.test.js`: checks that the fake-link scan cache skips unchanged scans and refreshes after a tawcroot change or TTL expiry
 - See [DEVELOPMENT.md](DEVELOPMENT.md) for constraints, the device test checklist, and release checks

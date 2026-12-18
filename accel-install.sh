@@ -13,6 +13,21 @@ if [ "${1:-}" = "--layout-only" ]; then
   shift
 fi
 
+SELF_DIR=${0%/*}
+if [ "$SELF_DIR" = "$0" ]; then
+  SELF_DIR=.
+fi
+POLICY_FILE=${DSH_ACCEL_POLICY_FILE:-$SELF_DIR/client/accel-policy}
+
+policy_command_names() {
+  while IFS='|' read -r p_name p_rest; do
+    case "$p_name" in
+      ''|'#'*) continue ;;
+    esac
+    printf '%s\n' "$p_name"
+  done < "$POLICY_FILE"
+}
+
 ROOTFS=${1:-}
 APP_UID=${2:-}
 APP_GID=${3:-}
@@ -54,6 +69,12 @@ done
 
 [ "$MODE" = layout ] && exit 0
 
+[ -r "$POLICY_FILE" ] || {
+  echo "accel-install: missing policy file: $POLICY_FILE" >&2
+  exit 1
+}
+POLICY_NAMES=$(policy_command_names)
+
 [ -d "$LOCAL_BIN" ] || mkdir -p "$LOCAL_BIN" 2>/dev/null
 mkdir -p "$SHIM_DIR" "$REAL_DIR" 2>/dev/null || exit 1
 chown "$APP_UID:$APP_GID" "$SHIM_DIR" "$REAL_DIR" 2>/dev/null
@@ -71,7 +92,7 @@ fi
 
 # Names that are commonly syscall heavy and finish on their own. The shim
 # classifies subcommands; unknown subcommands stay in proot.
-for name in apt apt-get dpkg npm pnpm pip pip3 pytest py.test tox nox make cmake ninja meson cargo go git tar unzip zip rsync yarn; do
+for name in $POLICY_NAMES; do
   cur="$LOCAL_BIN/$name"
 
   if [ -L "$cur" ] && [ "$(readlink "$cur" 2>/dev/null)" = "$SHIM_GUEST" ]; then
@@ -127,7 +148,7 @@ detect_rootfs_ctx
 if [ -n "$ROOTFS_CTX" ]; then
   /system/bin/chcon -R "$ROOTFS_CTX" "$SHIM_DIR" 2>/dev/null
   chcon_paths "$REAL_DIR"
-  for name in apt apt-get dpkg npm pnpm pip pip3 pytest py.test tox nox make cmake ninja meson cargo go git tar unzip zip rsync yarn; do
+  for name in $POLICY_NAMES; do
     cur="$LOCAL_BIN/$name"
     if [ -L "$cur" ] && [ "$(readlink "$cur" 2>/dev/null)" = "$SHIM_GUEST" ]; then
       chcon_paths "$cur"

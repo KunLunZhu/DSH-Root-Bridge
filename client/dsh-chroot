@@ -24,6 +24,10 @@ if [ ! -d "$dsh_channel" ] || ! dsh_ready; then
   echo "dsh-chroot: root bridge is not ready ($dsh_channel)" >&2
   exit 126
 fi
+if ! dsh_chroot_ready; then
+  echo "dsh-chroot: chroot 队列尚未就绪（请重启 DSH Go 或查看模块 WebUI 状态）" >&2
+  exit 126
+fi
 if [ ! -f "$dsh_channel/chroot-ready" ]; then
   echo "dsh-chroot: chroot 加速尚未就绪（可查看模块 WebUI 状态）" >&2
   exit 126
@@ -136,7 +140,7 @@ fi
   exit 126
 }
 
-dsh_submit_job "$job" "$id" || {
+dsh_submit_job "$job" "$id" chroot || {
   rm -rf "$job"
   echo "dsh-chroot: failed to submit job" >&2
   exit 126

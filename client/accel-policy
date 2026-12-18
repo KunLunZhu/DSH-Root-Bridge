@@ -1,0 +1,31 @@
+# DSH Root Bridge chroot accelerator policy.
+# Format: command|as_root|rule|subcommands|flags
+#   rule: subcommand | any | options
+#   flags: comma-separated (serverish, dryrun, daemon, listmode)
+# Subcommands use "-" when the rule does not need a list.
+apt|1|subcommand|update upgrade full-upgrade dist-upgrade install remove purge autoremove autoclean clean reinstall build-dep source satisfy dselect-upgrade
+apt-get|1|subcommand|update upgrade full-upgrade dist-upgrade install remove purge autoremove autoclean clean reinstall build-dep source satisfy dselect-upgrade
+dpkg|1|options|-i --install -r --remove -P --purge --configure -a --set-selections --unpack -x --extract -X --vextract --auto-deconfigure -b --build
+npm|0|subcommand|ci install i add update up upgrade rebuild audit dedupe prune install-test it pack publish uninstall remove rm link run run-script test t build|serverish
+pnpm|0|subcommand|install i add remove rm update up fetch rebuild prune dedupe patch patch-commit run run-script test t build install-test it|serverish
+pip|0|subcommand|install uninstall download wheel
+pip3|0|subcommand|install uninstall download wheel
+pytest|0|any|-
+py.test|0|any|-
+tox|0|any|-
+nox|0|any|-
+make|0|any|-|dryrun
+cmake|0|any|-
+ninja|0|any|-
+meson|0|any|-
+cargo|0|subcommand|build b check c test t fetch update install uninstall clean doc bench package publish clippy
+go|0|subcommand|build test get install mod vet generate clean
+# Light git operations stay in proot: measured about 10-30ms in proot versus
+# about 0.8s per chroot job on this device. Only bulk/network git work is accelerated.
+git|0|subcommand|checkout switch restore reset clean clone fetch pull push gc fsck repack
+tar|0|any|-|listmode
+unzip|0|any|-|listmode
+zip|0|any|-|listmode
+rsync|0|any|-|daemon,listmode
+yarn|0|subcommand|install add remove upgrade up dedupe rebuild pack publish test run run-script build|serverish
+yarnpkg|0|subcommand|install add remove upgrade up dedupe rebuild pack publish test run run-script build|serverish

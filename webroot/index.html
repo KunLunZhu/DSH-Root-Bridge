@@ -17,7 +17,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=3.8.4">
+  <link rel="stylesheet" href="style.css?v=3.8.5">
 </head>
 <body>
   <div class="wrap">
@@ -35,7 +35,7 @@
           <h1 id="moduleTitle">DSH Root Bridge</h1>
           <p class="sub">排队执行 · 可验证 · 可回滚</p>
         </div>
-        <span class="badge" id="versionBadge">v3.8.4</span>
+        <span class="badge" id="versionBadge">v3.8.5</span>
       </div>
     </header>
 
@@ -150,7 +150,7 @@
             <button class="chip" type="button" data-timeout="900">15 分钟</button>
             <button class="chip" type="button" data-timeout="3600">1 小时</button>
           </div>
-          <p class="hint">超过这个时间还没结束，模块会自动停止它。默认 5 分钟；只影响需要 root 的任务，不影响 Ubuntu 里普通命令的自动加速。</p>
+          <p class="hint">开始执行后超过这个时间还没结束，模块会自动停止它。排队等待不算在内；默认 5 分钟，只影响需要 root 的任务。</p>
         </div>
         <div class="setting">
           <div class="label-row">
@@ -399,8 +399,8 @@
           <div class="fold-body help-list">
             <div class="help-item"><b>后台执行器 / 自动守护</b><span>负责排队执行 root 命令，以及让后台服务保持在线。</span></div>
             <div class="help-item"><b>root 通道</b><span>root 命令队列是否已经准备好。</span></div>
-            <div class="help-item"><b>命令超时</b><span>单条 root 命令最多等待多长时间，超时会自动停止。</span></div>
-            <div class="help-item"><b>自动加速</b><span>把重命令自动交给更快的 chroot 运行，和 proot 共用同一个 Ubuntu；不合适的命令会留在 proot。apt/dpkg 结束后会把改动文件的归属还原给应用。</span></div>
+            <div class="help-item"><b>命令超时</b><span>root 命令开始执行后最多跑多长时间，超时会自动停止；排队等待不算在内。</span></div>
+            <div class="help-item"><b>自动加速</b><span>装包、编译、跑测试这类重活会自动走更快的通道；看文件状态、看日志这类轻活和普通命令留在原来的地方。两边共用同一个 Ubuntu，文件不会分开。</span></div>
             <div class="help-item"><b>异常记录</b><span>失败、超时等任务会写进「日志」，可能包含敏感输出。</span></div>
             <div class="help-item"><b>暂存修改</b><span>用 <code>dsh-apply stage</code> 暂存的文件重启后生效；重启后 600 秒内需要确认，否则自动停用。</span></div>
             <div class="help-item"><b>最近改动</b><span><code>dsh-apply replace/delete</code> 的修改记录；已提交的可以尝试回滚。</span></div>
@@ -472,6 +472,6 @@
     </button>
   </nav>
 
-  <script src="app.js?v=3.8.4"></script>
+  <script src="app.js?v=3.8.5"></script>
 </body>
 </html>

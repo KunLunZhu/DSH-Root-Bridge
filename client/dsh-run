@@ -1,8 +1,9 @@
 #!/bin/bash
 set -u
 
-. /usr/local/lib/dshroot/lib.sh || exit 126
-. /usr/local/lib/dshroot/accel.sh || exit 126
+LIB=${DSH_ROOT_LIB:-/usr/local/lib/dshroot/lib.sh}
+. "$LIB" || exit 126
+. "$(dirname "$LIB")/accel.sh" || exit 126
 
 usage() {
   cat >&2 <<'EOF'
@@ -11,7 +12,7 @@ Usage:
 
 自动选择 proot 或 chroot 执行一条 Ubuntu 命令。默认只在非交互、未禁用
 自动加速时升级到 chroot；轻量、交互或需要 dsh-root 的命令留在 proot。
-也可以直接写不加 -- 的命令。
+也可以直接写不加 -- 的命令。强制 --proot 时会禁用子命令的自动 chroot。
 EOF
 }
 
@@ -54,6 +55,11 @@ command=$*
 
 run_proot() {
   [ "${DSH_ACCEL_VERBOSE:-}" = 1 ] && echo "[dsh-accel] backend=proot" >&2
+  # Explicit --proot must also stop PATH shims inside the command from
+  # escalating a child (for example `dsh-run --proot -- git status`).
+  if [ "$backend" = proot ]; then
+    DSH_ACCEL_DISABLE=1 exec /bin/bash -c "$command"
+  fi
   exec /bin/bash -c "$command"
 }
 
@@ -63,15 +69,13 @@ fi
 if [ "$backend" = proot ]; then
   run_proot
 fi
-case "$command" in
-  *dsh-root*|*dsh-apply*|*dsh-chroot*|*dsh-run*)
-    if [ "$backend" = chroot ]; then
-      echo "dsh-run: 不能在 chroot 调度中调用 root 通道" >&2
-      exit 126
-    fi
-    run_proot
-    ;;
-esac
+if _dsh_accel_uses_root_channel "$command"; then
+  if [ "$backend" = chroot ]; then
+    echo "dsh-run: 不能在 chroot 调度中调用 root 通道" >&2
+    exit 126
+  fi
+  run_proot
+fi
 if [ "$backend" = auto ]; then
   if ! dsh_accel_available || ! dsh_accel_auto_enabled; then
     run_proot

@@ -467,12 +467,14 @@ else
   echo "worker=0"
   echo "supervisor=0"
 fi
-if [ -d "$CHAN/queue" ] && [ -d "$CHAN/running" ] && [ -d "$CHAN/done" ]; then
+if [ -d "$CHAN/queue" ] && [ -d "$CHAN/queue-chroot" ] && [ -d "$CHAN/running" ] && [ -d "$CHAN/done" ]; then
   echo "ready=1"
 else
   echo "ready=0"
 fi
-echo "queue=$(ls -1 "$CHAN/queue" 2>/dev/null | wc -l)"
+Q1=$(ls -1 "$CHAN/queue" 2>/dev/null | wc -l)
+Q2=$(ls -1 "$CHAN/queue-chroot" 2>/dev/null | wc -l)
+echo "queue=$((Q1 + Q2))"
 echo "running=$(ls -1 "$CHAN/running" 2>/dev/null | wc -l)"
 echo "done=$(ls -1 "$CHAN/done" 2>/dev/null | wc -l)"
 T=$(cat "$CHAN/timeout" 2>/dev/null)

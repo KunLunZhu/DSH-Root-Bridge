@@ -28,6 +28,7 @@ const busybox = path.join(tmpRoot, 'missing-busybox');
 const sleepDir = path.join(tmpRoot, 'bin');
 
 fs.mkdirSync(path.join(chan, 'queue'), { recursive: true });
+fs.mkdirSync(path.join(chan, 'queue-chroot'), { recursive: true });
 fs.mkdirSync(path.join(chan, 'running'), { recursive: true });
 fs.mkdirSync(path.join(chan, 'done'), { recursive: true });
 fs.mkdirSync(path.join(state, 'config'), { recursive: true });

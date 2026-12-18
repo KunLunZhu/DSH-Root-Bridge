@@ -32,5 +32,9 @@ jobs:
         run: node tests/webui-persistent-shell.test.js
       - name: Run accelerator policy test
         run: node tests/accel-policy.test.js
+      - name: Run queue lane test
+        run: node tests/queue-lanes.test.js
+      - name: Run dsh-run --proot test
+        run: node tests/dsh-run-proot.test.js
       - name: Run fake-link cache test
         run: node tests/fake-links-cache.test.js
