@@ -35,6 +35,7 @@ fs.mkdirSync(path.join(state, 'overlay'), { recursive: true });
 fs.mkdirSync(moddir, { recursive: true });
 fs.mkdirSync(sleepDir, { recursive: true });
 fs.writeFileSync(path.join(sleepDir, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+fs.writeFileSync(path.join(sleepDir, 'curl'), '#!/bin/sh\nprintf \'{"tag_name":"v9.9.9"}\\n\'\n', { mode: 0o755 });
 
 const baseVars = {
   CHAN: chan,
@@ -42,6 +43,7 @@ const baseVars = {
   MODDIR: moddir,
   BUSYBOX: busybox,
   LOG_TAIL_BYTES: 8192,
+  UPDATE_API_URL: 'https://api.github.com/repos/KunLunZhu/DSH-Root-Bridge/releases/latest',
 };
 
 function rawTemplate(name) {
@@ -61,14 +63,6 @@ function evalCommandFunction(name, vars) {
     '(function(' + match[1] + ') {' + match[2] + '})',
     { ...baseVars, ...vars },
   );
-}
-
-function writeJob(stage, id, fields) {
-  const dir = path.join(chan, stage, id);
-  fs.mkdirSync(dir, { recursive: true });
-  for (const [key, value] of Object.entries(fields)) {
-    fs.writeFileSync(path.join(dir, key), String(value) + '\n');
-  }
 }
 
 class PersistentShell {
@@ -185,11 +179,6 @@ async function runExpect(shell, label, command, expectedCode, timeoutMs) {
   return result.output;
 }
 
-function countLines(output, pattern) {
-  const flags = pattern.flags.includes('g') ? pattern.flags : pattern.flags + 'g';
-  return (output.match(new RegExp(pattern.source, flags)) || []).length;
-}
-
 async function main() {
   const shell = new PersistentShell();
   let checks = 0;
@@ -201,77 +190,6 @@ async function main() {
   }
 
   try {
-    await check('empty task list', async () => {
-      const taskCmd = evalTemplate('TASK_CMD');
-      const out = await runExpect(shell, 'empty TASK_CMD', taskCmd, 0);
-      assert.match(out, /^QUEUE=0$/m);
-      assert.match(out, /^RUNNING=0$/m);
-      assert.match(out, /^DONE=0$/m);
-    });
-
-    writeJob('done', 'd1', {
-      kind: 'shell', started: '100', ended: '103', rc: '0', deadline: '300',
-    });
-    fs.writeFileSync(path.join(chan, 'done', 'd1', 'stdout'), 'hello stdout\n');
-    fs.writeFileSync(path.join(chan, 'done', 'd1', 'stderr'), 'hello stderr\n');
-    writeJob('done', 'd2', {
-      kind: 'shell', started: '200', ended: '202', rc: '124', deadline: '400',
-    });
-    writeJob('done', 'd3', {
-      kind: 'shell', started: '300', ended: '305', rc: '1', deadline: '500',
-    });
-    writeJob('running', 'r1', {
-      kind: 'shell', started: '400', deadline: '700',
-    });
-    writeJob('queue', 'q1', {
-      kind: 'shell', deadline: '800',
-    });
-
-    await check('task list with fewer than 20 completed jobs', async () => {
-      const taskCmd = evalTemplate('TASK_CMD');
-      const out = await runExpect(shell, 'non-empty TASK_CMD', taskCmd, 0);
-      assert.match(out, /^QUEUE=1$/m);
-      assert.match(out, /^RUNNING=1$/m);
-      assert.match(out, /^DONE=3$/m);
-      assert.equal(countLines(out, /^J\trunning\tr1\t/m), 1);
-      assert.equal(countLines(out, /^J\tqueue\tq1\t/m), 1);
-      assert.equal(countLines(out, /^J\tdone\t/m), 3);
-    });
-
-    for (let i = 4; i <= 21; i += 1) {
-      writeJob('done', 'd' + i, {
-        kind: 'shell', started: String(i * 100), ended: String(i * 100 + 1),
-        rc: '0', deadline: String(i * 100 + 200),
-      });
-    }
-
-    await check('task list caps completed rows at 20', async () => {
-      const taskCmd = evalTemplate('TASK_CMD');
-      const out = await runExpect(shell, 'capped TASK_CMD', taskCmd, 0);
-      assert.match(out, /^DONE=21$/m);
-      assert.equal(countLines(out, /^J\tdone\t/m), 20);
-    });
-
-    await check('task detail for an existing job', async () => {
-      const fn = evalCommandFunction('buildTaskDetailCmd');
-      const tag = 'DETAILTAG';
-      const out = await runExpect(shell, 'detail', fn('d1', tag), 0);
-      assert.match(out, /^STATUS=done$/m);
-      assert.match(out, /^JOB=d1$/m);
-      assert.match(out, /^KIND=shell$/m);
-      assert.match(out, /^RC=0$/m);
-      assert.match(out, new RegExp('^' + tag + ':OUT$', 'm'));
-      assert.match(out, new RegExp('^' + tag + ':ERR$', 'm'));
-      assert.match(out, /hello stdout/);
-      assert.match(out, /hello stderr/);
-    });
-
-    await check('task detail for a missing job keeps the shell alive', async () => {
-      const fn = evalCommandFunction('buildTaskDetailCmd');
-      const out = await runExpect(shell, 'missing detail', fn('does-not-exist', 'TAG'), 0);
-      assert.match(out, /^STATUS=missing$/m);
-    });
-
     await check('save timeout valid and invalid paths', async () => {
       const fn = evalCommandFunction('buildSaveTimeoutCmd');
       let out = await runExpect(shell, 'save timeout valid', fn('300'), 0);
@@ -297,12 +215,8 @@ async function main() {
       assert.match(out, /^enabled=0$/m);
     });
 
-    await check('worker log and error log commands', async () => {
-      fs.writeFileSync(path.join(state, 'worker.log'), 'worker line one\nworker line two\n');
+    await check('error log commands', async () => {
       fs.writeFileSync(path.join(state, 'error.log'), 'error line one\n');
-      const workerOut = await runExpect(shell, 'worker log', evalTemplate('WORKER_LOG_CMD'), 0);
-      assert.match(workerOut, /worker line one/);
-      assert.match(workerOut, /worker line two/);
       const logOut = await runExpect(shell, 'error log', evalTemplate('LOG_CMD'), 0);
       assert.match(logOut, /error line one/);
       await runExpect(shell, 'clear log', evalTemplate('CLEAR_LOG_CMD'), 0);
@@ -316,11 +230,52 @@ async function main() {
       assert.match(out, /^supervisor=0$/m);
     });
 
-    await check('clean completed jobs and task list after cleanup', async () => {
-      const out = await runExpect(shell, 'clean done', evalTemplate('CLEAN_DONE_CMD'), 0);
-      assert.match(out, /^cleaned=21$/m);
-      const taskOut = await runExpect(shell, 'task list after clean', evalTemplate('TASK_CMD'), 0);
-      assert.match(taskOut, /^DONE=0$/m);
+    await check('overlay and transaction listings', async () => {
+      const overlayRoot = path.join(state, 'overlay');
+      fs.writeFileSync(path.join(overlayRoot, 'manifest'), '/system/etc/hosts\n/data/local/tmp/demo\n');
+      const hosts = path.join(overlayRoot, 'files', 'system', 'etc', 'hosts');
+      fs.mkdirSync(path.dirname(hosts), { recursive: true });
+      fs.writeFileSync(hosts, '127.0.0.1 localhost\n');
+      const demo = path.join(overlayRoot, 'files', 'data', 'local', 'tmp', 'demo');
+      fs.mkdirSync(path.dirname(demo), { recursive: true });
+      fs.writeFileSync(demo, 'demo');
+
+      let overlayOut = await runExpect(shell, 'overlay', evalTemplate('OVERLAY_CMD'), 0);
+      assert.match(overlayOut, /^PENDING=0$/m);
+      assert.match(overlayOut, /^O\t\d+\t\/system\/etc\/hosts$/m);
+      assert.match(overlayOut, /^O\t4\t\/data\/local\/tmp\/demo$/m);
+      fs.writeFileSync(path.join(overlayRoot, 'pending'), '1\n');
+      overlayOut = await runExpect(shell, 'overlay pending', evalTemplate('OVERLAY_CMD'), 0);
+      assert.match(overlayOut, /^PENDING=1$/m);
+      fs.rmSync(path.join(overlayRoot, 'pending'), { force: true });
+
+      const txnRoot = path.join(state, 'transactions');
+      fs.mkdirSync(txnRoot, { recursive: true });
+      for (let i = 1; i <= 6; i += 1) {
+        const dir = path.join(txnRoot, 'tx' + i);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'status'), i === 6 ? 'rolled_back\n' : 'committed\n');
+        fs.writeFileSync(path.join(dir, 'op'), 'replace\n');
+        fs.writeFileSync(path.join(dir, 'target'), '/data/local/tmp/file' + i + '\n');
+        fs.writeFileSync(path.join(dir, 'time'), String(1000 + i) + '\n');
+      }
+      const txnOut = await runExpect(shell, 'transactions', evalTemplate('TXN_CMD'), 0);
+      assert.match(txnOut, /^TOTAL=6$/m);
+      const rows = txnOut.split(/\r?\n/).filter((line) => line.startsWith('T\t'));
+      assert.equal(rows.length, 5);
+      assert.ok(rows.some((line) => line.includes('\tcommitted\treplace\t')));
+
+      const missing = path.join(tmpRoot, 'missing-chan');
+      const txnAction = evalCommandFunction('buildTxnActionCmd', { CHAN: missing });
+      const actionOut = await runExpect(shell, 'txn action missing channel', txnAction('unstage', '/system/etc/hosts'), 3);
+      assert.match(actionOut, /^STATUS=NO_CHANNEL$/m);
+    });
+
+    await check('restart and update command wrappers', async () => {
+      const restartOut = await runExpect(shell, 'restart without busybox', evalTemplate('RESTART_CMD'), 1);
+      assert.match(restartOut, /^restarted=0$/m);
+      const updateOut = await runExpect(shell, 'update check', evalTemplate('UPDATE_CMD'), 0);
+      assert.match(updateOut, /"tag_name":"v9\.9\.9"/);
     });
 
     await check('test command failure paths return their exit code', async () => {

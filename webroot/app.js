@@ -9,14 +9,20 @@
   const AUTO_REFRESH_MS = 5000;
   const AUTO_REFRESH_KEY = 'dshRootBridgeAutoRefresh';
   const FULL_LOG_PATH = '/data/adb/dsh-ksu-bridge/error.log';
-  const FULL_WORKER_LOG_PATH = '/data/adb/dsh-ksu-bridge/worker.log';
+  const THEME_KEY = 'dshRootBridgeTheme';
+  const TAB_KEY = 'dshRootBridgeTab';
+  const REPO_URL = 'https://github.com/KunLunZhu/DSH-Root-Bridge';
+  const CHANGELOG_URL = REPO_URL + '/blob/main/CHANGELOG.md';
+  const UPDATE_API_URL = 'https://api.github.com/repos/KunLunZhu/DSH-Root-Bridge/releases/latest';
 
   let execCounter = 0;
   let statusBusy = false;
   let testBusy = false;
   let logBusy = false;
-  let taskBusy = false;
-  let workerLogBusy = false;
+  let overlayBusy = false;
+  let txnBusy = false;
+  let updateBusy = false;
+  let restartBusy = false;
   let timeoutDirty = false;
   let lastStatusTimeout = '300';
   let lastStatusAt = '';
@@ -24,12 +30,10 @@
   let autoRefreshTimer = null;
   let clearArmed = false;
   let clearArmTimer = null;
-  let cleanArmed = false;
-  let cleanArmTimer = null;
   let currentLogText = '';
-  let currentWorkerLogText = '';
-  let lastTaskCounts = null;
-  let detailRequestId = 0;
+  let currentTab = 'status';
+  let themePreference = 'system';
+  let lastStatusData = null;
 
   const $ = (id) => document.getElementById(id);
 
@@ -95,11 +99,24 @@
   function setVersion() {
     const info = moduleMeta();
     const version = String(info.version || '').trim();
-    if (version) {
-      $('versionBadge').textContent = version.charAt(0).toLowerCase() === 'v' ? version : ('v' + version);
-    }
+    const versionLabel = version
+      ? (version.charAt(0).toLowerCase() === 'v' ? version : 'v' + version)
+      : '';
+    if (versionLabel) $('versionBadge').textContent = versionLabel;
     const name = String(info.name || '').trim();
     if (name) $('moduleTitle').textContent = name;
+    const displayVersion = versionLabel || ($('versionBadge') ? $('versionBadge').textContent.trim() : '');
+    const infoVersion = $('infoVersion');
+    if (infoVersion) {
+      const code = info.versionCode != null && String(info.versionCode).trim() !== ''
+        ? String(info.versionCode).trim()
+        : '';
+      infoVersion.textContent = displayVersion
+        ? displayVersion + (code ? ' · ' + code : '')
+        : '—';
+    }
+    const infoAuthor = $('infoAuthor');
+    if (infoAuthor) infoAuthor.textContent = String(info.author || '').trim() || '—';
   }
 
   function nowLabel() {
@@ -115,23 +132,207 @@
       ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
   }
 
-  function formatDuration(seconds) {
-    if (seconds == null || !isFinite(seconds)) return '—';
-    const s = Math.max(0, Math.round(seconds));
-    if (s < 60) return s + 's';
-    const m = Math.floor(s / 60);
-    if (m < 60) return m + 'm' + (s % 60 ? ' ' + (s % 60) + 's' : '');
-    const h = Math.floor(m / 60);
-    return h + 'h' + (m % 60 ? ' ' + (m % 60) + 'm' : '');
+  function formatBytes(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n < 0) return '—';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1).replace(/\.0$/, '') + ' KB';
+    return (n / 1024 / 1024).toFixed(1).replace(/\.0$/, '') + ' MB';
   }
 
-  function formatEpoch(epoch) {
+  function formatTimestamp(epoch) {
     const n = Number(epoch);
-    if (!n) return '—';
+    if (!Number.isFinite(n) || n <= 0) return '—';
     const d = new Date(n * 1000);
     const pad = (v) => String(v).padStart(2, '0');
     return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
-      ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+      ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function openExternalUrl(url) {
+    try {
+      if (window.ksu_download && typeof window.ksu_download.openExternal === 'function') {
+        window.ksu_download.openExternal(url);
+        return true;
+      }
+    } catch (e) { /* ignore */ }
+    try {
+      window.open(url, '_blank');
+      return true;
+    } catch (e) { /* ignore */ }
+    return false;
+  }
+
+  function extractSection(text, name) {
+    const marker = '--- ' + name + ' ---';
+    const source = String(text || '');
+    const start = source.indexOf(marker);
+    if (start < 0) return '';
+    let rest = source.slice(start + marker.length);
+    const next = rest.search(/\n--- (stdout|stderr) ---\n?/);
+    if (next >= 0) rest = rest.slice(0, next);
+    return rest.trim();
+  }
+
+  function shortError(err) {
+    const text = describeError(err).replace(/\s+/g, ' ').trim();
+    return text.length > 120 ? text.slice(0, 117) + '…' : text;
+  }
+
+  function readThemePref() {
+    try {
+      const stored = localStorage.getItem(THEME_KEY);
+      return stored === 'light' || stored === 'dark' ? stored : 'system';
+    } catch (e) {
+      return 'system';
+    }
+  }
+
+  function applyTheme() {
+    const systemDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    const dark = themePreference === 'dark' || (themePreference === 'system' && systemDark);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', dark ? '#070b14' : '#eef2f9');
+    document.querySelectorAll('.theme-option').forEach((btn) => {
+      const active = btn.dataset.themeChoice === themePreference;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function setThemePreference(value) {
+    themePreference = value === 'light' || value === 'dark' ? value : 'system';
+    try { localStorage.setItem(THEME_KEY, themePreference); } catch (e) { /* ignore */ }
+    applyTheme();
+  }
+
+  const DONATE_METHODS = {
+    alipay: {
+      src: 'donate-alipay.jpg',
+      alt: '支付宝收款码',
+      hint: '使用支付宝扫码打赏',
+    },
+    wechat: {
+      src: 'donate-wechat.webp',
+      alt: '微信收款码',
+      hint: '使用微信扫码打赏',
+    },
+  };
+
+  function setDonateMethod(method) {
+    const info = DONATE_METHODS[method] || DONATE_METHODS.alipay;
+    const key = DONATE_METHODS[method] ? method : 'alipay';
+    const img = $('donateImage');
+    if (img) {
+      img.src = info.src;
+      img.alt = info.alt;
+    }
+    const hint = $('donateHint');
+    if (hint) hint.textContent = info.hint;
+    document.querySelectorAll('.donate-tab').forEach((btn) => {
+      const active = btn.dataset.donateMethod === key;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function openDonate(method) {
+    setDonateMethod(method);
+    const modal = $('donateModal');
+    if (modal) modal.hidden = false;
+    document.body.classList.add('modal-open');
+  }
+
+  function closeDonate() {
+    const modal = $('donateModal');
+    if (modal) modal.hidden = true;
+    document.body.classList.remove('modal-open');
+  }
+
+  const TAB_NAMES = ['status', 'settings', 'logs', 'maintenance', 'about'];
+
+  function readTabPref() {
+    try {
+      const stored = localStorage.getItem(TAB_KEY);
+      return TAB_NAMES.includes(stored) ? stored : 'status';
+    } catch (e) {
+      return 'status';
+    }
+  }
+
+  function writeTabPref(name) {
+    try { localStorage.setItem(TAB_KEY, name); } catch (e) { /* ignore */ }
+  }
+
+  function activateTab(name) {
+    if (!TAB_NAMES.includes(name)) name = 'status';
+    currentTab = name;
+    document.querySelectorAll('[data-tab-panel]').forEach((panel) => {
+      panel.hidden = panel.dataset.tabPanel !== name;
+    });
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      const active = btn.dataset.tab === name;
+      btn.classList.toggle('active', active);
+      if (active) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
+    writeTabPref(name);
+    if (name === 'logs') loadLog(false);
+    else if (name === 'maintenance') {
+      loadOverlay(false);
+      loadTransactions(false);
+    }
+  }
+
+  function armTwoStepButton(btn, idleLabel, armedLabel) {
+    if (btn.dataset.armed === '1') {
+      btn.dataset.armed = '';
+      if (btn._armTimer) {
+        clearTimeout(btn._armTimer);
+        btn._armTimer = null;
+      }
+      return true;
+    }
+    btn.dataset.armed = '1';
+    btn.textContent = armedLabel;
+    btn.classList.add('danger-armed');
+    btn._armTimer = setTimeout(() => {
+      if (!btn.isConnected) return;
+      btn.dataset.armed = '';
+      btn._armTimer = null;
+      btn.textContent = idleLabel;
+      btn.classList.remove('danger-armed');
+    }, 3000);
+    return false;
+  }
+
+  function resetArmedButton(btn, idleLabel) {
+    if (btn._armTimer) {
+      clearTimeout(btn._armTimer);
+      btn._armTimer = null;
+    }
+    btn.dataset.armed = '';
+    btn.textContent = idleLabel;
+    btn.classList.remove('danger-armed');
+    btn.disabled = false;
+  }
+
+  function compareVersions(left, right) {
+    const normalize = (value) => String(value || '')
+      .replace(/^v/i, '')
+      .split(/[^0-9]+/)
+      .filter(Boolean)
+      .map((part) => Number(part));
+    const a = normalize(left);
+    const b = normalize(right);
+    const length = Math.max(a.length, b.length);
+    for (let i = 0; i < length; i += 1) {
+      const x = a[i] || 0;
+      const y = b[i] || 0;
+      if (x !== y) return x < y ? -1 : 1;
+    }
+    return 0;
   }
 
   function escapeHtml(value) {
@@ -199,7 +400,7 @@
   function startAutoRefresh() {
     if (autoRefreshTimer) return;
     autoRefreshTimer = setInterval(() => {
-      if (autoRefreshEnabled && document.visibilityState === 'visible') refreshAll();
+      if (autoRefreshEnabled && document.visibilityState === 'visible') refreshLive();
     }, AUTO_REFRESH_MS);
   }
 
@@ -221,7 +422,11 @@
     writeAutoRefreshPref(autoRefreshEnabled);
     syncAutoRefresh();
     toast(autoRefreshEnabled ? '自动刷新已开启' : '自动刷新已暂停');
-    if (autoRefreshEnabled) refreshAll();
+    if (autoRefreshEnabled) refreshLive();
+  }
+
+  function refreshLive() {
+    refreshStatus(false);
   }
 
   const STATUS_CMD = `
@@ -313,74 +518,6 @@ rm -rf "$CHAN/done/$JOB" 2>/dev/null
 )
 `;
 
-  const TASK_CMD = `
-(
-CHAN='${CHAN}'
-echo "NOW=$(date +%s)"
-echo "QUEUE=$(ls -1 "$CHAN/queue" 2>/dev/null | wc -l)"
-echo "RUNNING=$(ls -1 "$CHAN/running" 2>/dev/null | wc -l)"
-echo "DONE=$(ls -1 "$CHAN/done" 2>/dev/null | wc -l)"
-list_job() {
-  lj_status=$1
-  lj_id=$2
-  lj_dir=$3
-  lj_kind=$(head -n 1 "$lj_dir/kind" 2>/dev/null)
-  [ -n "$lj_kind" ] || lj_kind=unknown
-  lj_rc=$(head -n 1 "$lj_dir/rc" 2>/dev/null)
-  lj_started=$(head -n 1 "$lj_dir/started" 2>/dev/null)
-  lj_ended=$(head -n 1 "$lj_dir/ended" 2>/dev/null)
-  lj_deadline=$(head -n 1 "$lj_dir/deadline" 2>/dev/null)
-  printf 'J\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$lj_status" "$lj_id" "$lj_kind" "$lj_rc" "$lj_started" "$lj_ended" "$lj_deadline"
-}
-ls -1 "$CHAN/running" 2>/dev/null | while IFS= read -r jid; do
-  case "$jid" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
-  d="$CHAN/running/$jid"
-  [ -d "$d" ] || continue
-  [ -L "$d" ] && continue
-  list_job running "$jid" "$d"
-done
-qcount=0
-ls -1tr "$CHAN/queue" 2>/dev/null | while IFS= read -r jid; do
-  case "$jid" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
-  d="$CHAN/queue/$jid"
-  [ -d "$d" ] || continue
-  [ -L "$d" ] && continue
-  list_job queue "$jid" "$d"
-  qcount=$((qcount+1))
-  if [ "$qcount" -ge 20 ]; then break; fi
-done
-dcount=0
-ls -1t "$CHAN/done" 2>/dev/null | while IFS= read -r jid; do
-  case "$jid" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
-  d="$CHAN/done/$jid"
-  [ -d "$d" ] || continue
-  [ -L "$d" ] && continue
-  list_job done "$jid" "$d"
-  dcount=$((dcount+1))
-  if [ "$dcount" -ge 20 ]; then break; fi
-done
-exit 0
-)
-`;
-
-  const CLEAN_DONE_CMD = `
-CHAN='${CHAN}'
-n=0
-for d in "$CHAN/done"/*; do
-  [ -d "$d" ] || continue
-  [ -L "$d" ] && continue
-  rm -rf "$d" 2>/dev/null && n=$((n+1))
-done
-echo "cleaned=$n"
-`;
-
-  const WORKER_LOG_CMD = `
-STATE='${STATE}'
-if [ -f "$STATE/worker.log" ]; then
-  tail -c ${LOG_TAIL_BYTES} "$STATE/worker.log" 2>/dev/null
-fi
-`;
-
   const LOG_CMD = `
 STATE='${STATE}'
 if [ -f "$STATE/error.log" ]; then
@@ -393,36 +530,147 @@ STATE='${STATE}'
 rm -f "$STATE/error.log" "$STATE/error.log.1"
 `;
 
-  function buildTaskDetailCmd(id, tag) {
+  const OVERLAY_CMD = `
+(
+STATE='${STATE}'
+OV="$STATE/overlay"
+P=0
+[ -f "$OV/pending" ] && P=1
+echo "PENDING=$P"
+if [ -f "$OV/manifest" ]; then
+  while IFS= read -r target; do
+    [ -n "$target" ] || continue
+    case "$target" in
+      /*) ;;
+      *) continue ;;
+    esac
+    src="$OV/files$target"
+    size=0
+    [ -f "$src" ] && size=$(stat -c %s "$src" 2>/dev/null)
+    case "$size" in ''|*[!0-9]*) size=0 ;; esac
+    printf 'O\\t%s\\t%s\\n' "$size" "$target"
+  done < "$OV/manifest"
+fi
+exit 0
+)
+`;
+
+  const TXN_CMD = `
+(
+STATE='${STATE}'
+TXROOT="$STATE/transactions"
+TOTAL=0
+[ -d "$TXROOT" ] && TOTAL=$(ls -1 "$TXROOT" 2>/dev/null | wc -l)
+echo "TOTAL=$TOTAL"
+if [ -d "$TXROOT" ]; then
+  n=0
+  ls -1t "$TXROOT" 2>/dev/null | while IFS= read -r tid; do
+    case "$tid" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    d="$TXROOT/$tid"
+    [ -d "$d" ] || continue
+    [ -L "$d" ] && continue
+    status=$(head -n 1 "$d/status" 2>/dev/null)
+    op=$(head -n 1 "$d/op" 2>/dev/null)
+    target=$(head -n 1 "$d/target" 2>/dev/null)
+    time=$(head -n 1 "$d/time" 2>/dev/null)
+    [ -n "$status" ] || status=unknown
+    [ -n "$op" ] || op=unknown
+    printf 'T\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$tid" "$status" "$op" "$time" "$target"
+    n=$((n+1))
+    if [ "$n" -ge 5 ]; then break; fi
+  done
+fi
+exit 0
+)
+`;
+
+  const RESTART_CMD = `
+(
+MODDIR='${MODDIR}'
+BB='${BUSYBOX}'
+if [ -x "$BB" ]; then
+  pids=$("$BB" pgrep -f "$MODDIR/dsh-rootd.sh" 2>/dev/null)
+  if [ -n "$pids" ]; then
+    kill -TERM $pids 2>/dev/null
+    i=0
+    while [ "$i" -lt 50 ]; do
+      "$BB" pgrep -f "$MODDIR/dsh-rootd.sh" >/dev/null 2>&1 || break
+      sleep 0.2
+      i=$((i+1))
+    done
+    if "$BB" pgrep -f "$MODDIR/dsh-rootd.sh" >/dev/null 2>&1; then
+      echo 'restarted=0'
+      exit 1
+    fi
+  fi
+  if ! "$BB" pgrep -f "$MODDIR/watchdog.sh" >/dev/null 2>&1; then
+    /system/bin/sh "$MODDIR/service.sh" >/dev/null 2>&1
+  fi
+  i=0
+  while [ "$i" -lt 50 ]; do
+    if "$BB" pgrep -f "$MODDIR/dsh-rootd.sh" >/dev/null 2>&1; then
+      echo 'restarted=1'
+      exit 0
+    fi
+    sleep 0.2
+    i=$((i+1))
+  done
+  echo 'restarted=0'
+  exit 1
+fi
+echo 'restarted=0'
+exit 1
+)
+`;
+
+  const UPDATE_CMD = `
+(
+curl -fsSL --max-time 10 -H 'Accept: application/vnd.github+json' '${UPDATE_API_URL}' 2>/dev/null
+)
+`;
+
+  function buildTxnActionCmd(op, value) {
+    const field = op === 'rollback' ? 'txid' : 'target';
+    const quoted = "'" + String(value).replace(/'/g, "'\\''") + "'";
     return `
 (
 CHAN='${CHAN}'
-JOB='${id}'
-STATUS='missing'
-DIR=''
-for s in queue running done; do
-  if [ -d "$CHAN/$s/$JOB" ] && [ ! -L "$CHAN/$s/$JOB" ]; then
-    STATUS="$s"
-    DIR="$CHAN/$s/$JOB"
-    break
-  fi
-done
-echo "STATUS=$STATUS"
-echo "JOB=$JOB"
-if [ -z "$DIR" ]; then
-  exit 0
+if [ ! -d "$CHAN/queue" ] || [ ! -d "$CHAN/done" ]; then
+  echo 'STATUS=NO_CHANNEL'
+  exit 3
 fi
-echo "KIND=$(head -n 1 "$DIR/kind" 2>/dev/null)"
-echo "DEADLINE=$(head -n 1 "$DIR/deadline" 2>/dev/null)"
-echo "STARTED=$(head -n 1 "$DIR/started" 2>/dev/null)"
-echo "ENDED=$(head -n 1 "$DIR/ended" 2>/dev/null)"
-echo "RC=$(head -n 1 "$DIR/rc" 2>/dev/null)"
-echo '${tag}:OUT'
-tail -c 65536 "$DIR/stdout" 2>/dev/null
+JOB="webui-${op}-$(date +%s)-$$"
+NEW="$CHAN/.new.$JOB"
+Q="$CHAN/queue/$JOB"
+mkdir -p "$NEW" 2>/dev/null || { echo 'STATUS=ERROR'; echo '无法创建任务目录'; exit 1; }
+printf '%s\\n' 'txn' > "$NEW/kind" || exit 1
+printf '%s\\n' '${op}' > "$NEW/op" || exit 1
+printf '%s\\n' "$(( $(date +%s) + 10 ))" > "$NEW/deadline" || exit 1
+printf '%s\\n' '0' > "$NEW/allow_empty" || exit 1
+printf '%s' ${quoted} > "$NEW/${field}" || exit 1
+mv "$NEW" "$Q" 2>/dev/null || { rm -rf "$NEW"; echo 'STATUS=ERROR'; echo '无法提交任务'; exit 1; }
+i=0
+while [ ! -f "$CHAN/done/$JOB/rc" ] && [ "$i" -lt 120 ]; do
+  sleep 0.1
+  i=$((i+1))
+done
+if [ ! -f "$CHAN/done/$JOB/rc" ]; then
+  echo "JOB=$JOB"
+  echo 'STATUS=TIMEOUT'
+  echo '12 秒内没有等到结果：worker 可能未运行或正忙'
+  exit 124
+fi
+RC=$(cat "$CHAN/done/$JOB/rc" 2>/dev/null)
+echo "JOB=$JOB"
+echo "RC=$RC"
+echo '--- stdout ---'
+cat "$CHAN/done/$JOB/stdout" 2>/dev/null
 echo
-echo '${tag}:ERR'
-tail -c 65536 "$DIR/stderr" 2>/dev/null
+echo '--- stderr ---'
+cat "$CHAN/done/$JOB/stderr" 2>/dev/null
 echo
+rm -rf "$CHAN/done/$JOB" 2>/dev/null
+(exit "$RC")
 )
 `;
   }
@@ -490,6 +738,7 @@ echo "enabled=${value}"
   }
 
   function applyStatus(data) {
+    lastStatusData = data;
     const on = (key) => data[key] === '1';
     setTile('stWorker', on('worker') ? '运行中' : '未运行', on('worker') ? 'ok' : 'bad');
     setTile('stSupervisor', on('supervisor') ? '运行中' : '未运行', on('supervisor') ? 'ok' : 'bad');
@@ -549,136 +798,188 @@ echo "enabled=${value}"
     }
   }
 
-  function parseTaskList(text) {
-    const meta = {};
-    const rows = [];
+  function parseOverlay(text) {
+    const result = { pending: false, entries: [] };
     String(text || '').split(/\r?\n/).forEach((line) => {
       if (!line) return;
-      if (line.indexOf('J\t') === 0) {
-        const parts = line.split('\t');
-        if (parts.length >= 8) {
-          rows.push({
-            status: parts[1],
-            id: parts[2],
-            kind: parts[3],
-            rc: parts[4],
-            started: parts[5],
-            ended: parts[6],
-            deadline: parts[7],
-          });
-        }
+      if (line.indexOf('PENDING=') === 0) {
+        result.pending = line.slice(8).trim() === '1';
         return;
       }
-      const i = line.indexOf('=');
-      if (i > 0) meta[line.slice(0, i).trim()] = line.slice(i + 1).trim();
-    });
-    return { meta, rows };
-  }
-
-  function taskStatusInfo(status, rc) {
-    if (status === 'queue') return { label: '排队中', tone: 'info' };
-    if (status === 'running') return { label: '运行中', tone: 'info' };
-    if (rc === '0') return { label: '成功', tone: 'ok' };
-    if (rc === '124') return { label: '超时', tone: 'bad' };
-    if (rc === '125') return { label: '中断', tone: 'warn' };
-    return { label: '失败', tone: 'bad' };
-  }
-
-  function taskDuration(row, nowSeconds) {
-    const start = Number(row.started || 0);
-    const end = Number(row.ended || 0);
-    if (row.status === 'running' && start > 0) return Math.max(0, nowSeconds - start);
-    if (start > 0 && end > 0) return Math.max(0, end - start);
-    return null;
-  }
-
-  function taskRowMeta(row, nowSeconds) {
-    const parts = [];
-    if (row.kind) parts.push(row.kind);
-    const duration = taskDuration(row, nowSeconds);
-    if (row.status === 'queue') {
-      const deadline = Number(row.deadline || 0);
-      if (deadline > 0) {
-        const remain = deadline - nowSeconds;
-        parts.push(remain > 0 ? '截止还有 ' + formatDuration(remain) : '已过截止时间');
+      if (line.indexOf('O\t') === 0) {
+        const parts = line.split('\t');
+        if (parts.length >= 3) {
+          result.entries.push({ size: Number(parts[1]) || 0, target: parts.slice(2).join('\t') });
+        }
       }
-    } else if (duration != null) {
-      parts.push(formatDuration(duration));
-    }
-    if (row.status === 'done') parts.push('rc ' + (row.rc || '?'));
-    return parts.join(' · ');
+    });
+    return result;
   }
 
-  function renderTaskList(rows, meta) {
-    const list = $('taskList');
+  function parseTransactions(text) {
+    const result = { total: 0, rows: [] };
+    String(text || '').split(/\r?\n/).forEach((line) => {
+      if (!line) return;
+      if (line.indexOf('TOTAL=') === 0) {
+        result.total = Number(line.slice(6).trim()) || 0;
+        return;
+      }
+      if (line.indexOf('T\t') === 0) {
+        const parts = line.split('\t');
+        if (parts.length >= 5) {
+          result.rows.push({
+            id: parts[1],
+            status: parts[2],
+            op: parts[3],
+            time: parts[4],
+            target: parts.slice(5).join('\t'),
+          });
+        }
+      }
+    });
+    return result;
+  }
+
+  function txnStatusInfo(status) {
+    switch (status) {
+      case 'committed': return ['已提交', 'ok'];
+      case 'rolled_back': return ['已回滚', 'muted'];
+      case 'rollback_failed': return ['回滚失败', 'bad'];
+      case 'failed': return ['失败', 'bad'];
+      case 'prepared': return ['准备中', 'warn'];
+      default: return [status || '未知', 'muted'];
+    }
+  }
+
+  function renderOverlay(data) {
+    const card = $('overlayCard');
+    const meta = $('overlayMeta');
+    const list = $('overlayList');
+    if (!card || !meta || !list) return;
+    if (!data.entries.length && !data.pending) {
+      card.hidden = true;
+      meta.textContent = '';
+      list.textContent = '';
+      return;
+    }
+    card.hidden = false;
+    meta.textContent = '共 ' + data.entries.length + ' 项' + (data.pending ? ' · 启动待确认' : '');
+    meta.classList.remove('error');
     list.textContent = '';
-    if (!rows.length) {
+    if (!data.entries.length) {
       const empty = document.createElement('div');
-      empty.className = 'task-empty';
-      empty.textContent = '暂无任务';
+      empty.className = 'entry-empty';
+      empty.textContent = '暂无 staged 文件';
       list.appendChild(empty);
       return;
     }
-    const nowSeconds = Number(meta.NOW) || Math.floor(Date.now() / 1000);
-    rows.forEach((row) => {
-      const info = taskStatusInfo(row.status, row.rc);
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'task-row';
-      button.dataset.job = row.id;
-      button.title = '查看任务 ' + row.id + ' 的详情';
-      const main = document.createElement('span');
-      main.className = 'task-main';
-      const badge = document.createElement('span');
-      badge.className = 'task-status ' + info.tone;
-      badge.textContent = info.label;
-      const idSpan = document.createElement('span');
-      idSpan.className = 'task-id';
-      idSpan.textContent = row.id;
-      main.appendChild(badge);
-      main.appendChild(idSpan);
-      const metaSpan = document.createElement('span');
-      metaSpan.className = 'task-meta';
-      metaSpan.textContent = taskRowMeta(row, nowSeconds);
-      button.appendChild(main);
-      button.appendChild(metaSpan);
-      list.appendChild(button);
+    data.entries.forEach((entry) => {
+      const row = document.createElement('div');
+      row.className = 'entry-row';
+      const main = document.createElement('div');
+      main.className = 'entry-main';
+      const title = document.createElement('div');
+      title.className = 'entry-title';
+      title.textContent = entry.target;
+      const sub = document.createElement('div');
+      sub.className = 'entry-sub';
+      sub.textContent = '大小 ' + formatBytes(entry.size);
+      main.appendChild(title);
+      main.appendChild(sub);
+      const actions = document.createElement('div');
+      actions.className = 'entry-actions';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn ghost danger';
+      btn.textContent = '撤销';
+      btn.dataset.overlayTarget = entry.target;
+      actions.appendChild(btn);
+      row.appendChild(main);
+      row.appendChild(actions);
+      list.appendChild(row);
     });
   }
 
-  async function loadTasks(manual) {
-    if (taskBusy) return;
-    taskBusy = true;
-    const btn = $('btnLoadTasks');
+  function renderTransactions(data) {
+    const countEl = $('txnCount');
+    const metaEl = $('txnMeta');
+    const list = $('txnList');
+    if (!countEl || !metaEl || !list) return;
+    list.textContent = '';
+    metaEl.classList.remove('error');
+    if (!data.rows.length) {
+      countEl.textContent = data.total > 0 ? '共 ' + data.total + ' 条' : '暂无事务';
+      metaEl.textContent = '';
+      return;
+    }
+    countEl.textContent = '共 ' + data.total + ' 条';
+    metaEl.textContent = data.total > data.rows.length
+      ? '仅显示最近 ' + data.rows.length + ' 条'
+      : '';
+    data.rows.forEach((row) => {
+      const info = txnStatusInfo(row.status);
+      const item = document.createElement('div');
+      item.className = 'entry-row';
+      const main = document.createElement('div');
+      main.className = 'entry-main';
+      const title = document.createElement('div');
+      title.className = 'entry-title';
+      title.textContent = row.target || '（无目标记录）';
+      const sub = document.createElement('div');
+      sub.className = 'entry-sub';
+      const opLabel = row.op === 'delete' ? '删除' : (row.op === 'replace' ? '修改' : (row.op || '操作'));
+      sub.textContent = opLabel + ' · ' + formatTimestamp(row.time) + ' · ' + row.id;
+      main.appendChild(title);
+      main.appendChild(sub);
+      const actions = document.createElement('div');
+      actions.className = 'entry-actions';
+      const pill = document.createElement('span');
+      pill.className = 'pill ' + info[1];
+      pill.textContent = info[0];
+      actions.appendChild(pill);
+      if (row.status === 'committed') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn ghost danger';
+        btn.textContent = '回滚';
+        btn.dataset.txnId = row.id;
+        actions.appendChild(btn);
+      }
+      item.appendChild(main);
+      item.appendChild(actions);
+      list.appendChild(item);
+    });
+  }
+
+  async function loadOverlay(manual) {
+    if (overlayBusy) return;
+    overlayBusy = true;
+    const btn = $('btnLoadOverlay');
     const label = btn ? btn.textContent : '';
     if (manual && btn) {
       btn.disabled = true;
       btn.textContent = '读取中…';
     }
-    const metaEl = $('taskMeta');
     try {
-      const r = await ksuExec(TASK_CMD);
-      if (r.errno !== 0) {
-        const detail = [r.stderr.trim(), r.stdout.trim().slice(0, 300)]
-          .filter(Boolean)
-          .join(' | ');
-        throw new Error('exit ' + r.errno + (detail ? '：' + detail : ''));
-      }
-      const parsed = parseTaskList(r.stdout);
-      lastTaskCounts = parsed.meta;
-      renderTaskList(parsed.rows, parsed.meta);
-      const doneTotal = Number(parsed.meta.DONE || 0);
-      metaEl.textContent = '队列 ' + (parsed.meta.QUEUE || '0') +
-        ' · 运行中 ' + (parsed.meta.RUNNING || '0') +
-        ' · 已完成 ' + (parsed.meta.DONE || '0') +
-        (doneTotal > 20 ? ' · 仅显示最近 20 条' : '') +
-        ' · 更新于 ' + nowLabel();
-      metaEl.classList.remove('error');
+      const r = await ksuExec(OVERLAY_CMD);
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      renderOverlay(parseOverlay(r.stdout));
     } catch (err) {
-      metaEl.textContent = '读取任务失败：' + describeError(err);
-      metaEl.classList.add('error');
+      const shouldShow = lastStatusData &&
+        (Number(lastStatusData.overlay || 0) > 0 || lastStatusData.pending === '1');
+      if (shouldShow) {
+        const card = $('overlayCard');
+        const meta = $('overlayMeta');
+        if (card) card.hidden = false;
+        if (meta) {
+          meta.textContent = '读取 Overlay 失败：' + shortError(err);
+          meta.classList.add('error');
+        }
+      } else if (manual) {
+        toast('读取 Overlay 失败：' + shortError(err));
+      }
     } finally {
-      taskBusy = false;
+      overlayBusy = false;
       if (manual && btn) {
         btn.disabled = false;
         btn.textContent = label || '刷新';
@@ -686,186 +987,177 @@ echo "enabled=${value}"
     }
   }
 
-  function parseTaskDetail(text, tag) {
-    const outMarker = tag + ':OUT\n';
-    const errMarker = tag + ':ERR\n';
-    let headerText = text;
-    let out = '';
-    let err = '';
-    const oi = text.indexOf(outMarker);
-    if (oi >= 0) {
-      headerText = text.slice(0, oi);
-      const ei = text.indexOf(errMarker, oi + outMarker.length);
-      if (ei >= 0) {
-        out = text.slice(oi + outMarker.length, ei);
-        err = text.slice(ei + errMarker.length);
-      } else {
-        out = text.slice(oi + outMarker.length);
-      }
-    }
-    return {
-      header: parseKV(headerText),
-      stdout: out.replace(/\n$/, ''),
-      stderr: err.replace(/\n$/, ''),
-    };
-  }
-
-  function closeTaskDetail() {
-    detailRequestId++;
-    $('taskDetailWrap').hidden = true;
-    $('taskDetailTitle').textContent = '';
-    $('taskDetailPre').textContent = '';
-  }
-
-  async function loadTaskDetail(id) {
-    if (!/^[A-Za-z0-9._-]+$/.test(id || '')) {
-      toast('无效的任务 ID');
-      return;
-    }
-    const req = ++detailRequestId;
-    const wrap = $('taskDetailWrap');
-    const title = $('taskDetailTitle');
-    const pre = $('taskDetailPre');
-    wrap.hidden = false;
-    title.textContent = '任务 ' + id;
-    pre.textContent = '正在读取任务详情…';
-    const tag = 'DSHTAG' + Date.now() + Math.random().toString(36).slice(2);
-    try {
-      const r = await ksuExec(buildTaskDetailCmd(id, tag));
-      if (req !== detailRequestId) return;
-      const parsed = parseTaskDetail(r.stdout, tag);
-      const data = parsed.header;
-      if (r.errno !== 0 && data.STATUS !== 'missing') {
-        throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
-      }
-      if (!data.STATUS || data.STATUS === 'missing') {
-        pre.textContent = '任务不存在，可能已被清理：' + id;
-        return;
-      }
-      const info = taskStatusInfo(data.STATUS, data.RC);
-      const duration = taskDuration({
-        status: data.STATUS,
-        started: data.STARTED,
-        ended: data.ENDED,
-        deadline: data.DEADLINE,
-      }, Math.floor(Date.now() / 1000));
-      const lines = [];
-      lines.push('任务: ' + id);
-      lines.push('状态: ' + info.label);
-      lines.push('类型: ' + (data.KIND || 'unknown'));
-      if (data.RC !== undefined && data.RC !== '') lines.push('退出码: ' + data.RC);
-      lines.push('耗时: ' + (duration != null ? formatDuration(duration) : '—'));
-      lines.push('开始: ' + formatEpoch(data.STARTED));
-      if (data.ENDED) lines.push('结束: ' + formatEpoch(data.ENDED));
-      if (data.DEADLINE) lines.push('截止: ' + formatEpoch(data.DEADLINE));
-      lines.push('');
-      lines.push('--- stdout ---');
-      lines.push(parsed.stdout || '（无输出）');
-      lines.push('');
-      lines.push('--- stderr ---');
-      lines.push(parsed.stderr || '（无输出）');
-      pre.innerHTML = renderLogText(lines.join('\n'));
-    } catch (err) {
-      if (req !== detailRequestId) return;
-      pre.textContent = '读取任务详情失败：' + describeError(err);
-    }
-  }
-
-  function disarmCleanDone() {
-    cleanArmed = false;
-    cleanArmTimer = null;
-    const btn = $('btnCleanDone');
-    if (!btn) return;
-    btn.textContent = '清理已完成';
-    btn.classList.remove('danger-armed');
-    btn.disabled = false;
-  }
-
-  async function cleanDone() {
-    const btn = $('btnCleanDone');
-    if (!cleanArmed) {
-      if (lastTaskCounts && Number(lastTaskCounts.DONE || 0) === 0) {
-        toast('没有已完成任务');
-        return;
-      }
-      cleanArmed = true;
-      btn.textContent = '再点一次清理';
-      btn.classList.add('danger-armed');
-      cleanArmTimer = setTimeout(disarmCleanDone, 3000);
-      return;
-    }
-    if (cleanArmTimer) {
-      clearTimeout(cleanArmTimer);
-      cleanArmTimer = null;
-    }
-    cleanArmed = false;
-    btn.disabled = true;
-    btn.textContent = '清理中…';
-    btn.classList.remove('danger-armed');
-    try {
-      const r = await ksuExec(CLEAN_DONE_CMD);
-      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
-      const kv = parseKV(r.stdout);
-      toast('已清理 ' + (kv.cleaned || '0') + ' 个已完成任务');
-      closeTaskDetail();
-      await loadTasks(false);
-      await refreshStatus(false);
-    } catch (err) {
-      toast('清理失败：' + describeError(err));
-    } finally {
-      btn.disabled = false;
-      btn.textContent = '清理已完成';
-    }
-  }
-
-  async function loadWorkerLog(manual) {
-    if (workerLogBusy) return;
-    workerLogBusy = true;
-    const btn = $('btnLoadWorkerLog');
+  async function loadTransactions(manual) {
+    if (txnBusy) return;
+    txnBusy = true;
+    const btn = $('btnLoadTxn');
     const label = btn ? btn.textContent : '';
     if (manual && btn) {
       btn.disabled = true;
       btn.textContent = '读取中…';
     }
-    const pre = $('workerLogPre');
-    const meta = $('workerLogMeta');
+    const meta = $('txnMeta');
     try {
-      const r = await ksuExec(WORKER_LOG_CMD);
+      const r = await ksuExec(TXN_CMD);
       if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
-      const text = r.stdout.replace(/\s+$/, '');
-      currentWorkerLogText = text;
-      if (text) {
-        pre.innerHTML = renderLogText(text);
-        const lineCount = text.split(/\r?\n/).length;
-        meta.textContent = '共 ' + lineCount + ' 行 · 仅显示最后 8 KB · 更新于 ' + nowLabel();
-        meta.title = '完整内容位于 ' + FULL_WORKER_LOG_PATH;
+      renderTransactions(parseTransactions(r.stdout));
+    } catch (err) {
+      const count = $('txnCount');
+      if (count) count.textContent = '读取失败';
+      if (meta) {
+        meta.textContent = '读取事务失败：' + shortError(err);
+        meta.classList.add('error');
+      }
+      const list = $('txnList');
+      if (list) list.textContent = '';
+      if (manual) toast('读取事务失败：' + shortError(err));
+    } finally {
+      txnBusy = false;
+      if (manual && btn) {
+        btn.disabled = false;
+        btn.textContent = label || '刷新';
+      }
+    }
+  }
+
+  async function runTxnAction(op, value) {
+    const r = await ksuExec(buildTxnActionCmd(op, value));
+    const kv = parseKV(r.stdout);
+    if (r.errno !== 0 || kv.RC !== '0') {
+      if (kv.STATUS === 'NO_CHANNEL') throw new Error('通道目录不存在');
+      if (kv.STATUS === 'ERROR') throw new Error('无法提交任务');
+      if (kv.STATUS === 'TIMEOUT') throw new Error('等待 worker 超时');
+      const stderr = extractSection(r.stdout, 'stderr');
+      throw new Error(stderr || ('exit ' + r.errno));
+    }
+    return kv;
+  }
+
+  async function onOverlayListClick(ev) {
+    const btn = ev.target.closest('[data-overlay-target]');
+    if (!btn) return;
+    if (!armTwoStepButton(btn, '撤销', '确认撤销')) return;
+    const target = btn.dataset.overlayTarget || '';
+    if (target.charAt(0) !== '/') {
+      resetArmedButton(btn, '撤销');
+      toast('无效的 Overlay 目标');
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = '撤销中…';
+    try {
+      await runTxnAction('unstage', target);
+      toast('已撤销 Overlay');
+      await loadOverlay(false);
+      await loadTransactions(false);
+      await refreshStatus(false);
+    } catch (err) {
+      toast('撤销失败：' + shortError(err));
+    } finally {
+      if (btn.isConnected) resetArmedButton(btn, '撤销');
+    }
+  }
+
+  async function onTxnListClick(ev) {
+    const btn = ev.target.closest('[data-txn-id]');
+    if (!btn) return;
+    if (!armTwoStepButton(btn, '回滚', '确认回滚')) return;
+    const txid = btn.dataset.txnId || '';
+    if (!/^[A-Za-z0-9._-]+$/.test(txid)) {
+      resetArmedButton(btn, '回滚');
+      toast('无效的事务 ID');
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = '回滚中…';
+    try {
+      await runTxnAction('rollback', txid);
+      toast('已回滚事务');
+      await loadOverlay(false);
+      await loadTransactions(false);
+      await refreshStatus(false);
+    } catch (err) {
+      toast('回滚失败：' + shortError(err));
+    } finally {
+      if (btn.isConnected) resetArmedButton(btn, '回滚');
+    }
+  }
+
+  async function restartWorker() {
+    if (restartBusy) return;
+    const btn = $('btnRestart');
+    if (!armTwoStepButton(btn, '重启通道', '确认重启')) return;
+    restartBusy = true;
+    btn.disabled = true;
+    btn.textContent = '重启中…';
+    try {
+      const r = await ksuExec(RESTART_CMD);
+      const out = (r.stdout || '').trim();
+      if (r.errno !== 0) {
+        throw new Error(out.indexOf('restarted=0') >= 0
+          ? '未能重启 worker，可能需要重启手机'
+          : ((r.stderr || '').trim() || ('exit ' + r.errno)));
+      }
+      toast('Root 通道已重启');
+      refreshLive();
+    } catch (err) {
+      toast('重启失败：' + shortError(err));
+    } finally {
+      restartBusy = false;
+      if (btn.isConnected) resetArmedButton(btn, '重启通道');
+    }
+  }
+
+  async function checkUpdate() {
+    if (updateBusy) return;
+    updateBusy = true;
+    const btn = $('btnCheckUpdate');
+    const label = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '检查中…';
+    }
+    const meta = $('updateMeta');
+    try {
+      const r = await ksuExec(UPDATE_CMD);
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || '网络请求失败');
+      const release = JSON.parse(r.stdout);
+      const latest = String(release.tag_name || release.name || '').trim();
+      if (!latest) throw new Error('响应中没有版本信息');
+      const info = moduleMeta();
+      const current = String(info.version ||
+        ($('versionBadge') ? $('versionBadge').textContent : '')).trim();
+      if (compareVersions(latest, current) > 0) {
+        meta.textContent = '发现新版本 ' + latest + '，请在 SukiSU 模块更新中升级。';
       } else {
-        pre.textContent = '暂无 Worker 日志';
-        meta.textContent = '更新于 ' + nowLabel();
-        meta.removeAttribute('title');
+        meta.textContent = '已是最新版本（' + (current || latest) + '）';
       }
       meta.classList.remove('error');
     } catch (err) {
-      currentWorkerLogText = '';
-      pre.textContent = '读取 Worker 日志失败：' + describeError(err);
-      meta.textContent = '读取 Worker 日志失败：' + describeError(err);
+      meta.textContent = '检查更新失败：' + shortError(err);
       meta.classList.add('error');
     } finally {
-      workerLogBusy = false;
-      if (manual && btn) {
+      updateBusy = false;
+      if (btn) {
         btn.disabled = false;
-        btn.textContent = label || '刷新';
+        btn.textContent = label || '检查更新';
       }
     }
   }
 
-  async function copyWorkerLog() {
-    if (!currentWorkerLogText) {
-      toast('暂无 Worker 日志可复制');
+  async function copyTestResult() {
+    const box = $('testResult');
+    if (!box || box.hidden) {
+      toast('暂无测试结果');
       return;
     }
-    const ok = await copyText(currentWorkerLogText);
-    toast(ok ? 'Worker 日志已复制' : '复制失败，请长按日志手动复制');
+    const text = box.textContent.trim();
+    if (!text) {
+      toast('暂无测试结果');
+      return;
+    }
+    const ok = await copyText(text);
+    toast(ok ? '测试结果已复制' : '复制失败');
   }
 
   async function copyDiagnostics() {
@@ -908,20 +1200,16 @@ echo "enabled=${value}"
     }
   }
 
-  function refreshAll() {
-    refreshStatus(false);
-    loadTasks(false);
-    loadWorkerLog(false);
-  }
-
   async function testChannel() {
     if (testBusy) return;
     testBusy = true;
     const btn = $('btnTest');
     const box = $('testResult');
+    const actionBar = $('testResultActions');
     btn.disabled = true;
     btn.textContent = '测试中…';
     box.hidden = false;
+    if (actionBar) actionBar.hidden = true;
     box.className = 'result';
     box.textContent = '正在通过队列提交测试任务（最多等 12 秒）…';
     const started = Date.now();
@@ -947,10 +1235,12 @@ echo "enabled=${value}"
       }
       box.textContent = lines.join('\n');
       box.className = 'result ' + (ok ? 'ok' : 'bad');
+      if (actionBar) actionBar.hidden = false;
       toast(ok ? 'Root 通道正常' : 'Root 通道测试失败');
     } catch (err) {
       box.className = 'result bad';
       box.textContent = 'Root 通道测试失败：' + describeError(err);
+      if (actionBar) actionBar.hidden = false;
       toast('Root 通道测试失败');
     } finally {
       testBusy = false;
@@ -1105,10 +1395,6 @@ echo "enabled=${value}"
       const meta = $('stMeta');
       meta.textContent = '请在 SukiSU 的模块列表中点击「打开」进入本页面。';
       meta.classList.add('error');
-      $('taskMeta').textContent = '未检测到 SukiSU WebUI 接口';
-      $('taskMeta').classList.add('error');
-      $('workerLogMeta').textContent = '未检测到 SukiSU WebUI 接口';
-      $('workerLogMeta').classList.add('error');
       $('logMeta').textContent = '未检测到 SukiSU WebUI 接口';
       document.querySelectorAll('button').forEach((btn) => { btn.disabled = true; });
       document.querySelectorAll('input').forEach((input) => { input.disabled = true; });
@@ -1116,6 +1402,23 @@ echo "enabled=${value}"
     }
 
     setVersion();
+
+    themePreference = readThemePref();
+    applyTheme();
+    const darkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    if (darkQuery) {
+      const onColorSchemeChange = () => {
+        if (themePreference === 'system') applyTheme();
+      };
+      if (typeof darkQuery.addEventListener === 'function') {
+        darkQuery.addEventListener('change', onColorSchemeChange);
+      } else if (typeof darkQuery.addListener === 'function') {
+        darkQuery.addListener(onColorSchemeChange);
+      }
+    }
+    document.querySelectorAll('.theme-option').forEach((btn) => {
+      btn.addEventListener('click', () => setThemePreference(btn.dataset.themeChoice));
+    });
 
     autoRefreshEnabled = readAutoRefreshPref();
     $('autoRefreshToggle').checked = autoRefreshEnabled;
@@ -1147,31 +1450,49 @@ echo "enabled=${value}"
     });
 
     $('btnRefresh').addEventListener('click', () => refreshStatus(true));
+    $('btnRestart').addEventListener('click', restartWorker);
     $('btnTest').addEventListener('click', testChannel);
+    $('btnCopyTestResult').addEventListener('click', copyTestResult);
     $('btnCopyDiag').addEventListener('click', copyDiagnostics);
     $('btnSaveTimeout').addEventListener('click', saveTimeout);
     $('logToggle').addEventListener('change', onLogToggle);
     $('btnLoadLog').addEventListener('click', () => loadLog(true));
     $('btnCopyLog').addEventListener('click', copyLog);
     $('btnClearLog').addEventListener('click', clearLog);
-    $('btnLoadTasks').addEventListener('click', () => loadTasks(true));
-    $('btnCleanDone').addEventListener('click', cleanDone);
-    $('btnCloseTask').addEventListener('click', closeTaskDetail);
-    $('taskList').addEventListener('click', (ev) => {
-      const row = ev.target.closest('.task-row');
-      if (!row) return;
-      loadTaskDetail(row.dataset.job || '');
+    $('btnLoadOverlay').addEventListener('click', () => loadOverlay(true));
+    $('overlayList').addEventListener('click', onOverlayListClick);
+    $('btnLoadTxn').addEventListener('click', () => loadTransactions(true));
+    $('txnList').addEventListener('click', onTxnListClick);
+    $('btnOpenHome').addEventListener('click', () => {
+      if (!openExternalUrl(REPO_URL)) toast('无法打开项目主页');
     });
-    $('btnLoadWorkerLog').addEventListener('click', () => loadWorkerLog(true));
-    $('btnCopyWorkerLog').addEventListener('click', copyWorkerLog);
+    $('btnOpenChangelog').addEventListener('click', () => {
+      if (!openExternalUrl(CHANGELOG_URL)) toast('无法打开更新日志');
+    });
+    $('btnCheckUpdate').addEventListener('click', checkUpdate);
+    $('btnDonateAlipay').addEventListener('click', () => openDonate('alipay'));
+    $('btnDonateWechat').addEventListener('click', () => openDonate('wechat'));
+    $('btnCloseDonate').addEventListener('click', closeDonate);
+    $('donateBackdrop').addEventListener('click', closeDonate);
+    document.querySelectorAll('.donate-tab').forEach((btn) => {
+      btn.addEventListener('click', () => setDonateMethod(btn.dataset.donateMethod));
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && $('donateModal') && !$('donateModal').hidden) closeDonate();
+    });
+    setDonateMethod('alipay');
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => activateTab(btn.dataset.tab));
+    });
 
     document.addEventListener('visibilitychange', () => {
       syncAutoRefresh();
-      if (autoRefreshEnabled && document.visibilityState === 'visible') refreshAll();
+      if (autoRefreshEnabled && document.visibilityState === 'visible') refreshLive();
     });
 
+    activateTab(readTabPref());
     syncAutoRefresh();
-    refreshAll();
+    refreshLive();
     loadLog(false);
   }
 
