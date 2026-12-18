@@ -1,4 +1,4 @@
-name: WebUI persistent shell test
+name: Module tests
 
 on:
   push:
@@ -6,11 +6,13 @@ on:
       - main
     paths:
       - 'webroot/**'
+      - 'client/**'
       - 'tests/**'
       - '.github/workflows/webui-tests.yml'
   pull_request:
     paths:
       - 'webroot/**'
+      - 'client/**'
       - 'tests/**'
       - '.github/workflows/webui-tests.yml'
   workflow_dispatch:
@@ -28,3 +30,5 @@ jobs:
           node-version: '20'
       - name: Run WebUI persistent-shell regression test
         run: node tests/webui-persistent-shell.test.js
+      - name: Run accelerator policy test
+        run: node tests/accel-policy.test.js

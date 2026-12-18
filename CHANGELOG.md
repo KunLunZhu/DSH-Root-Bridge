@@ -1,5 +1,14 @@
 # 更新日志
 
+## v3.8.0
+
+- 新增 Ubuntu 自动加速：装包、构建、测试、批量文件操作等重命令自动走 chroot，轻量、交互和不适合的命令继续走 proot。
+- proot 仍是默认入口；chroot 共用现有 Ubuntu 文件，不复制环境、不搬目录，退出后挂载自动消失。
+- 新增 `dsh-run` 和 `dsh-chroot`：前者自动选 proot/chroot，后者可手动指定；`apt` / `dpkg` 自动用受限 root 执行并在结束后恢复文件归属。
+- 自动加速只对 DSH 的非交互 shell 命令生效，带 TTY、管道输入或特殊工作目录的命令不会乱切；chroot 不可用时自动留在 proot。
+- 自动处理 DSH Go 的 `tawcroot:link` 伪硬链接，修复 chroot 里读取 Git 仓库等 `bad object` 问题，并恢复改动文件的属主与 SELinux 上下文。
+- WebUI 状态页新增 Chroot 加速状态，设置页可关闭自动加速；提示词也会告诉新对话可以用 `dsh-run`。
+
 ## v3.7.1
 
 这次主要是让网页控制台用起来更顺手：

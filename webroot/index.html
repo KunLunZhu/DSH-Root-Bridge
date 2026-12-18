@@ -16,7 +16,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=3.7.1">
+  <link rel="stylesheet" href="style.css?v=3.8.0">
 </head>
 <body>
   <div class="wrap">
@@ -34,7 +34,7 @@
           <h1 id="moduleTitle">DSH Root Bridge</h1>
           <p class="sub">单 worker root 通道 · 可验证、可回滚</p>
         </div>
-        <span class="badge" id="versionBadge">v3.7.1</span>
+        <span class="badge" id="versionBadge">v3.8.0</span>
       </div>
     </header>
 
@@ -58,6 +58,7 @@
           <div class="stat"><div class="k">Worker</div><div class="v" id="stWorker">—</div></div>
           <div class="stat"><div class="k">Supervisor</div><div class="v" id="stSupervisor">—</div></div>
           <div class="stat"><div class="k">通道目录</div><div class="v" id="stReady">—</div></div>
+          <div class="stat"><div class="k">Chroot 加速</div><div class="v" id="stChroot">—</div></div>
           <div class="stat"><div class="k">默认任务超时</div><div class="v" id="stTimeout">—</div></div>
           <div class="stat"><div class="k">日志记录</div><div class="v" id="stErrlog">—</div></div>
           <div class="stat"><div class="k">Overlay</div><div class="v" id="stOverlay">—</div></div>
@@ -106,6 +107,16 @@
             <button class="chip" type="button" data-timeout="3600">1 小时</button>
           </div>
           <p class="hint">范围 1–86400 秒，默认 300。保存后对之后通过 <code>dsh-root</code> / <code>dsh-apply</code> 提交的任务生效；环境变量 <code>DSH_ROOT_TIMEOUT</code> 仍会覆盖此设置。</p>
+        </div>
+        <div class="setting row-between">
+          <div>
+            <label for="accelToggle">自动加速</label>
+            <p class="hint">默认开启。把装包（apt/npm/pip）、构建、测试等吃系统调用的重命令自动交给 chroot；chroot 不可用或命令不适合时自动留在 proot。关闭后全部走 proot，直接写 <code>dsh-chroot</code> 仍可手动调度。</p>
+          </div>
+          <label class="switch" aria-label="自动加速开关">
+            <input id="accelToggle" type="checkbox" checked>
+            <span class="slider"></span>
+          </label>
         </div>
         <div class="setting row-between">
           <div>
@@ -274,6 +285,7 @@
             <div class="help-item"><b>Worker / Supervisor</b><span>通道后台进程是否在运行。</span></div>
             <div class="help-item"><b>通道目录</b><span>root 命令队列是否已经就绪。</span></div>
             <div class="help-item"><b>默认任务超时</b><span>单次任务最多等待的时间；环境变量 <code>DSH_ROOT_TIMEOUT</code> 会覆盖这里。</span></div>
+            <div class="help-item"><b>Chroot 加速</b><span>自动把重命令放进独立挂载命名空间的 chroot，共用现有 Ubuntu 文件；退出后挂载自动消失。apt/dpkg 会以受限 root 执行并在结束后把改动的文件归属还原给应用。重命令默认最多等 1 小时，可用 <code>DSH_CHROOT_TIMEOUT</code> 覆盖。</span></div>
             <div class="help-item"><b>异常日志</b><span>开启后会记录失败、超时等异常任务，可能包含敏感信息。</span></div>
             <div class="help-item"><b>Overlay</b><span>用 <code>dsh-apply stage</code> 暂存的文件重启后生效；启动待确认需要在 600 秒内完成启动。</span></div>
             <div class="help-item"><b>最近事务</b><span><code>dsh-apply replace/delete</code> 的修改记录，已提交的事务可以尝试回滚。</span></div>
@@ -343,6 +355,6 @@
     </button>
   </nav>
 
-  <script src="app.js?v=3.7.1"></script>
+  <script src="app.js?v=3.8.0"></script>
 </body>
 </html>

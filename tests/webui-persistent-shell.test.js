@@ -215,6 +215,24 @@ async function main() {
       assert.match(out, /^enabled=0$/m);
     });
 
+    await check('accel toggle writes config and channel marker', async () => {
+      const fn = evalCommandFunction('buildAccelToggleCmd');
+      let out = await runExpect(shell, 'accel toggle off', fn(false), 0);
+      assert.match(out, /^enabled=0$/m);
+      assert.equal(fs.readFileSync(path.join(state, 'config', 'accel'), 'utf8'), '0\n');
+      assert.equal(fs.readFileSync(path.join(chan, 'accel'), 'utf8'), '0\n');
+
+      out = await runExpect(shell, 'accel toggle on', fn(true), 0);
+      assert.match(out, /^enabled=1$/m);
+      assert.equal(fs.readFileSync(path.join(state, 'config', 'accel'), 'utf8'), '1\n');
+      assert.equal(fs.readFileSync(path.join(chan, 'accel'), 'utf8'), '1\n');
+
+      const stateFile = path.join(tmpRoot, 'state-accel-is-a-file');
+      fs.writeFileSync(stateFile, 'x');
+      const badFn = evalCommandFunction('buildAccelToggleCmd', { STATE: stateFile });
+      await runExpect(shell, 'accel toggle failure', badFn(true), 1);
+    });
+
     await check('error log commands', async () => {
       fs.writeFileSync(path.join(state, 'error.log'), 'error line one\n');
       const logOut = await runExpect(shell, 'error log', evalTemplate('LOG_CMD'), 0);
@@ -228,6 +246,8 @@ async function main() {
       assert.match(out, /^uid=/m);
       assert.match(out, /^worker=0$/m);
       assert.match(out, /^supervisor=0$/m);
+      assert.match(out, /^accel=1$/m);
+      assert.match(out, /^chroot=0$/m);
     });
 
     await check('overlay and transaction listings', async () => {

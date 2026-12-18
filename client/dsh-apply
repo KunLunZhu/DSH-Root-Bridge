@@ -4,6 +4,11 @@ set -u
 LIB=${DSH_ROOT_LIB:-/usr/local/lib/dshroot/lib.sh}
 . "$LIB" || exit 126
 
+if [ "${DSH_CHROOT_ACTIVE:-}" = 1 ]; then
+  echo "dsh-apply: 已经在 chroot 任务中，不能嵌套提交 root 任务" >&2
+  exit 126
+fi
+
 usage() {
   cat >&2 <<'EOF'
 Usage:

@@ -32,6 +32,7 @@ WebUI 的 shell 命令遵守以下规则：
 
 ```sh
 node tests/webui-persistent-shell.test.js
+node tests/accel-policy.test.js
 ```
 
 测试会从 `webroot/app.js` 提取实际的 WebUI shell 命令，在**同一个长期存活的
@@ -69,6 +70,14 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] 自动刷新状态、复制诊断
 - [ ] 页面中不包含「任务」和「Worker 日志」面板
 - [ ] 修改过的失败路径也在真机上触发过一次
+- [ ] WebUI 状态页显示「Chroot 加速：已就绪 / 已关闭 / 不可用」
+- [ ] 自动加速开关能立即写状态并在 worker 同步后生效；关闭时重命令不创建 chroot 任务
+- [ ] 在 proot 里执行 `dsh-chroot 'id'` 返回 App UID；`dsh-chroot --root 'id'` 在受限 root 环境返回 0
+- [ ] chroot 与 proot 共用文件；新建文件的属主是 App UID，SELinux 上下文与目录一致
+- [ ] `apt-get -s install hello`、`dpkg -i` 本地测试包可走自动 root chroot；结束后属主/上下文恢复
+- [ ] 交互终端、管道输入、`DSH_ACCEL_DISABLE=1`、关闭自动加速时不切 chroot
+- [ ] chroot 任务超时后进程组、临时文件、挂载命名空间都清理干净
+- [ ] DSH Go 的 `tawcroot:link:*` 伪硬链接在 chroot 任务前可还原，Git 仓库在 proot 与 chroot 都能读
 
 只跑 `dsh-root`、Node 测试或模拟 `ksu` 不算完整验收；必须在真实模块 WebUI
 里确认页面行为。
@@ -82,6 +91,7 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] `node tests/webui-persistent-shell.test.js`
 - [ ] `sh -n dsh-rootd.sh uninstall.sh customize.sh`
 - [ ] 按上一版相同的文件列表打包 zip，校验 zip 完整性
+- [ ] 新增的 `chroot-run.sh`、`accel-install.sh`、`fix-fake-links.sh` 和 `client/` 下新文件已包含在 zip 中
 - [ ] 发布前安装到手机完成真机验收
 - [ ] 提交、打 tag、推送，创建 GitHub Release 并上传 zip
 - [ ] 验证 Release 资产 SHA-256、远端 `update.json` 和 purge 工作流

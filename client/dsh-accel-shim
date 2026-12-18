@@ -1,0 +1,67 @@
+#!/bin/bash
+set -u
+
+# Auto-acceleration shim installed under /usr/local/bin for known heavy
+# commands. It only takes the chroot path for non-interactive DSH shell calls;
+# every other invocation runs the original command in proot unchanged.
+
+name=${0##*/}
+meta_dir=/usr/local/lib/dsh-accel/real
+target_file="$meta_dir/$name.target"
+
+if [ ! -r "$target_file" ]; then
+  echo "dsh-accel: missing real command for $name" >&2
+  exit 127
+fi
+target=$(cat "$target_file")
+
+run_real() {
+  exec "$target" "$@"
+}
+
+if [ "${DSH_CHROOT_ACTIVE:-}" = 1 ] || [ "${DSH_ACCEL_DISABLE:-}" = 1 ]; then
+  run_real "$@"
+fi
+if [ "${DSH_SHELL:-}" != 1 ]; then
+  run_real "$@"
+fi
+if [ -t 0 ] || [ -t 1 ] || [ -t 2 ]; then
+  run_real "$@"
+fi
+if [ "$(readlink /proc/self/fd/0 2>/dev/null || true)" != "/dev/null" ]; then
+  run_real "$@"
+fi
+
+# Do not route working directories that only make sense in the proot view.
+case "${PWD:-}" in
+  /sdcard|/sdcard/*|/storage|/storage/*|/system|/system/*|/apex|/apex/*|/root/手机存储|/root/手机存储/*)
+    run_real "$@"
+    ;;
+esac
+
+. /usr/local/lib/dshroot/lib.sh || run_real "$@"
+. /usr/local/lib/dshroot/accel.sh || run_real "$@"
+
+if ! dsh_accel_available || ! dsh_accel_auto_enabled; then
+  run_real "$@"
+fi
+
+dsh_accel_decide_argv "$name" "$@"
+if [ "${DSH_ACCEL_BACKEND:-proot}" != chroot ]; then
+  [ "${DSH_ACCEL_VERBOSE:-}" = 1 ] && echo "[dsh-accel] backend=proot $name" >&2
+  run_real "$@"
+fi
+
+[ "${DSH_ACCEL_VERBOSE:-}" = 1 ] && echo "[dsh-accel] backend=chroot root=${DSH_ACCEL_AS_ROOT:-0} $name" >&2
+case "$name" in
+  apt|apt-get|dpkg)
+    if [ -z "${DEBIAN_FRONTEND+x}" ]; then
+      export DEBIAN_FRONTEND=noninteractive
+    fi
+    ;;
+esac
+
+if [ "${DSH_ACCEL_AS_ROOT:-0}" = 1 ]; then
+  exec /usr/local/bin/dsh-chroot --root --exec -- "$target" "$@"
+fi
+exec /usr/local/bin/dsh-chroot --exec -- "$target" "$@"

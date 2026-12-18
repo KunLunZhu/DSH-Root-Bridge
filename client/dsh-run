@@ -1,0 +1,113 @@
+#!/bin/bash
+set -u
+
+. /usr/local/lib/dshroot/lib.sh || exit 126
+. /usr/local/lib/dshroot/accel.sh || exit 126
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  dsh-run [--proot | --chroot] [--root] -- COMMAND [ARGS...]
+
+自动选择 proot 或 chroot 执行一条 Ubuntu 命令。默认只在非交互、未禁用
+自动加速时升级到 chroot；轻量、交互或需要 dsh-root 的命令留在 proot。
+也可以直接写不加 -- 的命令。
+EOF
+}
+
+backend=auto
+as_root=0
+[ "$#" -gt 0 ] || { usage; exit 2; }
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --proot|--force-proot)
+      backend=proot
+      shift
+      ;;
+    --chroot|--force-chroot)
+      backend=chroot
+      shift
+      ;;
+    --root)
+      as_root=1
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "dsh-run: unknown option: $1" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+[ "$#" -gt 0 ] || { usage; exit 2; }
+command=$*
+
+run_proot() {
+  [ "${DSH_ACCEL_VERBOSE:-}" = 1 ] && echo "[dsh-accel] backend=proot" >&2
+  exec /bin/bash -c "$command"
+}
+
+if [ "${DSH_CHROOT_ACTIVE:-}" = 1 ]; then
+  run_proot
+fi
+if [ "$backend" = proot ]; then
+  run_proot
+fi
+case "$command" in
+  *dsh-root*|*dsh-apply*|*dsh-chroot*|*dsh-run*)
+    if [ "$backend" = chroot ]; then
+      echo "dsh-run: 不能在 chroot 调度中调用 root 通道" >&2
+      exit 126
+    fi
+    run_proot
+    ;;
+esac
+if [ "$backend" = auto ]; then
+  if ! dsh_accel_available || ! dsh_accel_auto_enabled; then
+    run_proot
+  fi
+  fd0=$(readlink /proc/self/fd/0 2>/dev/null || true)
+  if [ -t 0 ] || [ "$fd0" != "/dev/null" ]; then
+    run_proot
+  fi
+  case "${PWD:-}" in
+    /sdcard|/sdcard/*|/storage|/storage/*|/system|/system/*|/apex|/apex/*|/root/手机存储|/root/手机存储/*)
+      run_proot
+      ;;
+  esac
+fi
+
+if [ "$backend" = chroot ]; then
+  DSH_ACCEL_BACKEND=chroot
+  [ "$as_root" = 1 ] && DSH_ACCEL_AS_ROOT=1 || DSH_ACCEL_AS_ROOT=0
+else
+  dsh_accel_decide_command "$command"
+fi
+
+if [ "${DSH_ACCEL_BACKEND:-proot}" != chroot ]; then
+  run_proot
+fi
+
+[ "${DSH_ACCEL_VERBOSE:-}" = 1 ] && echo "[dsh-accel] backend=chroot root=${DSH_ACCEL_AS_ROOT:-0}" >&2
+case "$command" in
+  apt|apt\ *|apt-get|apt-get\ *|dpkg\ *|*/apt\ *|*/apt-get\ *|*/dpkg\ *)
+    if [ -z "${DEBIAN_FRONTEND+x}" ]; then
+      export DEBIAN_FRONTEND=noninteractive
+    fi
+    ;;
+esac
+
+if [ "${DSH_ACCEL_AS_ROOT:-0}" = 1 ] || [ "$as_root" = 1 ]; then
+  exec /usr/local/bin/dsh-chroot --root -- "$command"
+fi
+exec /usr/local/bin/dsh-chroot -- "$command"

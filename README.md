@@ -2,7 +2,7 @@
 
 **给 DSH Go 搭一座通往 root 的小桥。**
 
-作者：渣男 · 当前版本：v3.7.1
+作者：渣男 · 当前版本：v3.8.0
 
 DSH Go 的 Ubuntu 环境像一间舒服的小屋，但平时碰不到手机真正的系统。这个模块在门口搭了一座桥：助手可以把需要 root 权限的活交给它，它会排队、限时、留好退路。刷入后，新对话里的助手会自动知道这座桥怎么走。
 
@@ -31,6 +31,7 @@ DSH Go 的 Ubuntu 环境像一间舒服的小屋，但平时碰不到手机真�
 ## 它能帮你做什么
 
 - **执行 Android root 命令**：`dsh-root '命令'`，支持超时自动收工。
+- **Ubuntu 自动加速**：装包、构建、测试等重命令自动走 chroot，其它仍走 proot；共用现有 Ubuntu，不用重新配置。
 - **改系统文件留后路**：`dsh-apply` 修改前会自动备份，写坏了可以回滚。
 - **只读分区也能试**：`/system` 这类分区上的已有文件，可以先暂存，重启后生效；启动异常会自动停用这批改动。
 - **自带网页控制台**：在 SukiSU 的模块列表里点「打开」就能看状态、测试通道、重启通道、看日志、处理事务。
@@ -42,7 +43,7 @@ DSH Go 的 Ubuntu 环境像一间舒服的小屋，但平时碰不到手机真�
 - **不帮你获取 root**：手机必须已经装了 KernelSU / SukiSU。
 - **不替你做决定**：哪些命令该跑、哪些文件该改，需要你自己或助手判断。
 - **不是救砖工具**：改坏到系统起不来时，仍然需要 recovery / 救砖方案；启动保护只能覆盖“模块已经正常跑起来”的情况。
-- **不是完整的 Linux 容器**：DSH Go 的 Ubuntu 环境仍然是 proot 方案。
+- **不是完整的 Linux 容器**：DSH Go 的 Ubuntu 环境默认仍然是 proot；chroot 只是按需使用的加速通道。
 
 ## 适合谁
 
@@ -52,7 +53,7 @@ DSH Go 的 Ubuntu 环境像一间舒服的小屋，但平时碰不到手机真�
 
 ## 安装
 
-1. 在 KernelSU / SukiSU 里刷入 `DSH-Root-Bridge-v3.7.1.zip`
+1. 在 KernelSU / SukiSU 里刷入 `DSH-Root-Bridge-v3.8.0.zip`
 2. 重启手机
 3. 启动（或重启）DSH Go
 4. 在 SukiSU 的模块列表里点 DSH Root Bridge → WebUI → 点「测试 Root 通道」
@@ -97,12 +98,29 @@ dsh-apply unstage /system/...
 - `stage`：暂存只读分区上的已有文件，重启后生效；启动异常会自动停用
 - 只支持单个文件，不支持整目录覆盖或给只读分区新增文件
 
+### Ubuntu 自动加速
+
+刷入模块后，助手在 Ubuntu 里执行装包、构建、测试等重命令时，会由模块自动判断是否交给 chroot；你不需要改命令。想自己指定或排查时：
+
+```sh
+dsh-run 'npm ci'          # 自动选 proot 或 chroot
+dsh-run 'apt-get update'  # 包管理器自动用受限 root
+dsh-chroot 'make -j8'     # 手动走 chroot（App UID）
+dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
+```
+
+- 只有非交互、没有管道输入的命令才会自动切到 chroot；你的交互终端仍走 proot，输出不会憋到最后。
+- chroot 与 proot 共用同一个 Ubuntu 目录，两边安装的东西都能看到。
+- chroot 不可用、命令不适合或自动加速被关闭时，会自动留在 proot；`dsh-root` 和 `dsh-apply` 不受影响。
+- `apt` / `dpkg` 结束时会自动把改动的文件归属还原给应用，避免回到 proot 后写不动。
+- 自动加速默认最多等 1 小时，可用环境变量 `DSH_CHROOT_TIMEOUT` 调整；`DSH_ACCEL_DISABLE=1` 可临时禁用一次自动选路。
+
 ## WebUI 五个页面
 
 底部导航从左到右是「状态 / 设置 / 日志 / 维护 / 关于」。
 
-- **状态**：看 worker 和 supervisor 是否在运行、通道是否就绪、Overlay 数量。可以「测试 Root 通道」「重启通道」「复制诊断」，测试结果还能单独复制。
-- **设置**：默认任务超时（有 5 分钟 / 15 分钟 / 1 小时快捷按钮）、异常日志开关、自动刷新状态、界面主题（跟随系统 / 浅色 / 深色）。
+- **状态**：看 worker 和 supervisor 是否在运行、通道是否就绪、Chroot 加速状态、Overlay 数量。可以「测试 Root 通道」「重启通道」「复制诊断」，测试结果还能单独复制。
+- **设置**：默认任务超时（有 5 分钟 / 15 分钟 / 1 小时快捷按钮）、自动加速开关、异常日志开关、自动刷新状态、界面主题（跟随系统 / 浅色 / 深色）。
 - **日志**：看最近的异常日志，也可以复制或清空（清空要二次确认）。
 - **维护**：有暂存到 Overlay 的文件时才显示 Overlay 卡片，可以逐项撤销；最近 5 条修改记录折叠展示，已提交的可以回滚。
 - **关于**：版本、作者、项目主页、更新日志、检查更新、打赏作者和帮助说明。
@@ -119,6 +137,7 @@ dsh-apply unstage /system/...
 ## 遇到问题先看这里
 
 - **通道没就绪 / 测试失败**：在 WebUI 点「重启通道」；还不行就重启手机。
+- **Chroot 加速显示不可用**：先确认手机仍有真 root；查看 `/data/adb/dsh-ksu-bridge/chroot-probe.log`。不可用时重命令会自动留在 proot，不影响 `dsh-root`。
 - **新对话里没有 root 提示词**：重启一次 DSH Go 引擎（或者重启手机）；提示词依赖 `web` profile 和 Cordis 加载。
 - **检查更新看不到新版本**：在 SukiSU 里下拉刷新模块列表；刚发布时可能有缓存，必要时清除 SukiSU 的“缓存”（不是数据）后再试。
 - **Overlay 没生效**：确认重启过手机；启动保护触发时会自动停用整批 Overlay，需要重新 `stage`。
@@ -141,6 +160,8 @@ dsh-apply unstage /system/...
 | 名称 | 默认值 | 说明 |
 | --- | --- | --- |
 | `DSH_ROOT_TIMEOUT` | `300` | 任务超时秒数，1–86400 |
+| `DSH_CHROOT_TIMEOUT` | `3600` | chroot 任务超时秒数，1–86400 |
+| `DSH_ACCEL_DISABLE` | 未设置 | 设为 `1` 时本次自动选路直接走 proot |
 | `DSH_ROOT_MAX_OUTPUT_BYTES` | `8388608` | 标准输出 / 错误输出各自的大小上限（8 MiB） |
 | `DSH_ROOT_FILE_LIMIT_KB` | `524288` | 普通任务写入单文件的大小上限（约 256 MiB） |
 | `DSH_ROOT_ERROR_LOG_BYTES` | `262144` | 异常日志轮转阈值（约 256 KiB） |
@@ -154,21 +175,29 @@ dsh-apply unstage /system/...
 - 异常日志开关：`/data/adb/dsh-ksu-bridge/config/error-log`（`1` 开启、`0` 关闭）
 - 事务备份：`/data/adb/dsh-ksu-bridge/transactions/<txid>/`
 - 只读分区暂存：`/data/adb/dsh-ksu-bridge/overlay/`
-- 客户端：`/usr/local/bin/dsh-root`、`/usr/local/bin/dsh-apply`
+- 客户端：`/usr/local/bin/dsh-root`、`/usr/local/bin/dsh-apply`、`/usr/local/bin/dsh-run`、`/usr/local/bin/dsh-chroot`
+- 加速配置：`/data/adb/dsh-ksu-bridge/config/accel`（`0` 关闭自动加速，缺省或 `1` 开启）
+- Chroot 探测日志：`/data/adb/dsh-ksu-bridge/chroot-probe.log`
+- 加速调度器：`/usr/local/lib/dshroot/accel.sh`，命令入口映射在 `/usr/local/lib/dsh-accel/`
 
 **系统提示词自动注入**
 
 模块会在 DSH 的 `web` profile 里挂一个很小的提示词插件，告诉新对话 root 桥怎么用。内容是：
 
 ```text
-本机有 DSH Root Bridge（真 root）：Android shell 用 `dsh-root '<命令>'`，改系统文件用 `dsh-apply`；禁用 `mcp__phone__android_shell`。装 APK 先复制到 `/data/local/tmp/` 再 `dsh-root 'pm install -r <apk>'`。`dsh-root 'id'` 应为 uid=0、u:r:ksu:s0；proot 的 id/su 不算。
+本机有 DSH Root Bridge（真 root）：Android shell 用 `dsh-root '<命令>'`，改系统文件用 `dsh-apply`；禁用 `mcp__phone__android_shell`。装 APK 先复制到 `/data/local/tmp/` 再 `dsh-root 'pm install -r <apk>'`。`dsh-root 'id'` 应为 uid=0、u:r:ksu:s0；proot 的 id/su 不算。Ubuntu 里装包、构建、测试等重命令会自动用 chroot 加速；需要显式调度时用 `dsh-run '<命令>'`。
 ```
 
 卸载模块时会一并清理；正常使用不需要手动改它。
 
+**共享 rootfs 的技术说明**
+
+- chroot 任务退出后，会把本次改动过的文件属主还原给应用，并修复 SELinux 上下文；`apt/dpkg` 等真 root 任务只拿到装包所需的少量能力，看不到宿主 `/proc`、`/sys`、`/sdcard`。
+- DSH Go 的 proot/tawcroot 会把部分硬链接表示成 `tawcroot:link:*` 符号链接。chroot 任务开始前，模块会把这些链接还原成真实硬链接，保证 chroot 和 proot 都能正常读取（例如 Git 仓库）。
+
 ## 卸载
 
-在 KernelSU / SukiSU 中卸载模块并重启。卸载会停掉后台进程、移除 `dsh-root` / `dsh-apply` 客户端和提示词插件；事务备份会留在 `/data/adb/dsh-ksu-bridge/` 下，方便排查或恢复。
+在 KernelSU / SukiSU 中卸载模块并重启。卸载会停掉后台进程、移除 root 客户端和提示词插件，并把被自动加速覆盖的 `npm` / `pnpm` / `apt` 等命令入口恢复原样；事务备份会留在 `/data/adb/dsh-ksu-bridge/` 下，方便排查或恢复。
 
 ## 打赏作者
 

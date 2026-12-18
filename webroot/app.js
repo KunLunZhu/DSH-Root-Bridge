@@ -458,6 +458,12 @@ echo "timeout=$T"
 L=0
 [ -f "$STATE/config/error-log" ] && [ "$(cat "$STATE/config/error-log" 2>/dev/null)" = "1" ] && L=1
 echo "errlog=$L"
+A=1
+[ -f "$STATE/config/accel" ] && [ "$(cat "$STATE/config/accel" 2>/dev/null)" = "0" ] && A=0
+echo "accel=$A"
+C=0
+[ -f "$CHAN/chroot-ready" ] && C=1
+echo "chroot=$C"
 OV=0
 [ -f "$STATE/overlay/manifest" ] && OV=$(wc -l < "$STATE/overlay/manifest" 2>/dev/null)
 echo "overlay=$OV"
@@ -708,6 +714,28 @@ echo "enabled=${value}"
 `;
   }
 
+  function buildAccelToggleCmd(enabled) {
+    const value = enabled ? '1' : '0';
+    return `
+(
+STATE='${STATE}'
+CHAN='${CHAN}'
+mkdir -p "$STATE/config" 2>/dev/null || { echo '无法创建配置目录' >&2; exit 1; }
+chmod 0700 "$STATE/config" 2>/dev/null
+printf '%s\\n' '${value}' > "$STATE/config/accel" 2>/dev/null || { echo '写入开关失败' >&2; exit 1; }
+chmod 0600 "$STATE/config/accel" 2>/dev/null
+if [ -d "$CHAN" ]; then
+  TMP="$CHAN/.accel.$$"
+  if printf '%s\\n' '${value}' > "$TMP" 2>/dev/null; then
+    chmod 0644 "$TMP" 2>/dev/null
+    mv -f "$TMP" "$CHAN/accel" 2>/dev/null || rm -f "$TMP" 2>/dev/null
+  fi
+fi
+echo "enabled=${value}"
+)
+`;
+  }
+
   function setTile(id, text, tone) {
     const el = $(id);
     if (!el) return;
@@ -722,7 +750,7 @@ echo "enabled=${value}"
   }
 
   function markStatusStale() {
-    ['stWorker', 'stSupervisor', 'stReady', 'stTimeout', 'stErrlog', 'stOverlay'].forEach((id) => {
+    ['stWorker', 'stSupervisor', 'stReady', 'stChroot', 'stTimeout', 'stErrlog', 'stOverlay'].forEach((id) => {
       const el = $(id);
       if (!el) return;
       const previous = el.textContent;
@@ -743,6 +771,12 @@ echo "enabled=${value}"
     setTile('stWorker', on('worker') ? '运行中' : '未运行', on('worker') ? 'ok' : 'bad');
     setTile('stSupervisor', on('supervisor') ? '运行中' : '未运行', on('supervisor') ? 'ok' : 'bad');
     setTile('stReady', on('ready') ? '就绪' : '不可用', on('ready') ? 'ok' : 'bad');
+    const accelOn = data.accel !== '0';
+    if (!accelOn) setTile('stChroot', '已关闭', '');
+    else if (on('chroot')) setTile('stChroot', '已就绪', 'ok');
+    else setTile('stChroot', '不可用', 'warn');
+    const accelToggle = $('accelToggle');
+    if (accelToggle && !accelToggle.disabled) accelToggle.checked = accelOn;
     const timeout = /^\d+$/.test(data.timeout || '') ? data.timeout : '300';
     setTile('stTimeout', timeout + ' 秒', '');
     setTile('stErrlog', on('errlog') ? '已开启' : '已关闭', on('errlog') ? 'ok' : '');
@@ -1186,6 +1220,7 @@ echo "enabled=${value}"
         ' · 运行中 ' + (data.running || '0') +
         ' · 已完成 ' + (data.done || '0'));
       lines.push('默认超时: ' + (data.timeout || '?') + ' 秒 · 异常日志记录: ' + (data.errlog === '1' ? '开启' : '关闭'));
+      lines.push('Chroot 加速: ' + (data.accel === '0' ? '已关闭' : (data.chroot === '1' ? '已就绪' : '不可用')));
       lines.push('Overlay: ' + (data.overlay || '0') + ' 项' + (data.pending === '1' ? '（待确认）' : ''));
       lines.push('日志大小: error.log ' + (data.logsize || '0') +
         ' B · worker.log ' + (data.workerlogsize || '0') +
@@ -1291,6 +1326,23 @@ echo "enabled=${value}"
       toast(want ? '异常日志已开启' : '异常日志已关闭');
       await refreshStatus(false);
       await loadLog(false);
+    } catch (err) {
+      box.checked = !want;
+      toast('设置失败：' + describeError(err));
+    } finally {
+      box.disabled = false;
+    }
+  }
+
+  async function onAccelToggle() {
+    const box = $('accelToggle');
+    const want = box.checked;
+    box.disabled = true;
+    try {
+      const r = await ksuExec(buildAccelToggleCmd(want));
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      toast(want ? '自动加速已开启' : '自动加速已关闭，将全部走 proot');
+      await refreshStatus(false);
     } catch (err) {
       box.checked = !want;
       toast('设置失败：' + describeError(err));
@@ -1455,6 +1507,7 @@ echo "enabled=${value}"
     $('btnCopyTestResult').addEventListener('click', copyTestResult);
     $('btnCopyDiag').addEventListener('click', copyDiagnostics);
     $('btnSaveTimeout').addEventListener('click', saveTimeout);
+    $('accelToggle').addEventListener('change', onAccelToggle);
     $('logToggle').addEventListener('change', onLogToggle);
     $('btnLoadLog').addEventListener('click', () => loadLog(true));
     $('btnCopyLog').addEventListener('click', copyLog);

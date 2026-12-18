@@ -1,0 +1,149 @@
+#!/bin/bash
+set -u
+
+LIB=${DSH_ROOT_LIB:-/usr/local/lib/dshroot/lib.sh}
+. "$LIB" || exit 126
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  dsh-chroot [--root] [--cwd DIR] [--] <命令>
+  dsh-chroot [--root] [--cwd DIR] --exec -- <程序> [参数...]
+
+直接在同一个 Ubuntu rootfs 里走 chroot 执行命令；默认降为 App UID，
+--root 只用于装包等需要真 root 的命令。任务仍走 root worker 队列，
+复用超时、输出限制和异常日志。
+EOF
+}
+
+if [ "${DSH_CHROOT_ACTIVE:-}" = 1 ]; then
+  echo "dsh-chroot: 已经在 chroot 任务中，不能再次调度" >&2
+  exit 126
+fi
+if [ ! -d "$dsh_channel" ] || ! dsh_ready; then
+  echo "dsh-chroot: root bridge is not ready ($dsh_channel)" >&2
+  exit 126
+fi
+if [ ! -f "$dsh_channel/chroot-ready" ]; then
+  echo "dsh-chroot: chroot 加速尚未就绪（可查看模块 WebUI 状态）" >&2
+  exit 126
+fi
+
+as_root=0
+exec_mode=0
+cwd=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --root)
+      as_root=1
+      shift
+      ;;
+    --exec)
+      exec_mode=1
+      shift
+      ;;
+    --cwd)
+      [ "$#" -ge 2 ] || { usage; exit 2; }
+      cwd=$2
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "dsh-chroot: unknown option: $1" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [ "$exec_mode" = 1 ]; then
+  [ "$#" -ge 1 ] || { usage; exit 2; }
+else
+  [ "$#" -ge 1 ] || { usage; exit 2; }
+fi
+[ -n "$cwd" ] || cwd=$(pwd -P 2>/dev/null || pwd)
+case "$cwd" in
+  /*) ;;
+  *) echo "dsh-chroot: cwd must be absolute: $cwd" >&2; exit 2 ;;
+esac
+nl='
+'
+case "$cwd" in
+  *"$nl"*) echo "dsh-chroot: cwd must not contain a newline" >&2; exit 2 ;;
+esac
+
+timeout=${DSH_CHROOT_TIMEOUT:-${DSH_ROOT_TIMEOUT:-3600}}
+case "$timeout" in
+  ''|*[!0-9]*) echo "dsh-chroot: DSH_CHROOT_TIMEOUT must be an integer" >&2; exit 2 ;;
+esac
+[ "$timeout" -ge 1 ] && [ "$timeout" -le 86400 ] || {
+  echo "dsh-chroot: timeout out of range (1..86400)" >&2
+  exit 2
+}
+
+id=$(dsh_new_id)
+job=$(dsh_begin_job "$id") || {
+  echo "dsh-chroot: failed to create job" >&2
+  exit 126
+}
+now=$(date +%s)
+deadline=$((now + timeout))
+
+printf '%s\n' "chroot" > "$job/kind" || exit 126
+printf '%s\n' "$deadline" > "$job/deadline" || exit 126
+if [ "$as_root" = 1 ]; then
+  printf '%s\n' "root" > "$job/mode" || exit 126
+else
+  printf '%s\n' "app" > "$job/mode" || exit 126
+fi
+printf '%s\n' "$cwd" > "$job/cwd" || exit 126
+
+if [ "$exec_mode" = 1 ]; then
+  {
+    printf 'exec'
+    printf ' %q' "$@"
+    printf '\n'
+  } > "$job/script" || exit 126
+else
+  printf '%s\n' "$*" > "$job/script" || exit 126
+fi
+
+{
+  for var in $(compgen -e); do
+    case "$var" in
+      PWD|OLDPWD|SHLVL|_|IFS|SHELLOPTS|BASHOPTS|BASH_ENV|ENV|CDPATH|PROMPT_COMMAND|PS1|PS2|PS3|PS4|RANDOM|SECONDS|LINENO|UID|EUID|PPID)
+        continue
+        ;;
+      PROOT_*|TAWCROOT_*|LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|DSH_CHROOT_ACTIVE|BASH_FUNC_*)
+        continue
+        ;;
+    esac
+    [[ "$var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    printf 'export %s=%q\n' "$var" "${!var}" || exit 126
+  done
+} > "$job/env" || {
+  rm -rf "$job"
+  echo "dsh-chroot: failed to capture environment" >&2
+  exit 126
+}
+
+dsh_submit_job "$job" "$id" || {
+  rm -rf "$job"
+  echo "dsh-chroot: failed to submit job" >&2
+  exit 126
+}
+if ! dsh_wait_done "$id" $((timeout + 30)); then
+  echo "dsh-chroot: no result yet; job=$id" >&2
+  exit 125
+fi
+dsh_emit_result "$id"
+exit $?

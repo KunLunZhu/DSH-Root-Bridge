@@ -3,6 +3,7 @@
 # Job dirs live under the app-private channel; one directory is processed at a time.
 
 PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin
+BB=/data/adb/ksu/bin/busybox
 STATEDIR=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
 if [ -n "${DSH_ROOT_MODDIR:-}" ]; then
   MODDIR=$DSH_ROOT_MODDIR
@@ -20,9 +21,16 @@ CHAN="$APPDIR/$CHAN_NAME"
 QUEUE="$CHAN/queue"
 RUNNING="$CHAN/running"
 DONE="$CHAN/done"
+CHROOT_READY="$CHAN/chroot-ready"
+ACCEL_MARKER="$CHAN/accel"
 TXN_BIN="$MODDIR/bin/dsh-txn"
 LOG="$STATEDIR/worker.log"
 CURRENT_PGID=""
+APP_GID=""
+APP_GROUPS=""
+ROOTFS_CONTEXT=""
+NL='
+'
 JOB_FILE_LIMIT_KB=${DSH_ROOT_FILE_LIMIT_KB:-524288}
 MAX_OUTPUT_BYTES=${DSH_ROOT_MAX_OUTPUT_BYTES:-8388608}
 ERROR_LOG_LIMIT_BYTES=${DSH_ROOT_ERROR_LOG_BYTES:-262144}
@@ -127,8 +135,9 @@ install_clients() {
   ic_force=${1:-0}
   [ -d "$ROOTFS/usr/local/bin" ] || return 0
   [ -d "$ROOTFS/usr/local/lib/dshroot" ] || mkdir -p "$ROOTFS/usr/local/lib/dshroot" 2>/dev/null || return 0
+  chcon_rootfs_paths "$ROOTFS/usr/local/lib/dshroot"
 
-  for name in dsh-root dsh-apply; do
+  for name in dsh-root dsh-apply dsh-chroot dsh-run; do
     src="$MODDIR/client/$name"
     dst="$ROOTFS/usr/local/bin/$name"
     [ -f "$src" ] || continue
@@ -136,15 +145,31 @@ install_clients() {
       cp "$src" "$dst.new.$$" 2>/dev/null &&
         chmod 0755 "$dst.new.$$" &&
         mv "$dst.new.$$" "$dst" 2>/dev/null
+      chcon_rootfs_paths "$dst"
     fi
   done
 
-  src="$MODDIR/client/lib.sh"
-  dst="$ROOTFS/usr/local/lib/dshroot/lib.sh"
+  for name in lib.sh accel.sh; do
+    src="$MODDIR/client/$name"
+    dst="$ROOTFS/usr/local/lib/dshroot/$name"
+    if [ -f "$src" ] && { [ "$ic_force" = "1" ] || [ ! -f "$dst" ]; }; then
+      cp "$src" "$dst.new.$$" 2>/dev/null &&
+        chmod 0644 "$dst.new.$$" &&
+        mv "$dst.new.$$" "$dst" 2>/dev/null
+      chcon_rootfs_paths "$dst"
+    fi
+  done
+
+  [ -d "$ROOTFS/usr/local/lib/dsh-accel" ] || \
+    mkdir -p "$ROOTFS/usr/local/lib/dsh-accel" 2>/dev/null
+  src="$MODDIR/client/dsh-accel-shim"
+  dst="$ROOTFS/usr/local/lib/dsh-accel/shim"
   if [ -f "$src" ] && { [ "$ic_force" = "1" ] || [ ! -f "$dst" ]; }; then
     cp "$src" "$dst.new.$$" 2>/dev/null &&
-      chmod 0644 "$dst.new.$$" &&
+      chmod 0755 "$dst.new.$$" &&
+      chown "$APP_UID:$APP_GID" "$dst.new.$$" 2>/dev/null &&
       mv "$dst.new.$$" "$dst" 2>/dev/null
+    chcon_rootfs_paths "$dst"
   fi
 }
 
@@ -158,12 +183,14 @@ install_prompt_plugin() {
   ppp_file="$ppp_dir/index.js"
   mkdir -p "$ppp_dir" 2>/dev/null || return 0
   chown "$APP_UID:$APP_UID" "$ppp_dir" 2>/dev/null
+  chcon_rootfs_paths "$ppp_dir"
   if [ "$ppp_force" = "1" ] || [ ! -f "$ppp_file" ] || \
-     ! grep -F -q 'dsh-root-bridge:v3.6:prompt' "$ppp_file" 2>/dev/null; then
+     ! grep -F -q 'dsh-root-bridge:v3.8:prompt' "$ppp_file" 2>/dev/null; then
     cp "$ppp_src" "$ppp_file.new.$$" 2>/dev/null &&
       chmod 0644 "$ppp_file.new.$$" &&
       chown "$APP_UID:$APP_UID" "$ppp_file.new.$$" 2>/dev/null &&
       mv -f "$ppp_file.new.$$" "$ppp_file" 2>/dev/null
+    chcon_rootfs_paths "$ppp_file"
   fi
   [ -f "$ppp_file" ] || return 0
 
@@ -187,6 +214,7 @@ install_prompt_plugin() {
     rm -f "$ppp_tmp"
     return 0
   }
+  chcon_rootfs_paths "$ppp_patch"
   log_msg "prompt plugin installed"
   return 0
 }
@@ -224,12 +252,155 @@ setup_channel() {
   case "$APP_UID" in
     ''|*[!0-9]*) APP_UID=10337 ;;
   esac
+  APP_GID=$(stat -c %g "$APPDIR" 2>/dev/null)
+  case "$APP_GID" in
+    ''|*[!0-9]*) APP_GID=$APP_UID ;;
+  esac
+  detect_app_groups
+  detect_rootfs_context
 
   mkdir -p "$CHAN" "$QUEUE" "$RUNNING" "$DONE" 2>/dev/null
-  chown "$APP_UID:$APP_UID" "$CHAN" "$QUEUE" 2>/dev/null
+  chown "$APP_UID:$APP_GID" "$CHAN" "$QUEUE" 2>/dev/null
   chmod 0700 "$CHAN" "$QUEUE" 2>/dev/null
   chown 0:0 "$RUNNING" "$DONE" 2>/dev/null
   chmod 0755 "$RUNNING" "$DONE" 2>/dev/null
+  refresh_accel_channel
+}
+
+detect_rootfs_context() {
+  ROOTFS_CONTEXT=""
+  [ -d "$ROOTFS/usr/local/bin" ] || return 0
+  drc_line=$(/system/bin/ls -Zd "$ROOTFS/usr/local/bin" 2>/dev/null)
+  ROOTFS_CONTEXT=${drc_line%% *}
+  case "$ROOTFS_CONTEXT" in
+    u:object_r:*) ;;
+    *) ROOTFS_CONTEXT="" ;;
+  esac
+  return 0
+}
+
+chcon_rootfs_paths() {
+  [ -n "$ROOTFS_CONTEXT" ] || detect_rootfs_context
+  [ -n "$ROOTFS_CONTEXT" ] || return 0
+  /system/bin/chcon -h "$ROOTFS_CONTEXT" "$@" 2>/dev/null
+  return 0
+}
+
+accel_auto_enabled() {
+  [ -f "$STATEDIR/config/accel" ] || return 0
+  [ "$(cat "$STATEDIR/config/accel" 2>/dev/null)" = "0" ] && return 1
+  return 0
+}
+
+refresh_accel_channel() {
+  [ -d "$CHAN" ] || return 0
+  if accel_auto_enabled; then
+    rac_value=1
+  else
+    rac_value=0
+  fi
+  rac_tmp="$CHAN/.accel.$$"
+  if printf '%s\n' "$rac_value" > "$rac_tmp" 2>/dev/null &&
+     chmod 0644 "$rac_tmp" 2>/dev/null &&
+     mv -f "$rac_tmp" "$ACCEL_MARKER" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$rac_tmp" 2>/dev/null
+  return 0
+}
+
+detect_app_groups() {
+  APP_GROUPS=""
+  [ -x "$BB" ] || return 0
+  [ -n "$APP_UID" ] || return 0
+  APP_GROUPS=$("$BB" awk -v uid="$APP_UID" '
+    /^Uid:/ { mine = ($2 == uid) }
+    mine && /^Groups:/ {
+      s = ""
+      for (i = 2; i <= NF; i++) s = s (i > 2 ? "," : "") $i
+      if (s != "") { print s; exit }
+    }
+  ' /proc/[0-9]*/status 2>/dev/null | head -n 1)
+  case "$APP_GROUPS" in
+    ''|*[!0-9,]*) APP_GROUPS="" ;;
+  esac
+}
+
+install_chroot_layout() {
+  [ -d "$ROOTFS" ] || return 1
+  [ -f "$MODDIR/accel-install.sh" ] || return 1
+  /system/bin/sh "$MODDIR/accel-install.sh" --layout-only "$ROOTFS" "$APP_UID" "$APP_GID" >/dev/null 2>&1
+}
+
+install_accel_shims() {
+  [ -f "$CHROOT_READY" ] || return 0
+  [ -f "$MODDIR/accel-install.sh" ] || return 0
+  /system/bin/sh "$MODDIR/accel-install.sh" "$ROOTFS" "$APP_UID" "$APP_GID" >>"$LOG" 2>&1
+}
+
+fix_rootfs_fake_links() {
+  [ -d "$ROOTFS" ] || return 0
+  [ -f "$MODDIR/fix-fake-links.sh" ] || return 0
+  /system/bin/sh "$MODDIR/fix-fake-links.sh" "$ROOTFS" "$APP_UID" "$APP_GID" >>"$LOG" 2>&1
+}
+
+probe_chroot() {
+  [ -d "$ROOTFS" ] || return 1
+  [ -f "$MODDIR/chroot-run.sh" ] || return 1
+  install_chroot_layout || return 1
+  fix_rootfs_fake_links
+  if /system/bin/sh "$MODDIR/chroot-run.sh" --probe "$ROOTFS" "$APP_UID" "$APP_GID" "$APP_GROUPS" \
+      >"$STATEDIR/chroot-probe.log" 2>&1; then
+    pc_tmp="$CHAN/.chroot-ready.$$"
+    if printf '1\n' > "$pc_tmp" 2>/dev/null &&
+       chmod 0644 "$pc_tmp" 2>/dev/null &&
+       mv -f "$pc_tmp" "$CHROOT_READY" 2>/dev/null; then
+      PROBE_FAIL_LOGGED=0
+      log_msg "chroot ready uid=$APP_UID groups=$APP_GROUPS"
+      install_accel_shims
+      return 0
+    fi
+    rm -f "$pc_tmp" 2>/dev/null
+  fi
+  rm -f "$CHROOT_READY" 2>/dev/null
+  if [ "${PROBE_FAIL_LOGGED:-0}" != 1 ]; then
+    PROBE_FAIL_LOGGED=1
+    log_msg "chroot probe failed; see $STATEDIR/chroot-probe.log"
+  fi
+  return 1
+}
+
+cleanup_chroot_owner() {
+  cco_job=$1
+  cco_marker="$cco_job/owner-marker"
+  [ -f "$cco_marker" ] || return 0
+  cco_mode=$(cat "$cco_job/mode" 2>/dev/null)
+  [ -n "$ROOTFS_CONTEXT" ] || detect_rootfs_context
+  cco_rc=0
+  if [ "$cco_mode" = "root" ]; then
+    /system/bin/find "$ROOTFS" -xdev -newercm "$cco_marker" \
+      -exec /system/bin/chown -h "$APP_UID:$APP_GID" {} + \
+      >>"$cco_job/stderr" 2>&1 || cco_rc=$?
+  fi
+  if [ -n "$ROOTFS_CONTEXT" ]; then
+    /system/bin/find "$ROOTFS" -xdev -newercm "$cco_marker" \
+      -exec /system/bin/chcon -h "$ROOTFS_CONTEXT" {} + \
+      >>"$cco_job/stderr" 2>&1 || cco_rc=$?
+  fi
+  rm -f "$cco_marker" 2>/dev/null
+  if [ "$cco_rc" -ne 0 ]; then
+    printf '%s\n' "dsh-chroot: warning: 恢复文件归属或安全上下文失败" >> "$cco_job/stderr"
+  fi
+  return 0
+}
+
+cleanup_chroot_tmp() {
+  cct_id=${1##*/}
+  case "$cct_id" in
+    ''|*[!A-Za-z0-9._-]*) return 0 ;;
+  esac
+  rm -f "$ROOTFS/tmp/.dsh-chroot-$cct_id.sh" "$ROOTFS/tmp/.dsh-chroot-$cct_id.env" 2>/dev/null
+  return 0
 }
 
 move_to_done() {
@@ -272,6 +443,10 @@ recover_stale() {
         fi
         ;;
     esac
+    if [ "$(head -n 1 "$job/kind" 2>/dev/null)" = "chroot" ]; then
+      cleanup_chroot_tmp "$job"
+      cleanup_chroot_owner "$job"
+    fi
     printf '%s\n' "125" > "$job/rc"
     printf '%s\n' "dsh-root: worker restarted while this job was running; state is unknown" >> "$job/stderr"
     append_error_log "worker_restart_running" "$job" "125"
@@ -363,6 +538,8 @@ run_job() {
   remaining=$((deadline - now))
 
   kind=$(cat "$jobdir/kind" 2>/dev/null)
+  chroot_mode=""
+  chroot_cwd=""
   case "$kind" in
     shell)
       if [ ! -f "$jobdir/script" ]; then
@@ -376,11 +553,50 @@ run_job() {
         return
       fi
       ;;
+    chroot)
+      if [ ! -f "$jobdir/script" ]; then
+        finish_bad_job "$jobdir" 2 "dsh-chroot: missing script"
+        return
+      fi
+      chroot_mode=$(cat "$jobdir/mode" 2>/dev/null)
+      case "$chroot_mode" in
+        app|root) ;;
+        *)
+          finish_bad_job "$jobdir" 2 "dsh-chroot: invalid mode"
+          return
+          ;;
+      esac
+      chroot_cwd=$(cat "$jobdir/cwd" 2>/dev/null)
+      case "$chroot_cwd" in
+        /*) ;;
+        *)
+          finish_bad_job "$jobdir" 2 "dsh-chroot: cwd must be absolute"
+          return
+          ;;
+      esac
+      case "$chroot_cwd" in
+        *"$NL"*)
+          finish_bad_job "$jobdir" 2 "dsh-chroot: cwd must not contain a newline"
+          return
+          ;;
+      esac
+      ;;
     *)
       finish_bad_job "$jobdir" 2 "dsh-root: invalid job kind"
       return
       ;;
   esac
+
+  if [ "$kind" = "chroot" ]; then
+    fix_rootfs_fake_links
+    : > "$jobdir/owner-marker" || {
+      finish_bad_job "$jobdir" 2 "dsh-chroot: cannot create ownership marker"
+      return
+    }
+    if ! touch -d "@$((now - 1))" "$jobdir/owner-marker" 2>/dev/null; then
+      sleep 1
+    fi
+  fi
 
   export PATH=/data/adb/ksu/bin:/system/bin:/system/xbin:/vendor/bin
   export HOME=/data/local/tmp
@@ -402,6 +618,9 @@ run_job() {
     ulimit -f "$JOB_FILE_LIMIT_KB" 2>/dev/null
     if [ "$kind" = "txn" ]; then
       exec /system/bin/setsid /system/bin/sh "$TXN_BIN" "$jobdir"
+    elif [ "$kind" = "chroot" ]; then
+      exec /system/bin/setsid /system/bin/sh "$MODDIR/chroot-run.sh" \
+        "$jobdir" "$ROOTFS" "$APP_UID" "$APP_GID" "$APP_GROUPS"
     else
       exec /system/bin/setsid /system/bin/sh "$jobdir/script"
     fi
@@ -456,6 +675,11 @@ run_job() {
     output_truncated=0
   fi
 
+  if [ "$kind" = "chroot" ]; then
+    cleanup_chroot_tmp "$jobdir"
+    cleanup_chroot_owner "$jobdir"
+  fi
+
   printf '%s\n' "$(date +%s)" > "$jobdir/ended"
   printf '%s\n' "$rc" > "$jobdir/rc"
   log_msg "end job=$id rc=$rc"
@@ -479,6 +703,9 @@ setup_channel
 install_clients 1
 install_prompt_plugin 1
 remove_agents_note
+refresh_accel_channel
+install_chroot_layout
+probe_chroot
 recover_stale
 log_msg "worker ready uid=$(id -u) channel=$CHAN"
 
@@ -492,6 +719,16 @@ while true; do
     install_clients 0
     install_prompt_plugin 0
     remove_agents_note
+    refresh_accel_channel
+    if [ -z "$APP_GROUPS" ]; then
+      detect_app_groups
+    fi
+    if [ ! -f "$CHROOT_READY" ]; then
+      install_chroot_layout
+      probe_chroot
+    else
+      install_accel_shims
+    fi
   fi
 
   next_job=""
