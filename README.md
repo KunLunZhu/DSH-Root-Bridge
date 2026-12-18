@@ -2,9 +2,12 @@
 
 **让 DSH 用上真正的 root，也让它学会自动挑最快的路。**
 
+[![English README](https://img.shields.io/badge/English-README-7c5cfc?style=flat-square)](README_EN.md)
 [![Version](https://img.shields.io/github/v/release/KunLunZhu/DSH-Root-Bridge?style=flat-square&color=7c5cfc)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#安装)
+
+**🌐 English readers: [Read this page in English](README_EN.md)**
 
 作者：渣男 · 当前版本：v3.8.3
 

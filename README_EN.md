@@ -1,0 +1,303 @@
+# DSH Root Bridge
+
+**Give DSH real root — and let it pick the fastest road automatically.**
+
+[![简体中文](https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-README-7c5cfc?style=flat-square)](README.md)
+[![Version](https://img.shields.io/github/v/release/KunLunZhu/DSH-Root-Bridge?style=flat-square&color=7c5cfc)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
+[![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
+[![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
+
+Author: KunLunZhu (渣男) · Current version: v3.8.3
+
+> ## 🚀 v3.8 Major Update: A Real Leap Forward
+>
+> This is the biggest upgrade to DSH Root Bridge so far: it has grown from “a root command for your assistant” into a root scheduling system that **judges workloads, picks the right road, and cleans up after itself**.
+>
+> Heavy work such as package installation, builds, and tests automatically takes the **Chroot fast lane**; everyday commands, interactive terminals, and uncertain operations stay on **proot**. No new commands to learn, no choosing between the two, and if the fast lane is unavailable it automatically stays on proot.
+>
+> **It is not “one more root command”. It is a well-behaved root operator that queues work, keeps a way back, and knows which road to take.**
+
+## At a glance
+
+| What you get | Before | Now in v3.8 |
+| --- | --- | --- |
+| Heavy commands | Everything took the slower proot route | Package installs, builds, tests, and similar work automatically take the **Chroot fast lane** |
+| Light commands / terminal | You had to pick a route yourself | Automatically stay on proot; interactive I/O keeps working normally |
+| Backups | One copy per change, growing forever | Keep the latest 20 by default; older ones are cleaned up automatically, with a configurable limit and a manual cleanup button |
+| Interface | Looked like a debug panel, hard to read | Soft light theme, one-row status bars, plain-language settings |
+| Permissions | Individual root commands | One queue, time limits, restricted root, and automatic ownership / security-context restoration |
+| When something goes wrong | Fix it yourself | If acceleration is unavailable, commands stay on proot; `dsh-root` / `dsh-apply` keep working |
+
+The Ubuntu environment inside DSH Go is a comfortable room, but normally it cannot touch the real Android system. This module builds a bridge: your assistant can hand root-required work to it, and the module queues it, limits its runtime, and keeps a way back. Heavy Ubuntu work is automatically placed on the chroot fast lane.
+
+## Chroot auto-scheduling: keeping the fast lane for heavy work
+
+Previously there was only the proot route: every file operation went through a layer of translation. Now the module checks whether a command is worth taking the fast lane before choosing a route:
+
+```mermaid
+flowchart TD
+    A[You ask the assistant to run a command] --> B{Automatic scheduler}
+    B -->|Package install / build / test / bulk file work| C[Chroot fast lane]
+    B -->|Ordinary command / interactive terminal / piped input| D[Original proot route]
+    B -->|Android system operation| E[dsh-root / dsh-apply]
+    C -.->|Unavailable or acceleration disabled| D
+```
+
+### Three approaches at a glance
+
+| | proot only | Force everything into chroot | This module: auto-scheduling |
+| --- | --- | --- | --- |
+| Ordinary commands and interactive terminals | Works | May not be appropriate | **Stay on proot** |
+| Package installs, builds, tests | Slower route | Fast, but you have to manage it | **Automatically sent to chroot** |
+| Ubuntu files | One copy | May need a second copy | **Shared Ubuntu rootfs** |
+| Manual selection | No need to choose | You must remember to switch | Ignore it by default, control it when you want |
+| Failure handling | Up to you | Can affect interactive use | If unavailable at startup, stay on proot |
+
+### What takes the fast lane
+
+| What you are doing | Route | Why |
+| --- | --- | --- |
+| `npm / pnpm / pip` package installs | chroot | Heavy on file, process, and path operations |
+| `make / cmake / ninja / cargo / go` builds | chroot | Builds repeatedly read and write many files |
+| Running tests or bulk file processing | chroot | Long-running, syscall-intensive work |
+| `apt / dpkg` package management | chroot (restricted root) | Needs real root while avoiding sensitive host areas |
+| Small ordinary commands and interactive terminals | proot | Keeps immediate output and the original environment |
+| Commands with piped input, a TTY, or special directories | proot | Play it safe; do not switch blindly |
+| Modules, system files, APKs | `dsh-root` / `dsh-apply` | Android-side root work, kept separate from Ubuntu scheduling |
+
+### Five reasons to trust the scheduler
+
+1. **No configuration**: you do not need to rewrite commands; the module picks the route.
+2. **No blind switching**: light commands, interactive terminals, piped input, and special directories stay on proot.
+3. **No second system**: chroot and proot share the same Ubuntu directory, so packages installed in one are visible in the other.
+4. **No mess**: chroot runs in a private mount environment that disappears when the job ends; file ownership and security context are restored automatically.
+5. **Graceful fallback**: if chroot is unavailable or auto-acceleration is turned off, commands stay on proot; `dsh-root` and `dsh-apply` are unaffected.
+
+You can still control it yourself:
+
+```sh
+dsh-run 'npm ci'          # auto-select proot or chroot
+dsh-run 'apt-get update'  # package managers use restricted root automatically
+dsh-chroot 'make -j8'     # explicitly run in chroot (App UID)
+dsh-chroot --root 'apt-get install -y hello'  # explicitly run as restricted root
+```
+
+How much faster a command runs depends on the command and the device; the module’s job is to **send suitable heavy work into the fast lane and keep delicate commands on the safe route** — smart acceleration, not blindly switching everything.
+
+## Why it is reliable
+
+Many people are not afraid of root itself; they are afraid of breaking something. This module closes the most dangerous gaps in advance:
+
+| What you might worry about | How it protects you |
+| --- | --- |
+| Two root commands running at once | All jobs go into one queue; a single background worker executes them in order |
+| A command hanging, heating up the phone, or leaving stray processes | Timeout starts when the job is submitted; it sends TERM first, then KILLs the whole process group |
+| A pending job silently running again after a reboot | Pending jobs are marked “not executed”; interrupted running jobs are marked “state unknown”; nothing is automatically re-run |
+| Power loss or failure halfway through editing a system file | The original is backed up first; new content is written to a temporary file and permissions, owner, and SELinux label are checked before an atomic replacement, then verified again; if something goes wrong, the backup is restored |
+| You want to undo a change | Replace/delete operations leave a transaction record that can be rolled back by transaction ID (TXID); recent records are visible in the WebUI |
+| A read-only system partition change prevents booting | Changes can be staged for the next boot, with individual rollback; if boot does not complete within 600 seconds, the whole staged set is disabled next time |
+| Old backups piling up | Only the latest 20 committed or rolled-back backups are kept by default; failed or unfinished backups are retained. The limit is configurable and the Maintenance page has a manual cleanup button |
+| The assistant does not know root is available | A short prompt is injected into new conversations, explaining `dsh-root`, `dsh-apply`, and `dsh-run` |
+| Heavy commands are slow in proot | The scheduler sends common package installs, builds, and tests to chroot while light commands stay on proot |
+| You cannot tell what the background service is doing | A built-in web console shows status, tests, restart, logs, staged changes, and transaction rollback |
+| Fear of hidden network access or forced upgrades | All logic is local; module scripts do not access the network; updates only prompt you and are applied by you |
+| One noisy command filling storage | Command output has a size cap (8 MiB per output stream by default); file edits are capped at 128 MiB; jobs stop with a clear error when exceeded |
+| Exceptions going unnoticed | Optional error logging records failed, timed-out, output-limited, or interrupted jobs and shows them in the WebUI |
+
+A plain root shell can also run commands. What this module adds is discipline around the riskiest parts: **queuing, time limits, backups, verification, rollback, and visibility**.
+
+## What it can do
+
+- **Run Android root commands**: `dsh-root 'command'`, with automatic timeout cleanup.
+- **Schedule heavy Ubuntu commands**: `dsh-run` chooses between proot and chroot automatically; heavy work goes to chroot, ordinary commands stay as they were.
+- **Manual acceleration**: `dsh-chroot 'command'` runs in chroot; `dsh-chroot --root` uses restricted root.
+- **A way back for system edits**: `dsh-apply` backs up files before changing them and supports rollback.
+- **Try read-only partition changes safely**: files on `/system` and similar partitions can be staged for the next boot; startup protection disables a bad batch.
+- **Backup cleanup**: keep the latest 20 by default, clean old backups automatically, and clean manually at any time.
+- **A built-in WebUI**: Status, Settings, Logs, Maintenance, and About pages, all explained in plain language.
+- **New conversations know the rules**: the assistant is told how the root bridge works without repeating the explanation.
+- **Local-first**: module scripts do not access the network; updates are confirmed by you in SukiSU.
+
+## What it does not do
+
+- **It does not give you root**: you need KernelSU / SukiSU already installed.
+- **It does not decide for you**: which command to run and which file to change is still your decision or your assistant’s.
+- **It is not a brick rescue tool**: if a change makes Android unbootable, you still need recovery / a rescue plan. Boot protection only covers a module that is already running.
+- **It is not a full Linux container**: the DSH Go Ubuntu environment is still proot by default. chroot is an on-demand acceleration route, not a security sandbox.
+
+## Who it is for
+
+- People who use DSH Go on a phone rooted with KernelSU / SukiSU.
+- People who want their assistant to install APKs, inspect system files, or edit configuration without breaking the phone.
+- People who regularly install packages, build projects, or run tests inside Ubuntu and want heavy work to avoid unnecessary detours.
+- People who keep a recovery plan before changing boot-related files. Root is powerful; treat it with respect.
+
+## Installation
+
+1. Flash `DSH-Root-Bridge-v3.8.3.zip` in KernelSU / SukiSU.
+2. Reboot the phone.
+3. Start (or restart) DSH Go.
+4. In SukiSU, open DSH Root Bridge → WebUI → tap **Test Root**.
+5. See `uid=0(root)` and `u:r:ksu:s0`; the bridge is ready.
+
+**Requirements**
+
+- A phone rooted with KernelSU / SukiSU (with busybox available).
+- DSH Go installed with the default package name `io.github.ccch1mneyyy.dsh_app`.
+- The DSH Go `web` profile initialized. If the module is flashed before DSH Go has initialized it, start DSH Go and reboot once.
+
+Restart the DSH Go engine once after installation (or simply reboot the phone) so new conversations load the updated system prompt.
+
+## Everyday use
+
+You do not need to memorize commands. Just ask DSH, for example:
+
+- “Use root to list the modules installed on my phone.”
+- “Install this APK.”
+- “Change this system file, but back it up first so I can roll back.”
+- “Stage this hosts file for `/system`; I want it active after the next reboot.”
+- “Install the dependencies / build the project / run the tests.”
+
+The assistant automatically uses `dsh-root`, `dsh-apply`, or `dsh-run`. You can also type commands yourself:
+
+```sh
+dsh-root 'id'                       # run an Android command
+dsh-root 'ls /data/adb/modules'     # list the module directory
+dsh-root --status JOB_ID            # check a job result
+```
+
+Use `dsh-apply` for files:
+
+```sh
+dsh-apply replace /data/... --from ./new.conf
+dsh-apply rollback TXID
+
+dsh-apply stage /system/... --from ./new.conf
+dsh-apply unstage /system/...
+```
+
+- `replace`: edit a file on a writable partition with a backup, failure recovery, and TXID rollback.
+- `stage`: stage a file on a read-only partition for the next boot; startup protection disables the batch if boot gets into trouble.
+- Single files only; no whole-directory replacement or adding new files to read-only partitions.
+
+To install an APK, copy it to `/data/local/tmp/` first:
+
+```sh
+dsh-root 'pm install -r /data/local/tmp/app.apk'
+```
+
+For split APKs (base + split), use `pm install-multiple`. A normal user can also open the system installer; root is not always required.
+
+### Ubuntu auto-acceleration
+
+After flashing the module, heavy Ubuntu commands such as package installs, builds, and tests are automatically routed to chroot when appropriate; you do not need to change anything. To choose a route manually or debug:
+
+```sh
+dsh-run 'npm ci'          # auto-select proot or chroot
+dsh-run 'apt-get update'  # package managers use restricted root automatically
+dsh-chroot 'make -j8'     # explicitly run in chroot (App UID)
+dsh-chroot --root 'apt-get install -y hello'  # explicitly use restricted root
+```
+
+- Only non-interactive commands without piped input are switched automatically; your interactive terminal stays on proot, so output does not get buffered until the end.
+- chroot and proot share the same Ubuntu directory, so packages are visible in both.
+- If chroot is unavailable, a command is unsuitable, or auto-acceleration is disabled, the command stays on proot; `dsh-root` and `dsh-apply` are unaffected.
+- `apt` / `dpkg` jobs automatically return changed file ownership to the app at the end, so proot can still write to those files.
+- Auto-acceleration waits up to one hour by default; adjust with the `DSH_CHROOT_TIMEOUT` environment variable. `DSH_ACCEL_DISABLE=1` disables auto-routing for one command.
+
+## WebUI: five tabs
+
+Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance / About**.
+
+- **Status**: one full-width row each for Background Worker, Auto Supervisor, root bridge, auto-acceleration, error logging, command timeout, and staged changes. Buttons: Test Root, Restart background service, Copy diagnostics.
+- **Settings**: command timeout, backup retention (1–500, default 20), auto-acceleration toggle, error logging toggle, auto-refresh, appearance (System / Light / Dark).
+- **Logs**: view recent error logs; copy or clear them (clear requires confirmation).
+- **Maintenance**: shows staged changes only when present, with individual undo; recent 5 change records are expandable and committed records can be rolled back; **Clean old backups** applies the current retention limit immediately.
+- **About**: version, author, project home, changelog, update check, support the author, and help.
+
+## Safety notes
+
+- Root is powerful and dangerous. Before changing boot-related files, make sure you have recovery / a rescue plan.
+- The module handles queuing, timeouts, cleanup, backups, and rollback; it does not decide whether a command or file change is a good idea.
+- Background processes started by a job are cleaned up when the job ends; unfinished jobs are not automatically re-run after a reboot.
+- Boot protection for staged changes only works if the module starts normally. If Android cannot boot at all, you still need recovery.
+- Error logs may contain command summaries and error output; review them before sharing.
+- Only KernelSU / SukiSU and the default DSH Go package are supported; other package names or profile paths need adaptation.
+- Auto-acceleration is not magic: speed depends on the command and device. Ordinary commands, interactive terminals, and uncertain operations stay on proot.
+
+## Troubleshooting
+
+- **Bridge not ready / test fails**: tap **Restart background service** in the WebUI; if that fails, reboot the phone.
+- **Auto-acceleration shows unavailable**: confirm you still have real root; check `/data/adb/dsh-ksu-bridge/chroot-probe.log`. When unavailable, heavy commands stay on proot and `dsh-root` still works.
+- **No root prompt in a new conversation**: restart the DSH Go engine (or reboot the phone); the prompt depends on the `web` profile and Cordis loading.
+- **Update check does not show a new version**: refresh the module list in SukiSU; clear SukiSU's cache (not data) if a fresh release is still hidden.
+- **Staged change did not take effect**: make sure you rebooted; if boot protection triggered, the whole staged batch is disabled and needs to be staged again.
+- **Old backups are taking space**: lower **Backup retention** in Settings, then tap **Clean old backups** on the Maintenance page.
+- **More detailed errors**: enable error logging on the Logs page, reproduce the issue, then check again.
+
+## For tinkerers (technical reference)
+
+**Exit codes**
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Job succeeded |
+| Other | The command’s own exit code |
+| `124` | Timed out; process group has been cleaned up |
+| `125` | Output exceeded the limit, or the worker restarted while the job was running (state unknown) |
+| `126` | Root bridge not ready, or worker restarted while the job was queued (not executed) |
+
+**Environment variables**
+
+| Name | Default | Description |
+| --- | --- | --- |
+| `DSH_ROOT_TIMEOUT` | `300` | Job timeout in seconds, 1–86400 |
+| `DSH_CHROOT_TIMEOUT` | `3600` | chroot job timeout in seconds, 1–86400 |
+| `DSH_ACCEL_DISABLE` | unset | Set to `1` to make auto-routing stay on proot for this command |
+| `DSH_ROOT_MAX_OUTPUT_BYTES` | `8388608` | Per-stream output cap (8 MiB) |
+| `DSH_ROOT_FILE_LIMIT_KB` | `524288` | Per-file write limit for ordinary jobs (about 256 MiB) |
+| `DSH_ROOT_ERROR_LOG_BYTES` | `262144` | Error-log rotation threshold (about 256 KiB) |
+| `DSH_ROOT_STATEDIR` | `/data/adb/dsh-ksu-bridge` | State, transactions, staged files, and logs |
+| `DSH_ROOT_CHANNEL_NAME` | `.dsh-root.v3` | Queue channel name inside the app-private directory |
+
+**Common paths**
+
+- State directory: `/data/adb/dsh-ksu-bridge/`
+- Error log: `/data/adb/dsh-ksu-bridge/error.log`
+- Error logging toggle: `/data/adb/dsh-ksu-bridge/config/error-log` (`1` on, `0` off)
+- Transaction backups: `/data/adb/dsh-ksu-bridge/transactions/<txid>/`
+- Backup retention: `/data/adb/dsh-ksu-bridge/config/txn-keep` (1–500, default 20)
+- Staged read-only files: `/data/adb/dsh-ksu-bridge/overlay/`
+- Clients: `/usr/local/bin/dsh-root`, `/usr/local/bin/dsh-apply`, `/usr/local/bin/dsh-run`, `/usr/local/bin/dsh-chroot`
+- Acceleration config: `/data/adb/dsh-ksu-bridge/config/accel` (`0` disables auto-acceleration; missing or `1` enables it)
+- chroot probe log: `/data/adb/dsh-ksu-bridge/chroot-probe.log`
+- Scheduler: `/usr/local/lib/dshroot/accel.sh`; command entry mapping under `/usr/local/lib/dsh-accel/`
+
+**Injected system prompt**
+
+The module installs a tiny prompt plugin into DSH’s `web` profile so new conversations know how to use the root bridge:
+
+```text
+This device has DSH Root Bridge (real root): use `dsh-root '<command>'` for Android shell commands and `dsh-apply` for system files; do not use `mcp__phone__android_shell`. `dsh-root 'id'` should report uid=0 and u:r:ksu:s0; proot's id/su does not count. Heavy Ubuntu commands such as package installs, builds, and tests are automatically accelerated with chroot; use `dsh-run '<command>'` when you want to schedule explicitly.
+```
+
+It is removed automatically when the module is uninstalled; normal use requires no manual editing.
+
+**Shared rootfs notes**
+
+- After a chroot job ends, ownership of files changed by the job is restored to the app and SELinux contexts are repaired. Real-root tasks such as `apt` / `dpkg` receive only the capabilities needed for package management and do not see the host’s `/proc`, `/sys`, or `/sdcard`.
+- DSH Go’s proot/tawcroot represents some hard links as `tawcroot:link:*` symbolic links. Before a chroot job, the module turns these back into real hard links so both chroot and proot can read them (for example, Git repositories).
+
+## Uninstall
+
+Uninstall the module in KernelSU / SukiSU and reboot. Uninstalling stops background processes, removes the root clients and prompt plugin, and restores the original `npm` / `pnpm` / `apt` command entry points that auto-acceleration shadowed. Transaction backups remain under `/data/adb/dsh-ksu-bridge/` for debugging or recovery.
+
+## Support the author
+
+If this module saves you some trouble, you can support the author by scanning the Alipay / WeChat QR code in the WebUI under **About → Support the author**. It is completely optional; the module works the same without it.
+
+## Development and tests
+
+- `node tests/webui-persistent-shell.test.js`: regression tests for commands used by the WebUI in one persistent shell
+- `node tests/accel-policy.test.js`: checks that the auto-scheduler does not send commands down the wrong route
+- See [DEVELOPMENT.md](DEVELOPMENT.md) for constraints, the device test checklist, and release checks
