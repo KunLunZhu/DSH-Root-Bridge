@@ -1,6 +1,6 @@
 # DSH Root Bridge
 
-**Hand the phone's real root to DSH GO: install APKs, edit system files with rollback, and let package installs, builds, and tests take the fast lane — plus a web console and audit log.**
+**Hand the phone's real root to DSH GO: queued execution, least-privilege root, rollback for bad edits, and automatic acceleration for installs, builds, and tests — plus a web console and audit log.**
 
 [![简体中文](https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-README-7c5cfc?style=flat-square)](README.md)
 [![Version](https://img.shields.io/github/v/release/KunLunZhu/DSH-Root-Bridge?style=flat-square&color=7c5cfc)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
@@ -13,12 +13,28 @@ Author: KunLunZhu (渣男) · Current version: v3.9.0
 
 ## Why it stands out
 
+> With root, what matters most is not flashy features — it is **reliability** and **safety**.
+
+### First, peace of mind: reliable and safe
+
+| What you might worry about | How the module protects you |
+| --- | --- |
+| Multiple root commands fighting over the same files | 🔒 **Single-worker queue**: root, chroot, and transaction jobs always run one at a time; root goes first, but never concurrently |
+| Package installs getting too much root power and touching sensitive host areas | 🧱 **Restricted root**: `apt` / `dpkg` keep only the small set of capabilities they need; a private mount environment with no host `/proc`, `/sys`, or `/sdcard`; file ownership and SELinux context are restored afterwards |
+| A command hanging or leaving stray processes | ⏱️ **Timeout cleanup**: the timer starts only when a job actually runs, not while queued; on timeout it sends TERM first, then KILLs the whole process group |
+| Jobs silently re-running after a reboot and applying half an operation twice | ♻️ **Restart handling**: queued jobs are marked “not executed”, interrupted jobs “state unknown”, and nothing is automatically re-run |
+| Power loss or failure halfway through editing a system file | 🛡️ **Bad edits roll back**: automatic backup, verified atomic replacement, automatic recovery, and rollback by transaction ID; read-only files can be staged for the next boot with boot protection |
+| Hidden network access or forced upgrades | 🚫 **Local-first**: all logic runs on-device; module scripts do not access the network; updates only prompt you and are applied by you in SukiSU |
+| Nothing to check later, or logs leaking sensitive data | 🕵️ **Traceable, with boundaries**: every root / chroot / transaction job goes to the audit log and survives task-record cleanup; by default only a command hash and redacted summary are stored — no environment variables, stdin, or file contents; full commands require opting in |
+
+### Then the nice part: smooth and fast
+
 | Strength | What you get |
 | --- | --- |
 | 👑 **Real root** | Inspect the system, install APKs, and edit system files without detours |
-| 🛡️ **Worry-free edits** | Automatic backups, failure recovery, and rollback by transaction ID; read-only files can be staged for the next boot |
 | ⚡ **Heavy work on the fast lane** | Package installs, builds, and tests go to chroot automatically; ordinary commands and interactive terminals stay on proot |
-| 🕵️ **Everything traceable** | A web console for status, logs, changes, and transactions; an audit log for every privileged job, even after task records are cleaned |
+| 🖥️ **Web console** | Status, logs, changes, transactions, and audit in one page; test the root bridge, restart the service, and copy diagnostics |
+| 🧹 **Stays lean** | Transaction backups, task records, and audit logs all have retention limits and rotation; defaults are adjustable |
 
 ## What it helps you do
 
