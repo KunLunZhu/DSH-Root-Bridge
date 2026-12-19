@@ -99,6 +99,7 @@ else
 fi
 
 if [ "${DSH_ACCEL_BACKEND:-proot}" != chroot ]; then
+  dsh_accel_root_fallback_warning "$command"
   run_proot
 fi
 

@@ -47,6 +47,7 @@ const baseVars = {
   MODDIR: moddir,
   BUSYBOX: busybox,
   LOG_TAIL_BYTES: 8192,
+  AUDIT_TAIL_BYTES: 65536,
   UPDATE_API_URL: 'https://api.github.com/repos/KunLunZhu/DSH-Root-Bridge/releases/latest',
 };
 
@@ -228,8 +229,10 @@ async function main() {
       assert.match(out, /^saved=100$/m);
       assert.equal(fs.readFileSync(path.join(state, 'config', 'done-keep'), 'utf8'), '100\n');
       await runExpect(shell, 'done keep too low', keepFn('19'), 2);
-      await runExpect(shell, 'done keep too high', keepFn('501'), 2);
+      await runExpect(shell, 'done keep too high', keepFn('2001'), 2);
       await runExpect(shell, 'done keep invalid', keepFn('abc'), 2);
+      out = await runExpect(shell, 'done keep upper bound valid', keepFn('2000'), 0);
+      assert.match(out, /^saved=2000$/m);
       await runExpect(shell, 'done keep set for cleanup test', keepFn('20'), 0);
 
       const maxFn = evalCommandFunction('buildSaveDoneMaxCmd');
@@ -304,6 +307,33 @@ async function main() {
       fs.mkdirSync(doneRoot, { recursive: true });
     });
 
+    await check('save audit log retention and full-command flag', async () => {
+      const maxFn = evalCommandFunction('buildSaveAuditMaxCmd');
+      let out = await runExpect(shell, 'audit max valid', maxFn('512'), 0);
+      assert.match(out, /^saved=512$/m);
+      assert.equal(fs.readFileSync(path.join(state, 'config', 'audit-max-kb'), 'utf8'), '512\n');
+      await runExpect(shell, 'audit max too low', maxFn('63'), 2);
+      await runExpect(shell, 'audit max too high', maxFn('16385'), 2);
+      await runExpect(shell, 'audit max invalid', maxFn('abc'), 2);
+      await runExpect(shell, 'audit max restore', maxFn('1024'), 0);
+
+      const rotFn = evalCommandFunction('buildSaveAuditRotCmd');
+      out = await runExpect(shell, 'audit rotation valid', rotFn('5'), 0);
+      assert.match(out, /^saved=5$/m);
+      assert.equal(fs.readFileSync(path.join(state, 'config', 'audit-rotations'), 'utf8'), '5\n');
+      await runExpect(shell, 'audit rotation too low', rotFn('0'), 2);
+      await runExpect(shell, 'audit rotation too high', rotFn('11'), 2);
+      await runExpect(shell, 'audit rotation invalid', rotFn('x'), 2);
+      await runExpect(shell, 'audit rotation restore', rotFn('3'), 0);
+
+      const fullFn = evalCommandFunction('buildAuditFullCmd');
+      out = await runExpect(shell, 'audit full on', fullFn(true), 0);
+      assert.match(out, /^enabled=1$/m);
+      assert.equal(fs.readFileSync(path.join(state, 'config', 'audit-full-cmd'), 'utf8'), '1\n');
+      out = await runExpect(shell, 'audit full off', fullFn(false), 0);
+      assert.match(out, /^enabled=0$/m);
+    });
+
     await check('log toggle valid and failure paths', async () => {
       const fn = evalCommandFunction('buildLogToggleCmd');
       let out = await runExpect(shell, 'log toggle on', fn(true), 0);
@@ -345,6 +375,14 @@ async function main() {
       assert.equal(fs.existsSync(path.join(state, 'error.log')), false);
     });
 
+    await check('audit log commands', async () => {
+      fs.writeFileSync(path.join(state, 'audit.log'), '{"v":1,"job":"demo"}\n');
+      const auditOut = await runExpect(shell, 'audit log', evalTemplate('AUDIT_CMD'), 0);
+      assert.match(auditOut, /"job":"demo"/);
+      await runExpect(shell, 'clear audit', evalTemplate('CLEAR_AUDIT_CMD'), 0);
+      assert.equal(fs.existsSync(path.join(state, 'audit.log')), false);
+    });
+
     await check('status command', async () => {
       const out = await runExpect(shell, 'status', evalTemplate('STATUS_CMD'), 0);
       assert.match(out, /^uid=/m);
@@ -355,6 +393,21 @@ async function main() {
       assert.match(out, /^keep=20$/m);
       assert.match(out, /^done_keep=100$/m);
       assert.match(out, /^done_max_mb=200$/m);
+      assert.match(out, /^chroot_root=0$/m);
+      assert.match(out, /^audit_max_kb=1024$/m);
+      assert.match(out, /^audit_rotations=3$/m);
+      assert.match(out, /^audit_full=0$/m);
+
+      fs.writeFileSync(path.join(chan, 'chroot-ready'), '1 test\n');
+      fs.writeFileSync(path.join(chan, 'chroot-root-ready'), '1 test\n');
+      fs.writeFileSync(path.join(state, 'chroot-probe-root.reason'), 'dsh-root-probe: uid=1, expected 0\n');
+      const marked = await runExpect(shell, 'status with chroot markers', evalTemplate('STATUS_CMD'), 0);
+      assert.match(marked, /^chroot=1$/m);
+      assert.match(marked, /^chroot_root=1$/m);
+      assert.match(marked, /^chroot_root_err=dsh-root-probe: uid=1, expected 0$/m);
+      fs.rmSync(path.join(chan, 'chroot-ready'), { force: true });
+      fs.rmSync(path.join(chan, 'chroot-root-ready'), { force: true });
+      fs.rmSync(path.join(state, 'chroot-probe-root.reason'), { force: true });
     });
 
     await check('overlay and transaction listings', async () => {

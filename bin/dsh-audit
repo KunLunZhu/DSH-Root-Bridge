@@ -1,0 +1,293 @@
+#!/system/bin/sh
+# dsh-audit — append one privileged-task audit record. Sourced by dsh-rootd.sh.
+#
+# The audit log is JSON Lines. It records task metadata, a SHA-256 of the
+# submitted script (or txn op/target/txid), and a redacted 300-byte command
+# summary. It never records environment variables, stdin, or file payloads,
+# and the raw command prefix is only stored when audit-full-cmd is 1.
+#
+# This log is for traceability, not tamper prevention: the app UID can run
+# root commands through the bridge and could alter it.
+
+audit_tr() {
+  if [ -n "${BB:-}" ] && [ -x "$BB" ]; then
+    "$BB" tr "$@"
+  else
+    command tr "$@"
+  fi
+}
+
+audit_sed() {
+  if [ -n "${BB:-}" ] && [ -x "$BB" ]; then
+    "$BB" sed "$@"
+  else
+    command sed "$@"
+  fi
+}
+
+audit_sha256sum() {
+  if [ -n "${BB:-}" ] && [ -x "$BB" ]; then
+    "$BB" sha256sum "$@"
+  else
+    command sha256sum "$@"
+  fi
+}
+
+audit_config_uint() {
+  AUDIT_CFG_VALUE=$2
+  if [ -r "$1" ]; then
+    AUDIT_CFG_RAW=""
+    IFS= read -r AUDIT_CFG_RAW < "$1" 2>/dev/null || true
+    case "$AUDIT_CFG_RAW" in
+      ''|*[!0-9]*) ;;
+      *)
+        if [ "$AUDIT_CFG_RAW" -ge "$3" ] && [ "$AUDIT_CFG_RAW" -le "$4" ]; then
+          AUDIT_CFG_VALUE=$AUDIT_CFG_RAW
+        fi
+        ;;
+    esac
+  fi
+}
+
+audit_full_cmd_enabled() {
+  [ -r "$STATEDIR/config/audit-full-cmd" ] || return 1
+  AUDIT_FULL_VALUE=""
+  IFS= read -r AUDIT_FULL_VALUE < "$STATEDIR/config/audit-full-cmd" 2>/dev/null || true
+  [ "$AUDIT_FULL_VALUE" = "1" ]
+}
+
+audit_escape() {
+  LC_ALL=C audit_sed -E -e 's/[[:space:]]+$//' -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+audit_redact() {
+  LC_ALL=C audit_sed -E \
+    -e 's/[[:space:]]+$//' \
+    -e 's#(https?://)[^/@[:space:]]+@#\1***@#gI' \
+    -e 's/(authorization:[[:space:]]*bearer[[:space:]]+)[^[:space:]]+/\1***/gI' \
+    -e 's/([A-Za-z0-9_.-]*(pass(word|wd)?|token|secret|api[_-]?key|apikey|access[_-]?key|private[_-]?key)[A-Za-z0-9_.-]*[[:space:]]*=[[:space:]]*)[^[:space:];&|]+/\1***/gI' \
+    -e 's/(--(password|passwd|token|secret|api-key|apikey|access-key|private-key|identity)(=|[[:space:]]+))[^[:space:]]+/\1***/gI' \
+    -e 's/(^|[[:space:]])(-p|--pass)([[:space:]]+)[^[:space:]]+/\1\2\3***/g' \
+    -e 's/(AKIA[0-9A-Z]{16})/***/g' \
+    -e 's/((ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,})/***/g' \
+    -e 's/(sk-[A-Za-z0-9_-]{16,})/***/g' \
+    -e 's/(-----BEGIN [A-Z ]*PRIVATE KEY-----).*/\1 ***/g'
+}
+
+audit_prepare_log() {
+  audit_config_uint "$STATEDIR/config/audit-max-kb" 1024 64 16384
+  aud_max_kb=$AUDIT_CFG_VALUE
+  audit_config_uint "$STATEDIR/config/audit-rotations" 3 1 10
+  aud_rot=$AUDIT_CFG_VALUE
+  aud_max=$((aud_max_kb * 1024))
+  aud_size=$(stat -c %s "$AUDIT_LOG" 2>/dev/null)
+  case "$aud_size" in
+    ''|*[!0-9]*) aud_size=0 ;;
+  esac
+  if [ "$aud_size" -ge "$aud_max" ]; then
+    aud_i=$aud_rot
+    while [ "$aud_i" -ge 1 ]; do
+      aud_prev=$((aud_i - 1))
+      if [ "$aud_prev" -eq 0 ]; then
+        mv -f "$AUDIT_LOG" "$AUDIT_LOG.1" 2>/dev/null
+      elif [ -f "$AUDIT_LOG.$aud_prev" ]; then
+        mv -f "$AUDIT_LOG.$aud_prev" "$AUDIT_LOG.$aud_i" 2>/dev/null
+      fi
+      aud_i=$((aud_i - 1))
+    done
+  fi
+  aud_rm=$((aud_rot + 1))
+  while [ "$aud_rm" -le 20 ]; do
+    [ -f "$AUDIT_LOG.$aud_rm" ] && rm -f "$AUDIT_LOG.$aud_rm" 2>/dev/null
+    aud_rm=$((aud_rm + 1))
+  done
+}
+
+audit_job() {
+  aud_dir=$1
+  aud_rc=${2:-0}
+  aud_status=${3:-failed}
+  aud_reason=${4-unknown}
+  aud_timeout=${5:-0}
+  aud_outlimit=${6:-0}
+  aud_trunc=${7:-0}
+  aud_restart=${8:-0}
+  aud_notexec=${9:-0}
+
+  [ -d "$aud_dir" ] || return 0
+  case "$aud_rc" in
+    ''|*[!0-9]*) aud_rc=0 ;;
+  esac
+  case "$aud_status" in
+    ''|*[!A-Za-z0-9._-]*) aud_status=unknown ;;
+  esac
+  case "$aud_reason" in
+    '') aud_reason=none ;;
+    *[!A-Za-z0-9._-]*) aud_reason=other ;;
+  esac
+
+  aud_job=${aud_dir##*/}
+  case "$aud_job" in
+    ''|*[!A-Za-z0-9._-]*) aud_job=unknown ;;
+  esac
+
+  aud_kind=""
+  [ -r "$aud_dir/kind" ] && IFS= read -r aud_kind < "$aud_dir/kind" 2>/dev/null || true
+  case "$aud_kind" in
+    shell|txn|chroot) ;;
+    *) aud_kind=unknown ;;
+  esac
+  aud_mode=""
+  if [ "$aud_kind" = "chroot" ]; then
+    [ -r "$aud_dir/mode" ] && IFS= read -r aud_mode < "$aud_dir/mode" 2>/dev/null || true
+    case "$aud_mode" in
+      app|root) ;;
+      *) aud_mode=unknown ;;
+    esac
+    aud_channel=chroot
+  else
+    aud_mode=root
+    aud_channel=root
+  fi
+
+  aud_source=""
+  [ -r "$aud_dir/source" ] && IFS= read -r aud_source < "$aud_dir/source" 2>/dev/null || true
+  case "$aud_source" in
+    ''|*[!A-Za-z0-9._-]*) aud_source=unknown ;;
+  esac
+  if [ "${#aud_source}" -gt 32 ]; then
+    aud_source=$(printf '%s' "$aud_source" | cut -c1-32)
+  fi
+
+  aud_started=""
+  [ -r "$aud_dir/started" ] && IFS= read -r aud_started < "$aud_dir/started" 2>/dev/null || true
+  aud_ended=""
+  [ -r "$aud_dir/ended" ] && IFS= read -r aud_ended < "$aud_dir/ended" 2>/dev/null || true
+  aud_now=$(date +%s)
+  case "$aud_ended" in
+    ''|*[!0-9]*) aud_ended=$aud_now ;;
+  esac
+  case "$aud_started" in
+    ''|*[!0-9]*) aud_duration=0 ;;
+    *)
+      aud_duration=$((aud_ended - aud_started))
+      [ "$aud_duration" -ge 0 ] 2>/dev/null || aud_duration=0
+      ;;
+  esac
+  aud_time=$(date '+%Y-%m-%d %H:%M:%S')
+
+  aud_cmd_hash=""
+  aud_cmd_summary=""
+  aud_cmd_full=""
+  aud_txn_op=""
+  aud_txn_target=""
+  aud_txn_txid=""
+  aud_txn_hash=""
+
+  case "$aud_kind" in
+    shell|chroot)
+      aud_script="$aud_dir/script"
+      if [ -f "$aud_script" ]; then
+        aud_hash_line=$(audit_sha256sum "$aud_script" 2>/dev/null)
+        aud_cmd_hash=${aud_hash_line%% *}
+        case "$aud_cmd_hash" in
+          *[!0-9a-f]*|'') aud_cmd_hash="" ;;
+        esac
+        aud_cmd_summary=$(head -c 300 "$aud_script" 2>/dev/null |
+          audit_tr '\000-\037\177' ' ' |
+          audit_redact |
+          audit_escape)
+        if audit_full_cmd_enabled; then
+          aud_cmd_full=$(head -c 300 "$aud_script" 2>/dev/null |
+            audit_tr '\000-\037\177' ' ' |
+            audit_escape)
+        fi
+      fi
+      ;;
+    txn)
+      [ -r "$aud_dir/op" ] && IFS= read -r aud_txn_op < "$aud_dir/op" 2>/dev/null || true
+      case "$aud_txn_op" in
+        ''|*[!A-Za-z0-9._-]*) aud_txn_op=unknown ;;
+      esac
+      [ -r "$aud_dir/txid" ] && IFS= read -r aud_txn_txid < "$aud_dir/txid" 2>/dev/null || true
+      aud_stdout_txid=""
+      if [ -r "$aud_dir/stdout" ]; then
+        aud_stdout_txid=$(audit_sed -n 's/^txid=//p' "$aud_dir/stdout" 2>/dev/null | head -n 1)
+      fi
+      [ -n "$aud_txn_txid" ] || aud_txn_txid=$aud_stdout_txid
+      case "$aud_txn_txid" in
+        ''|*[!A-Za-z0-9._-]*) aud_txn_txid=unknown ;;
+      esac
+      if [ -r "$aud_dir/target" ]; then
+        aud_txn_target=$(head -c 300 "$aud_dir/target" 2>/dev/null |
+          audit_tr '\000-\037\177' ' ' |
+          audit_redact |
+          audit_escape)
+      fi
+      aud_hash_after=""
+      aud_hash_before=""
+      if [ -r "$aud_dir/stdout" ]; then
+        aud_hash_after=$(audit_sed -n 's/^hash_after=//p' "$aud_dir/stdout" 2>/dev/null | head -n 1)
+        aud_hash_before=$(audit_sed -n 's/^hash_before=//p' "$aud_dir/stdout" 2>/dev/null | head -n 1)
+      fi
+      if [ -n "$aud_txn_txid" ] && [ "$aud_txn_txid" != "unknown" ]; then
+        aud_txdir="$STATEDIR/transactions/$aud_txn_txid"
+        if [ -d "$aud_txdir" ]; then
+          if [ -z "$aud_txn_target" ] && [ -r "$aud_txdir/target" ]; then
+            aud_txn_target=$(head -c 300 "$aud_txdir/target" 2>/dev/null |
+              audit_tr '\000-\037\177' ' ' |
+              audit_redact |
+              audit_escape)
+          fi
+          [ -n "$aud_hash_after" ] || { [ -r "$aud_txdir/hash_after" ] && IFS= read -r aud_hash_after < "$aud_txdir/hash_after" 2>/dev/null || true; }
+          [ -n "$aud_hash_before" ] || { [ -r "$aud_txdir/hash_before" ] && IFS= read -r aud_hash_before < "$aud_txdir/hash_before" 2>/dev/null || true; }
+        fi
+      fi
+      aud_txn_hash=$aud_hash_after
+      [ -n "$aud_txn_hash" ] || aud_txn_hash=$aud_hash_before
+      case "$aud_txn_hash" in
+        *[!0-9a-fA-F]*) aud_txn_hash="" ;;
+      esac
+      aud_cmd_summary="op=$aud_txn_op"
+      [ -n "$aud_txn_target" ] && aud_cmd_summary="$aud_cmd_summary target=$aud_txn_target"
+      aud_hash_line=$({
+        printf '%s\n' "$aud_txn_op"
+        [ -r "$aud_dir/target" ] && head -c 300 "$aud_dir/target" 2>/dev/null
+        printf '\n%s\n' "$aud_txn_txid"
+      } | audit_sha256sum 2>/dev/null)
+      aud_cmd_hash=${aud_hash_line%% *}
+      case "$aud_cmd_hash" in
+        *[!0-9a-f]*|'') aud_cmd_hash="" ;;
+      esac
+      if audit_full_cmd_enabled; then
+        aud_cmd_full=$aud_cmd_summary
+      fi
+      ;;
+  esac
+
+  case "$aud_timeout" in 1) aud_timeout_json=true ;; *) aud_timeout_json=false ;; esac
+  case "$aud_outlimit" in 1) aud_outlimit_json=true ;; *) aud_outlimit_json=false ;; esac
+  case "$aud_trunc" in 1) aud_trunc_json=true ;; *) aud_trunc_json=false ;; esac
+  case "$aud_restart" in 1) aud_restart_json=true ;; *) aud_restart_json=false ;; esac
+  case "$aud_notexec" in 1) aud_notexec_json=true ;; *) aud_notexec_json=false ;; esac
+
+  audit_prepare_log
+  {
+    printf '{"v":1,"time":"%s","epoch":%s,"job":"%s","channel":"%s","kind":"%s","mode":"%s","status":"%s","reason":"%s","rc":%s,"duration":%s,"source":"%s","cmd_hash":"%s","cmd_summary":"%s"' \
+      "$aud_time" "$aud_now" "$aud_job" "$aud_channel" "$aud_kind" "$aud_mode" \
+      "$aud_status" "$aud_reason" "$aud_rc" "$aud_duration" "$aud_source" \
+      "$aud_cmd_hash" "$aud_cmd_summary"
+    if [ "$aud_kind" = "txn" ]; then
+      printf ',"txn_op":"%s","txn_target":"%s","txn_txid":"%s","txn_hash":"%s"' \
+        "$aud_txn_op" "$aud_txn_target" "$aud_txn_txid" "$aud_txn_hash"
+    fi
+    if [ -n "$aud_cmd_full" ]; then
+      printf ',"cmd_full":"%s"' "$aud_cmd_full"
+    fi
+    printf ',"timeout":%s,"output_limit":%s,"output_truncated":%s,"worker_restart":%s,"not_executed":%s}\n' \
+      "$aud_timeout_json" "$aud_outlimit_json" "$aud_trunc_json" \
+      "$aud_restart_json" "$aud_notexec_json"
+  } >> "$AUDIT_LOG" 2>/dev/null
+  chmod 0600 "$AUDIT_LOG" 2>/dev/null
+  return 0
+}

@@ -1,6 +1,6 @@
 # DSH Root Bridge
 
-**让手机里的 DSH 真正用上 root：能看系统、装 APK、改文件，改坏能回滚，重活自动加速。**
+**把手机真正的 root 交给 DSH GO：装 APK、改系统文件，改坏能回滚；装包、编译、跑测试自动加速，还带网页控制台和审计日志。**
 
 [![English README](https://img.shields.io/badge/English-README-7c5cfc?style=flat-square)](README_EN.md)
 [![Version](https://img.shields.io/github/v/release/KunLunZhu/DSH-Root-Bridge?style=flat-square&color=7c5cfc)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
@@ -9,9 +9,18 @@
 
 **🌐 English readers: [Read this page in English](README_EN.md)**
 
-作者：渣男 · 当前版本：v3.8.5
+作者：渣男 · 当前版本：v3.9.0
 
-> **v3.8.5 更新：** 这次主要让平时用起来更顺：看 Git 状态、看日志、看压缩包这类轻活不再绕远路；root 命令排队时不再莫名超时；强制留在普通通道的开关也修好了。自动调度规则统一到一张表，以后加新命令更省事。
+> **v3.9.0 更新：** 这次补上两件“事后才看得见”的事：装包用的 root 模式 chroot 有了自己的体检，坏了状态页会直接说，apt/dpkg 也不会误走；每个 root / chroot / 事务任务都会留下一条长期审计摘要，清掉任务记录后也还能查。
+
+## 它强在哪
+
+| 优势 | 你能得到什么 |
+| --- | --- |
+| 👑 **真正的 root** | 看系统、装 APK、改系统文件，不用再绕来绕去 |
+| 🛡️ **改坏不慌** | 改前自动备份，失败自动恢复，还能按事务号回滚；只读分区可先暂存，重启后再生效 |
+| ⚡ **重活自动加速** | 装包、编译、跑测试自动进 chroot 快车道；普通命令、交互终端留在 proot，不卡手 |
+| 🕵️ **事后查得到** | 网页控制台看状态、日志、改动和事务；审计日志记录每次特权任务，清理任务记录后也能查 |
 
 ## 它能帮你做什么
 
@@ -22,12 +31,13 @@
 - 把只读分区上的文件先暂存，重启后才生效；新系统起不来会自动停用
 - 在 Ubuntu 里装包、编译、跑测试时自动挑条快的路，普通命令不受影响
 - 所有操作排队按顺序执行，不会同时抢着改文件；还带一个网页控制台，能看状态、日志和改动记录
+- 每条 root / chroot / 事务任务都会留下审计摘要，事后能查；默认不记录环境变量、标准输入和文件内容
 
 > **从 v3.8 开始，它不只是多了一条 root 命令，而是给助手配了一个会排队、会留后路、会自己挑路的 root 值班员。**
 
 ## 一眼看懂这次升级
 
-| 体验 | 以前 | 现在 v3.8.5 |
+| 体验 | 以前 | 现在 v3.9.0 |
 | --- | --- | --- |
 | 重命令 | 不管多重都在 proot 里绕路 | 装包、构建、测试等自动进 **Chroot 快车道** |
 | 轻命令 / 终端 | 只能自己选路 | 自动留在 proot，交互和输出不憋着 |
@@ -36,6 +46,7 @@
 | 界面 | 像调试面板，字还难懂 | 极浅配色、长条状态、设置全是大白话 |
 | 权限 | 一条条 root 命令 | 排队、限时、受限 root、文件属主与安全上下文自动恢复 |
 | 出问题 | 自己想办法 | 加速不可用时自动留在 proot，不影响 `dsh-root` / `dsh-apply` |
+| 事后追溯 | 成功任务清掉后就查不到了 | 审计日志长期保留摘要、哈希和结果，清理任务记录不影响它 |
 
 DSH Go 的 Ubuntu 环境像一间舒服的小屋，平时却碰不到手机真正的系统。这个模块在门口搭了一座桥：助手可以把需要 root 的活交给它，它会排队、限时、留好退路；Ubuntu 里真正费劲的重活，还会被自动送进 chroot 快车道。
 
@@ -113,8 +124,9 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 | 怕模块偷偷联网或自动升级 | 逻辑全在本机，模块脚本不联网；更新只提示，由你确认 |
 | 怕一条命令刷屏把存储撑爆 | 命令输出有大小上限（默认每个输出流 8 MiB）；改文件单次最多 128 MiB，超限会停下并报清楚原因 |
 | 怕异常没人管 | 可开启异常日志，记录失败、超时、输出超限、重启中断，并能在网页里查看、复制、清空 |
+| 想知道以前到底跑过什么 | 审计日志记录每个 root / chroot / 事务任务的摘要、哈希和结果；清理任务记录后仍能查，支持筛选和复制 |
 
-## 它能帮你做什么
+## 功能清单
 
 - **执行 Android root 命令**：`dsh-root '命令'`，支持超时自动收工。
 - **自动调度 Ubuntu 重命令**：`dsh-run` 自动在 proot 和 chroot 之间选路；重活自动走 chroot，普通命令保持原样。
@@ -123,6 +135,7 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 - **只读分区也能试**：`/system` 这类分区上的已有文件，可以先暂存，重启后生效；启动异常会自动停用这批改动。
 - **事务备份不会无限长胖**：默认保留最近 20 条，自动清理旧事务备份，也能手动立刻清理。
 - **任务记录不会无限长胖**：默认保留最近 100 条、最多 200 MB，超出自动清理；维护页可手动清理，被清理的任务不能用 `--status` 查。
+- **特权任务有长期审计**：成功、失败、超时、输出超限、排队过期、worker 重启中断等都会写进 `audit.log`；默认只存命令哈希和脱敏摘要，不记录环境变量、标准输入和文件内容。
 - **自带网页控制台**：状态页、设置页、日志页、维护页、关于页，一条条看得明白。
 - **新对话会自己开窍**：自动告诉助手“这台手机有 root 桥”，不用每次从零解释。
 - **本机运行，不偷偷升级**：模块脚本不联网；更新由你在 SukiSU 里确认。
@@ -143,7 +156,7 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 
 ## 安装
 
-1. 在 KernelSU / SukiSU 里刷入 `DSH-Root-Bridge-v3.8.5.zip`
+1. 在 KernelSU / SukiSU 里刷入 `DSH-Root-Bridge-v3.9.0.zip`
 2. 重启手机
 3. 启动（或重启）DSH Go
 4. 在 SukiSU 的模块列表里点 DSH Root Bridge → WebUI → 点「测试 Root 通道」
@@ -211,6 +224,7 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 - 只有非交互、没有管道输入的命令才会自动切到 chroot；你的交互终端仍走 proot，输出不会憋到最后。
 - `git status` / `diff` / `log` / `show` / `blame` / `grep` / `add` 这类轻操作留在 proot，不白付 chroot 的启动时间；`tar -tf` / `unzip -l` 这种只查看压缩包的也不切；只有 `clone` / `fetch` / `checkout` / `reset` 以及真正解压、打包等批量操作才自动走 chroot。
 - chroot 与 proot 共用同一个 Ubuntu 目录，两边安装的东西都能看到。
+- `Chroot（app）` 和 `Chroot（root）` 分开探活、分开显示；root 探活失败只影响 `apt` / `dpkg`，它们会留在 proot 并明确提示“root 加速不可用，装包可能失败”，app 模式继续可用。详细原因看 `chroot-probe.log`。
 - chroot 不可用、命令不适合或自动加速被关闭时，会自动留在 proot；`dsh-root` 和 `dsh-apply` 不受影响。
 - `apt` / `dpkg` 结束时会自动把改动的文件归属还原给应用，避免回到 proot 后写不动。
 - 自动加速默认最多等 1 小时，可用环境变量 `DSH_CHROOT_TIMEOUT` 调整；`DSH_ACCEL_DISABLE=1` 可临时禁用一次自动选路。
@@ -220,9 +234,9 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 
 底部导航从左到右是「状态 / 设置 / 日志 / 维护 / 关于」。
 
-- **状态**：一条条长条显示后台执行器、自动守护、root 通道、自动加速、异常记录、命令超时和暂存修改。可以「测试 Root 通道」「重启后台」「复制诊断」。
-- **设置**：命令超时、事务备份最多保留数量（1–500，默认 20）、任务记录最多保留（20–500，默认 100）和最大占用（20–2000 MB，默认 200）、自动加速开关、记录出错任务、自动刷新、外观（跟随系统 / 浅色 / 深色）。
-- **日志**：看最近的异常日志，也可以复制或清空（清空要二次确认）。
+- **状态**：一条条长条显示后台执行器、自动守护、root 通道、Chroot（app）、Chroot（root）、异常记录、命令超时和暂存修改。可以「测试 Root 通道」「重启后台」「复制诊断」；探活失败时会在状态条下面显示原因摘要。
+- **设置**：命令超时、事务备份最多保留数量（1–500，默认 20）、任务记录最多保留（20–2000，默认 100）和最大占用（20–2000 MB，默认 200）、审计日志单文件大小（64–16384 KB，默认 1024）和轮转份数（1–10，默认 3）、自动加速开关、记录出错任务、审计记录完整命令（默认关闭）、自动刷新、外观（跟随系统 / 浅色 / 深色）。
+- **日志**：上半部分看最近的异常日志（只记失败、超时等异常，开关在设置里，可能包含命令输出）；下半部分是审计日志，可按成功 / 失败 / root / chroot / 事务筛选，也支持刷新、复制和清空（清空要二次确认）。清空异常日志不会影响审计日志。
 - **维护**：有暂存到 Overlay 的文件时才显示 Overlay 卡片，可以逐项撤销；最近 5 条修改记录折叠展示，已提交的可以回滚；「清理事务备份」可以立即按当前保留数量清理一次；「任务记录」卡片显示已完成任务数量和占用，并可按当前设置清理旧任务记录。
 - **关于**：版本、作者、项目主页、更新日志、检查更新、打赏作者和帮助说明。
 
@@ -232,20 +246,23 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 - 模块负责“排队、超时、清理、备份、回滚”，不替你判断一条命令或一个文件是不是该改。
 - 任务里启动的后台进程，会在任务结束时被清理；重启后没跑完的任务不会自动重跑。
 - Overlay 的启动保护只有在模块已经正常跑起来时才生效；如果改到连系统都起不来，仍然需要救砖。
-- 异常日志可能记录命令摘要和错误输出，分享前自己先看一眼。
+- 异常日志可能记录命令摘要和错误输出；审计日志默认包含脱敏后的命令摘要和事务目标路径，打开“审计记录完整命令”后还会保存命令前 300 字节原文，可能包含 token、密码或私钥路径。分享前自己先看一眼。
+- 审计日志能追溯但不防篡改：App UID 本身就能通过 root 桥执行 root 操作；提交来源是自报字段，只作参考，不能拿来做安全判断。
 - 只支持 KernelSU / SukiSU 和默认包名的 DSH Go；改了包名或 profile 路径需要自行适配。
 - 自动加速不是魔法：快慢取决于命令本身和手机环境。普通命令、交互终端和拿不准的操作会留在 proot。
 
 ## 遇到问题先看这里
 
 - **通道没就绪 / 测试失败**：在 WebUI 点「重启后台」；还不行就重启手机。
-- **自动加速显示不可用**：先确认手机仍有真 root；查看 `/data/adb/dsh-ksu-bridge/chroot-probe.log`。不可用时重命令会自动留在 proot，不影响 `dsh-root`。
+- **Chroot（app）显示不可用**：先确认手机仍有真 root；查看 `/data/adb/dsh-ksu-bridge/chroot-probe.log`。不可用时重命令会自动留在 proot，不影响 `dsh-root`。
+- **Chroot（root）显示失败**：看状态条下面的原因摘要或 `chroot-probe.log`；此时自动的 `apt` / `dpkg` 会留在 proot 并提示装包可能失败，app 模式的 chroot、`dsh-root` 和 `dsh-apply` 仍可用。修好 rootfs 后 worker 会重新探活。
 - **新对话里没有 root 提示词**：重启一次 DSH Go 引擎（或者重启手机）；提示词依赖 `web` profile 和 Cordis 加载。
 - **检查更新看不到新版本**：在 SukiSU 里下拉刷新模块列表；刚发布时可能有缓存，必要时清除 SukiSU 的“缓存”（不是数据）后再试。
 - **Overlay 没生效**：确认重启过手机；启动保护触发时会自动停用整批 Overlay，需要重新 `stage`。
 - **事务备份占空间**：到「设置」调小「改动备份最多保留」，再到「维护」点「清理事务备份」。
 - **任务记录占空间**：到「设置」调小「任务记录最多保留」或「任务记录最大占用」，再到「维护」点「清理旧任务记录」；被清掉的任务不能用 `dsh-root --status` 再查。
 - **想看详细报错**：在 WebUI「日志」页开启异常记录，然后复现一次问题再回来查看。
+- **想查以前跑过什么**：打开 WebUI「日志」页的审计日志；任务记录被清理后，审计摘要仍在 `audit.log` 里。想看完整命令需要先在设置里打开，注意敏感信息。
 
 ## 给爱折腾的人（技术参考）
 
@@ -269,6 +286,7 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 | `DSH_ROOT_MAX_OUTPUT_BYTES` | `8388608` | 标准输出 / 错误输出各自的大小上限（8 MiB） |
 | `DSH_ROOT_FILE_LIMIT_KB` | `524288` | 普通任务写入单文件的大小上限（约 256 MiB） |
 | `DSH_ROOT_ERROR_LOG_BYTES` | `262144` | 异常日志轮转阈值（约 256 KiB） |
+| `DSH_ROOT_SOURCE` | `cli` | 提交任务时自报的来源（如 `cli`、`assistant`），只写进审计记录，仅作参考 |
 | `DSH_ROOT_STATEDIR` | `/data/adb/dsh-ksu-bridge` | 状态、事务、Overlay、日志目录 |
 | `DSH_ROOT_CHANNEL_NAME` | `.dsh-root.v3` | app 私有目录下的队列通道名 |
 | `DSH_FAKE_LINKS_TTL` | `600` | 伪硬链接扫描缓存有效期（秒），过期后强制重扫 |
@@ -278,15 +296,21 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 - 状态目录：`/data/adb/dsh-ksu-bridge/`
 - 异常日志：`/data/adb/dsh-ksu-bridge/error.log`
 - 异常日志开关：`/data/adb/dsh-ksu-bridge/config/error-log`（`1` 开启、`0` 关闭）
+- 审计日志：`/data/adb/dsh-ksu-bridge/audit.log`（0600，JSON Lines，按大小轮转）
+- 审计日志单文件上限：`/data/adb/dsh-ksu-bridge/config/audit-max-kb`（64–16384 KB，默认 1024）
+- 审计日志轮转份数：`/data/adb/dsh-ksu-bridge/config/audit-rotations`（1–10，默认 3）
+- 审计完整命令开关：`/data/adb/dsh-ksu-bridge/config/audit-full-cmd`（`1` 开启，默认关闭）
 - 事务备份：`/data/adb/dsh-ksu-bridge/transactions/<txid>/`
 - 备份保留数量：`/data/adb/dsh-ksu-bridge/config/txn-keep`（1–500，默认 20）
-- 任务记录保留条数：`/data/adb/dsh-ksu-bridge/config/done-keep`（20–500，默认 100）
+- 任务记录保留条数：`/data/adb/dsh-ksu-bridge/config/done-keep`（20–2000，默认 100）
 - 任务记录占用上限：`/data/adb/dsh-ksu-bridge/config/done-max-mb`（20–2000 MB，默认 200）
 - 伪硬链接扫描缓存标记：`/data/adb/dsh-ksu-bridge/fake-links.marker`
 - 只读分区暂存：`/data/adb/dsh-ksu-bridge/overlay/`
 - 客户端：`/usr/local/bin/dsh-root`、`/usr/local/bin/dsh-apply`、`/usr/local/bin/dsh-run`、`/usr/local/bin/dsh-chroot`
 - 加速配置：`/data/adb/dsh-ksu-bridge/config/accel`（`0` 关闭自动加速，缺省或 `1` 开启）
 - Chroot 探测日志：`/data/adb/dsh-ksu-bridge/chroot-probe.log`
+- Chroot 探活失败原因：`/data/adb/dsh-ksu-bridge/chroot-probe-app.reason`、`/data/adb/dsh-ksu-bridge/chroot-probe-root.reason`
+- Chroot 就绪标记：通道目录下的 `chroot-ready`（app）和 `chroot-root-ready`（root）
 - 加速调度器：`/usr/local/lib/dshroot/accel.sh`；唯一策略表：`/usr/local/lib/dshroot/accel-policy`；命令入口映射在 `/usr/local/lib/dsh-accel/`
 
 **系统提示词自动注入**
@@ -302,11 +326,12 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 **共享 rootfs 的技术说明**
 
 - chroot 任务退出后，会把本次改动过的文件属主还原给应用，并修复 SELinux 上下文；`apt/dpkg` 等真 root 任务只拿到装包所需的少量能力，看不到宿主 `/proc`、`/sys`、`/sdcard`。
+- root 模式探活使用与真实 root 任务相同的私有挂载、最小 `/dev` 和受限能力路径，不挂宿主 `/proc`、`/sys`；它用 `setpriv --dump` 核对能力集，并检查一个必须被拒绝的 `chroot` 操作。
 - DSH Go 的 proot/tawcroot 会把部分硬链接表示成 `tawcroot:link:*` 符号链接。chroot 任务开始前，模块会把这些链接还原成真实硬链接，保证 chroot 和 proot 都能正常读取（例如 Git 仓库）；扫描结果会缓存，`runtime/tawcroot/link` 有新变化时自动失效，10 分钟强制刷新一次。
 
 ## 卸载
 
-在 KernelSU / SukiSU 中卸载模块并重启。卸载会停掉后台进程、移除 root 客户端和提示词插件，清掉 app 私有的 `.dsh-root.v3` 队列目录，并把被自动加速覆盖的 `npm` / `pnpm` / `apt` 等命令入口恢复原样；事务备份会留在 `/data/adb/dsh-ksu-bridge/` 下，方便排查或恢复。
+在 KernelSU / SukiSU 中卸载模块并重启。卸载会停掉后台进程、移除 root 客户端和提示词插件，清掉 app 私有的 `.dsh-root.v3` 队列目录，并把被自动加速覆盖的 `npm` / `pnpm` / `apt` 等命令入口恢复原样；事务备份和审计日志会留在 `/data/adb/dsh-ksu-bridge/` 下，方便排查或恢复。
 
 ## 打赏作者
 
@@ -315,6 +340,7 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 ## 开发与测试
 
 - `node tests/webui-persistent-shell.test.js`：在同一个持久 shell 里回归测试 WebUI 用到的命令
+- `node tests/audit-log.test.js`：检查审计日志的字段、脱敏、隐私默认值、事务记录和轮转上限
 - `node tests/accel-policy.test.js`：检查自动调度规则会不会把命令送错路
 - `node tests/queue-lanes.test.js`：检查 root 队列和 chroot 队列会不会分错
 - `node tests/dsh-run-proot.test.js`：检查 `dsh-run --proot` 会不会真的留在 proot

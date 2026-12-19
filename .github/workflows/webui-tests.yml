@@ -7,13 +7,19 @@ on:
     paths:
       - 'webroot/**'
       - 'client/**'
+      - 'bin/**'
       - 'tests/**'
+      - 'chroot-run.sh'
+      - 'dsh-rootd.sh'
       - '.github/workflows/webui-tests.yml'
   pull_request:
     paths:
       - 'webroot/**'
       - 'client/**'
+      - 'bin/**'
       - 'tests/**'
+      - 'chroot-run.sh'
+      - 'dsh-rootd.sh'
       - '.github/workflows/webui-tests.yml'
   workflow_dispatch:
 
@@ -30,6 +36,8 @@ jobs:
           node-version: '20'
       - name: Run WebUI persistent-shell regression test
         run: node tests/webui-persistent-shell.test.js
+      - name: Run audit log test
+        run: node tests/audit-log.test.js
       - name: Run accelerator policy test
         run: node tests/accel-policy.test.js
       - name: Run queue lane test

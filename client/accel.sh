@@ -12,6 +12,18 @@ dsh_accel_available() {
   return 0
 }
 
+dsh_accel_root_available() {
+  [ -n "${dsh_channel:-}" ] && [ -f "$dsh_channel/chroot-root-ready" ]
+}
+
+dsh_accel_root_fallback_warning() {
+  [ "${DSH_ACCEL_ROOT_UNAVAILABLE:-0}" = 1 ] || return 0
+  [ "${DSH_ACCEL_ROOT_WARNED:-0}" = 1 ] && return 0
+  export DSH_ACCEL_ROOT_WARNED=1
+  echo "[dsh-accel] root 加速不可用，${1:-装包命令} 已留在 proot，装包可能失败；请查看模块 WebUI 或 /data/adb/dsh-ksu-bridge/chroot-probe.log" >&2
+  return 0
+}
+
 dsh_accel_auto_enabled() {
   local value
   value=$(cat "$dsh_channel/accel" 2>/dev/null) || return 1
@@ -190,6 +202,7 @@ dsh_accel_decide_argv() {
   shift
   DSH_ACCEL_BACKEND=proot
   DSH_ACCEL_AS_ROOT=0
+  DSH_ACCEL_ROOT_UNAVAILABLE=0
   [ -r "$DSH_ACCEL_POLICY" ] || return 0
 
   local p_name p_root p_rule p_subs p_flags
@@ -199,8 +212,18 @@ dsh_accel_decide_argv() {
     esac
     [ "$p_name" = "$target" ] || continue
     if _dsh_accel_rule_matches "$target" "$p_rule" "$p_subs" "$p_flags" "$@"; then
-      DSH_ACCEL_BACKEND=chroot
-      [ "$p_root" = 1 ] && DSH_ACCEL_AS_ROOT=1
+      if [ "$p_root" = 1 ]; then
+        if dsh_accel_root_available; then
+          DSH_ACCEL_BACKEND=chroot
+          DSH_ACCEL_AS_ROOT=1
+        else
+          # Keep apt/dpkg in proot instead of sending them into a root-mode
+          # chroot whose probe did not pass.
+          DSH_ACCEL_ROOT_UNAVAILABLE=1
+        fi
+      else
+        DSH_ACCEL_BACKEND=chroot
+      fi
     fi
     return 0
   done < "$DSH_ACCEL_POLICY"
@@ -216,6 +239,7 @@ dsh_accel_decide_command() {
   local name
   DSH_ACCEL_BACKEND=proot
   DSH_ACCEL_AS_ROOT=0
+  DSH_ACCEL_ROOT_UNAVAILABLE=0
 
   _dsh_accel_uses_root_channel "$command" && return 0
 

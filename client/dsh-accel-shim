@@ -48,6 +48,7 @@ fi
 
 dsh_accel_decide_argv "$name" "$@"
 if [ "${DSH_ACCEL_BACKEND:-proot}" != chroot ]; then
+  dsh_accel_root_fallback_warning "$name"
   [ "${DSH_ACCEL_VERBOSE:-}" = 1 ] && echo "[dsh-accel] backend=proot $name" >&2
   run_real "$@"
 fi

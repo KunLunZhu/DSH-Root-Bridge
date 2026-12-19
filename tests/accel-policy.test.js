@@ -4,9 +4,12 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const repoRoot = path.resolve(__dirname, '..');
+const channelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-accel-policy-test-'));
+fs.writeFileSync(path.join(channelDir, 'chroot-root-ready'), '1 test\n');
 
 const cases = [
   ['npm ci', 'chroot', '0'],
@@ -80,9 +83,9 @@ const cases = [
 ];
 
 const script = `
-dsh_channel=/tmp/dsh-accel-test-no-channel
-. "$1" || exit 1
-shift
+dsh_channel=$1
+. "$2" || exit 1
+shift 2
 for cmd in "$@"; do
   dsh_accel_decide_command "$cmd"
   printf '%s\\t%s\\t%s\\n' "$cmd" "$DSH_ACCEL_BACKEND" "$DSH_ACCEL_AS_ROOT"
@@ -91,7 +94,7 @@ done
 
 const output = execFileSync(
   'bash',
-  ['-c', script, 'dsh-accel-test', path.join(repoRoot, 'client', 'accel.sh'), ...cases.map((item) => item[0])],
+  ['-c', script, 'dsh-accel-test', channelDir, path.join(repoRoot, 'client', 'accel.sh'), ...cases.map((item) => item[0])],
   { encoding: 'utf8' },
 );
 
@@ -108,6 +111,29 @@ for (let index = 0; index < cases.length; index += 1) {
 
 console.log('passed ' + cases.length + ' accelerator policy checks');
 
+const fallbackScript = `
+dsh_channel=$1
+. "$2" || exit 1
+shift 2
+for cmd in "$@"; do
+  dsh_accel_decide_command "$cmd"
+  printf '%s\\t%s\\t%s\\t%s\\n' "$cmd" "$DSH_ACCEL_BACKEND" "$DSH_ACCEL_AS_ROOT" "$DSH_ACCEL_ROOT_UNAVAILABLE"
+done
+`;
+const fallbackOutput = execFileSync(
+  'bash',
+  ['-c', fallbackScript, 'dsh-accel-fallback-test', path.join(channelDir, 'missing'),
+    path.join(repoRoot, 'client', 'accel.sh'), 'apt-get update', 'dpkg -i /tmp/x.deb', 'npm ci'],
+  { encoding: 'utf8' },
+);
+const fallbackLines = fallbackOutput.trim().split('\n');
+assert.deepEqual(fallbackLines, [
+  'apt-get update\tproot\t0\t1',
+  'dpkg -i /tmp/x.deb\tproot\t0\t1',
+  'npm ci\tchroot\t0\t0',
+]);
+console.log('passed root-mode probe fallback checks');
+
 const guardCases = [
   ["dsh-root 'id'", '1'],
   ['git grep -n dsh-root -- README.md', '0'],
@@ -120,16 +146,16 @@ const guardCases = [
   ['npm run dsh-root', '0'],
 ];
 const guardScript = `
-dsh_channel=/tmp/dsh-accel-test-no-channel
-. "$1" || exit 1
-shift
+dsh_channel=$1
+. "$2" || exit 1
+shift 2
 for cmd in "$@"; do
   if _dsh_accel_uses_root_channel "$cmd"; then echo 1; else echo 0; fi
 done
 `;
 const guardOutput = execFileSync(
   'bash',
-  ['-c', guardScript, 'dsh-accel-guard-test', path.join(repoRoot, 'client', 'accel.sh'), ...guardCases.map((item) => item[0])],
+  ['-c', guardScript, 'dsh-accel-guard-test', channelDir, path.join(repoRoot, 'client', 'accel.sh'), ...guardCases.map((item) => item[0])],
   { encoding: 'utf8' },
 );
 const guardLines = guardOutput.trim().split('\n');
@@ -152,3 +178,4 @@ for (const line of policyLines) {
   assert.ok(['subcommand', 'any', 'options'].includes(fields[2]), 'bad rule: ' + line);
 }
 console.log('policy table: ' + policyNames.length + ' commands, no duplicates');
+fs.rmSync(channelDir, { recursive: true, force: true });

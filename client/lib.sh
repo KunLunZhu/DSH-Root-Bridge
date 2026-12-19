@@ -17,6 +17,25 @@ dsh_chroot_ready() {
   dsh_ready && [ -d "$dsh_queue_chroot" ]
 }
 
+dsh_chroot_app_ready() {
+  [ -f "$dsh_channel/chroot-ready" ]
+}
+
+dsh_chroot_root_ready() {
+  [ -f "$dsh_channel/chroot-root-ready" ]
+}
+
+dsh_source_label() {
+  dsh_source=${DSH_ROOT_SOURCE:-cli}
+  case "$dsh_source" in
+    ''|*[!A-Za-z0-9._-]*)
+      dsh_source=$(printf '%s' "$dsh_source" | tr -c 'A-Za-z0-9._-' '_')
+      ;;
+  esac
+  [ -n "$dsh_source" ] || dsh_source=unknown
+  printf '%s\n' "$dsh_source" | cut -c1-32
+}
+
 dsh_timeout_default() {
   dsh_td=${DSH_ROOT_TIMEOUT:-}
   if [ -z "$dsh_td" ] && [ -r "$dsh_channel/timeout" ]; then
@@ -39,6 +58,7 @@ dsh_begin_job() {
   dsh_begin_id=$1
   dsh_begin_dir="$dsh_channel/.new.$dsh_begin_id"
   (umask 077; mkdir "$dsh_begin_dir") >/dev/null 2>&1 || return 1
+  dsh_source_label > "$dsh_begin_dir/source" 2>/dev/null || true
   printf '%s\n' "$dsh_begin_dir"
 }
 

@@ -88,8 +88,90 @@ probe() {
 
   setpriv_app "$probe_root" "$probe_uid" "$probe_gid" "$probe_groups" \
     /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
-    /bin/sh -c 'test "$(id -u)" = "$1" && test -w /tmp && test -r /proc/self/status' \
+    /bin/sh -c '
+      rc=0
+      uid=$(id -u 2>/dev/null)
+      if [ "$uid" != "$1" ]; then
+        echo "dsh-probe: uid=${uid:-unknown}, expected $1" >&2
+        rc=1
+      fi
+      if ! ( : > /tmp/.dsh-probe.$$ && rm -f /tmp/.dsh-probe.$$ ) 2>/dev/null; then
+        echo "dsh-probe: /tmp is not writable" >&2
+        rc=1
+      fi
+      if [ ! -r /proc/self/status ]; then
+        echo "dsh-probe: /proc/self/status is not readable" >&2
+        rc=1
+      fi
+      [ "$rc" = 0 ] && echo "dsh-probe: ok uid=$1"
+      exit "$rc"
+    ' \
     dsh-probe "$probe_uid"
+}
+
+probe_root() {
+  probe_root=$1
+
+  mount_root_world "$probe_root" || return 1
+  [ -x "$probe_root/usr/bin/setpriv" ] || fail "setpriv missing in rootfs"
+  [ -x "$probe_root/bin/bash" ] || fail "bash missing in rootfs"
+  mkdir -p "$probe_root/tmp" 2>/dev/null || fail "missing rootfs /tmp"
+
+  # Root probe exercises the exact path used by real root jobs: private mount
+  # namespace, minimal /dev, and setpriv with the same restricted bounding set.
+  # It deliberately does not get host /proc or /sys, so capabilities are
+  # checked with `setpriv --dump` (capget) plus an operation that must be
+  # denied (chroot requires CAP_SYS_CHROOT, which is dropped).
+  chroot "$probe_root" /usr/bin/env -i \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
+    /usr/bin/setpriv --bounding-set=-all,+chown,+dac_override,+fowner,+fsetid,+setgid,+setuid \
+    /bin/sh -c '
+      rc=0
+      uid=$(id -u 2>/dev/null)
+      if [ "$uid" != "0" ]; then
+        echo "dsh-root-probe: uid=${uid:-unknown}, expected 0" >&2
+        rc=1
+      fi
+      bset=$(/usr/bin/setpriv --dump 2>/dev/null | sed -n "s/^Capability bounding set: //p" | head -n 1)
+      if [ "$bset" != "chown,dac_override,fowner,fsetid,setgid,setuid" ]; then
+        echo "dsh-root-probe: capability bounding set mismatch: ${bset:-empty}" >&2
+        rc=1
+      fi
+      if [ -e /proc/self/status ]; then
+        echo "dsh-root-probe: host /proc is visible in root chroot" >&2
+        rc=1
+      fi
+      if [ -e /sys/kernel ]; then
+        echo "dsh-root-probe: host /sys is visible in root chroot" >&2
+        rc=1
+      fi
+      if [ ! -c /dev/null ]; then
+        echo "dsh-root-probe: /dev/null is missing" >&2
+        rc=1
+      elif ! ( : > /dev/null ) 2>/dev/null; then
+        echo "dsh-root-probe: /dev/null is not writable" >&2
+        rc=1
+      fi
+      if ! ( : > /tmp/.dsh-root-probe.$$ && rm -f /tmp/.dsh-root-probe.$$ ) 2>/dev/null; then
+        echo "dsh-root-probe: /tmp is not writable" >&2
+        rc=1
+      fi
+      if ! dpkg --version >/dev/null 2>&1; then
+        echo "dsh-root-probe: dpkg --version failed" >&2
+        rc=1
+      fi
+      if command -v chroot >/dev/null 2>&1; then
+        if chroot / /bin/true >/dev/null 2>&1; then
+          echo "dsh-root-probe: chroot capability was not dropped" >&2
+          rc=1
+        fi
+      else
+        echo "dsh-root-probe: chroot tool missing, cannot verify capability drop" >&2
+        rc=1
+      fi
+      [ "$rc" = 0 ] && echo "dsh-root-probe: ok uid=0 restricted"
+      exit "$rc"
+    ' dsh-root-probe
 }
 
 run_job_inner() {
@@ -178,8 +260,18 @@ if [ "${1:-}" = "--probe" ]; then
     --inner-probe "$2" "$3" "$4" "${5:-}"
 fi
 
+if [ "${1:-}" = "--probe-root" ]; then
+  exec "$BB" unshare -m --propagation private /system/bin/sh "$SELF" \
+    --inner-probe-root "$2"
+fi
+
 if [ "${1:-}" = "--inner-probe" ]; then
   probe "$2" "$3" "$4" "${5:-}"
+  exit $?
+fi
+
+if [ "${1:-}" = "--inner-probe-root" ]; then
+  probe_root "$2"
   exit $?
 fi
 

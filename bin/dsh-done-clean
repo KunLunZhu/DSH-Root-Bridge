@@ -85,7 +85,7 @@ size_kb_of() {
   printf '%s\n' "$sk_value"
 }
 
-KEEP=$(read_uint "$STATE/config/done-keep" "$DEFAULT_KEEP" 20 500)
+KEEP=$(read_uint "$STATE/config/done-keep" "$DEFAULT_KEEP" 20 2000)
 MAX_MB=$(read_uint "$STATE/config/done-max-mb" "$DEFAULT_MAX_MB" 20 2000)
 MAX_KB=$((MAX_MB * 1024))
 

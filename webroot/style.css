@@ -647,6 +647,12 @@ input[type="number"]:disabled { opacity: .55; }
   color: var(--accent);
 }
 
+.chip.active {
+  border-color: var(--accent);
+  background: var(--chip);
+  color: var(--accent);
+}
+
 .chip:active { transform: scale(.97); }
 
 .row-between {

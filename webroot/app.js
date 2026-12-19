@@ -6,9 +6,11 @@
   const MODDIR = '/data/adb/modules/dsh-ksu-bridge';
   const BUSYBOX = '/data/adb/ksu/bin/busybox';
   const LOG_TAIL_BYTES = 8192;
+  const AUDIT_TAIL_BYTES = 65536;
   const AUTO_REFRESH_MS = 5000;
   const AUTO_REFRESH_KEY = 'dshRootBridgeAutoRefresh';
   const FULL_LOG_PATH = '/data/adb/dsh-ksu-bridge/error.log';
+  const FULL_AUDIT_PATH = '/data/adb/dsh-ksu-bridge/audit.log';
   const THEME_KEY = 'dshRootBridgeTheme';
   const TAB_KEY = 'dshRootBridgeTab';
   const REPO_URL = 'https://github.com/KunLunZhu/DSH-Root-Bridge';
@@ -19,6 +21,8 @@
   let statusBusy = false;
   let testBusy = false;
   let logBusy = false;
+  let auditBusy = false;
+  let auditFullBusy = false;
   let overlayBusy = false;
   let txnBusy = false;
   let doneBusy = false;
@@ -32,12 +36,21 @@
   let lastStatusDoneKeep = '100';
   let doneMaxDirty = false;
   let lastStatusDoneMax = '200';
+  let auditMaxDirty = false;
+  let lastStatusAuditMax = '1024';
+  let auditRotDirty = false;
+  let lastStatusAuditRot = '3';
   let lastStatusAt = '';
   let autoRefreshEnabled = true;
   let autoRefreshTimer = null;
   let clearArmed = false;
   let clearArmTimer = null;
+  let auditClearArmed = false;
+  let auditClearArmTimer = null;
   let currentLogText = '';
+  let currentAuditText = '';
+  let auditEntries = [];
+  let auditFilter = 'all';
   let currentTab = 'status';
   let themePreference = 'light';
   let lastStatusData = null;
@@ -285,7 +298,10 @@
       else btn.removeAttribute('aria-current');
     });
     writeTabPref(name);
-    if (name === 'logs') loadLog(false);
+    if (name === 'logs') {
+      loadLog(false);
+      loadAudit(false);
+    }
     else if (name === 'maintenance') {
       loadOverlay(false);
       loadTransactions(false);
@@ -377,6 +393,16 @@
   function updateDoneMaxDirtyFlag() {
     const flag = $('doneMaxDirty');
     if (flag) flag.hidden = !doneMaxDirty;
+  }
+
+  function updateAuditMaxDirtyFlag() {
+    const flag = $('auditMaxDirty');
+    if (flag) flag.hidden = !auditMaxDirty;
+  }
+
+  function updateAuditRotDirtyFlag() {
+    const flag = $('auditRotDirty');
+    if (flag) flag.hidden = !auditRotDirty;
   }
 
   function fallbackCopyText(text) {
@@ -490,7 +516,7 @@ DK=$(cat "$STATE/config/done-keep" 2>/dev/null)
 case "$DK" in
   ''|*[!0-9]*) DK=100 ;;
 esac
-[ "$DK" -ge 20 ] && [ "$DK" -le 500 ] || DK=100
+[ "$DK" -ge 20 ] && [ "$DK" -le 2000 ] || DK=100
 echo "done_keep=$DK"
 DM=$(cat "$STATE/config/done-max-mb" 2>/dev/null)
 case "$DM" in
@@ -507,6 +533,15 @@ echo "accel=$A"
 C=0
 [ -f "$CHAN/chroot-ready" ] && C=1
 echo "chroot=$C"
+CR=0
+[ -f "$CHAN/chroot-root-ready" ] && CR=1
+echo "chroot_root=$CR"
+CAE=""
+[ -f "$STATE/chroot-probe-app.reason" ] && CAE=$(head -n 1 "$STATE/chroot-probe-app.reason" 2>/dev/null)
+echo "chroot_app_err=$CAE"
+CRE=""
+[ -f "$STATE/chroot-probe-root.reason" ] && CRE=$(head -n 1 "$STATE/chroot-probe-root.reason" 2>/dev/null)
+echo "chroot_root_err=$CRE"
 OV=0
 [ -f "$STATE/overlay/manifest" ] && OV=$(wc -l < "$STATE/overlay/manifest" 2>/dev/null)
 echo "overlay=$OV"
@@ -522,6 +557,24 @@ echo "workerlogsize=$WS"
 SS=0
 [ -f "$STATE/service.log" ] && SS=$(wc -c < "$STATE/service.log" 2>/dev/null)
 echo "servicelogsize=$SS"
+AM=$(cat "$STATE/config/audit-max-kb" 2>/dev/null)
+case "$AM" in
+  ''|*[!0-9]*) AM=1024 ;;
+esac
+[ "$AM" -ge 64 ] && [ "$AM" -le 16384 ] || AM=1024
+echo "audit_max_kb=$AM"
+AR=$(cat "$STATE/config/audit-rotations" 2>/dev/null)
+case "$AR" in
+  ''|*[!0-9]*) AR=3 ;;
+esac
+[ "$AR" -ge 1 ] && [ "$AR" -le 10 ] || AR=3
+echo "audit_rotations=$AR"
+AF=0
+[ -f "$STATE/config/audit-full-cmd" ] && [ "$(cat "$STATE/config/audit-full-cmd" 2>/dev/null)" = "1" ] && AF=1
+echo "audit_full=$AF"
+AS=0
+[ -f "$STATE/audit.log" ] && AS=$(wc -c < "$STATE/audit.log" 2>/dev/null)
+echo "audit_size=$AS"
 `;
 
   const TEST_CMD = `
@@ -538,6 +591,7 @@ Q="$CHAN/queue/$JOB"
 mkdir -p "$NEW" 2>/dev/null || { echo 'STATUS=ERROR'; echo '无法创建测试任务目录'; exit 1; }
 printf '%s\\n' 'shell' > "$NEW/kind" || exit 1
 printf '%s\\n' "$(( $(date +%s) + 10 ))" > "$NEW/deadline" || exit 1
+printf '%s\\n' 'webui' > "$NEW/source" || exit 1
 printf '%s\\n' 'id; tr -d "\\0" < /proc/self/attr/current' > "$NEW/script" || exit 1
 mv "$NEW" "$Q" 2>/dev/null || { rm -rf "$NEW"; echo 'STATUS=ERROR'; echo '无法提交测试任务'; exit 1; }
 i=0
@@ -577,6 +631,18 @@ fi
   const CLEAR_LOG_CMD = `
 STATE='${STATE}'
 rm -f "$STATE/error.log" "$STATE/error.log.1"
+`;
+
+  const AUDIT_CMD = `
+STATE='${STATE}'
+if [ -f "$STATE/audit.log" ]; then
+  tail -c ${AUDIT_TAIL_BYTES} "$STATE/audit.log" 2>/dev/null
+fi
+`;
+
+  const CLEAR_AUDIT_CMD = `
+STATE='${STATE}'
+rm -f "$STATE/audit.log" "$STATE/audit.log".*
 `;
 
   const OVERLAY_CMD = `
@@ -723,6 +789,7 @@ printf '%s\\n' 'txn' > "$NEW/kind" || exit 1
 printf '%s\\n' '${op}' > "$NEW/op" || exit 1
 printf '%s\\n' "$(( $(date +%s) + 10 ))" > "$NEW/deadline" || exit 1
 printf '%s\\n' '0' > "$NEW/allow_empty" || exit 1
+printf '%s\\n' 'webui' > "$NEW/source" || exit 1
     ${fieldWrite}
 mv "$NEW" "$Q" 2>/dev/null || { rm -rf "$NEW"; echo 'STATUS=ERROR'; echo '无法提交任务'; exit 1; }
 i=0
@@ -801,7 +868,7 @@ STATE='${STATE}'
 case "$T" in
   ''|*[!0-9]*) echo '无效的任务保留数量' >&2; exit 2 ;;
 esac
-[ "$T" -ge 20 ] && [ "$T" -le 500 ] || { echo '任务保留数量必须在 20-500 条之间' >&2; exit 2; }
+[ "$T" -ge 20 ] && [ "$T" -le 2000 ] || { echo '任务保留数量必须在 20-2000 条之间' >&2; exit 2; }
 mkdir -p "$STATE/config" 2>/dev/null || { echo '无法创建配置目录' >&2; exit 1; }
 chmod 0700 "$STATE/config" 2>/dev/null
 printf '%s\\n' "$T" > "$STATE/config/done-keep.new.$$" 2>/dev/null || { echo '写入配置失败' >&2; exit 1; }
@@ -835,6 +902,68 @@ mv -f "$STATE/config/done-max-mb.new.$$" "$STATE/config/done-max-mb" 2>/dev/null
   exit 1
 }
 echo "saved=$T"
+)
+`;
+  }
+
+  function buildSaveAuditMaxCmd(value) {
+    return `
+(
+T='${value}'
+STATE='${STATE}'
+case "$T" in
+  ''|*[!0-9]*) echo '无效的审计日志大小' >&2; exit 2 ;;
+esac
+[ "$T" -ge 64 ] && [ "$T" -le 16384 ] || { echo '审计日志大小必须在 64-16384 KB 之间' >&2; exit 2; }
+mkdir -p "$STATE/config" 2>/dev/null || { echo '无法创建配置目录' >&2; exit 1; }
+chmod 0700 "$STATE/config" 2>/dev/null
+TMP="$STATE/config/audit-max-kb.new.$$"
+printf '%s\\n' "$T" > "$TMP" 2>/dev/null || { echo '写入配置失败' >&2; exit 1; }
+chmod 0600 "$TMP" 2>/dev/null
+mv -f "$TMP" "$STATE/config/audit-max-kb" 2>/dev/null || {
+  rm -f "$TMP"
+  echo '写入配置失败' >&2
+  exit 1
+}
+echo "saved=$T"
+)
+`;
+  }
+
+  function buildSaveAuditRotCmd(value) {
+    return `
+(
+T='${value}'
+STATE='${STATE}'
+case "$T" in
+  ''|*[!0-9]*) echo '无效的轮转份数' >&2; exit 2 ;;
+esac
+[ "$T" -ge 1 ] && [ "$T" -le 10 ] || { echo '轮转份数必须在 1-10 份之间' >&2; exit 2; }
+mkdir -p "$STATE/config" 2>/dev/null || { echo '无法创建配置目录' >&2; exit 1; }
+chmod 0700 "$STATE/config" 2>/dev/null
+TMP="$STATE/config/audit-rotations.new.$$"
+printf '%s\\n' "$T" > "$TMP" 2>/dev/null || { echo '写入配置失败' >&2; exit 1; }
+chmod 0600 "$TMP" 2>/dev/null
+mv -f "$TMP" "$STATE/config/audit-rotations" 2>/dev/null || {
+  rm -f "$TMP"
+  echo '写入配置失败' >&2
+  exit 1
+}
+echo "saved=$T"
+)
+`;
+  }
+
+  function buildAuditFullCmd(enabled) {
+    const value = enabled ? '1' : '0';
+    return `
+(
+STATE='${STATE}'
+mkdir -p "$STATE/config" 2>/dev/null || { echo '无法创建配置目录' >&2; exit 1; }
+chmod 0700 "$STATE/config" 2>/dev/null
+printf '%s\\n' '${value}' > "$STATE/config/audit-full-cmd" 2>/dev/null || { echo '写入开关失败' >&2; exit 1; }
+chmod 0600 "$STATE/config/audit-full-cmd" 2>/dev/null
+echo "enabled=${value}"
 )
 `;
   }
@@ -889,7 +1018,7 @@ echo "enabled=${value}"
   }
 
   function markStatusStale() {
-    ['stWorker', 'stSupervisor', 'stReady', 'stChroot', 'stTimeout', 'stErrlog', 'stOverlay'].forEach((id) => {
+    ['stWorker', 'stSupervisor', 'stReady', 'stChroot', 'stChrootRoot', 'stTimeout', 'stErrlog', 'stOverlay'].forEach((id) => {
       const el = $(id);
       if (!el) return;
       const previous = el.textContent;
@@ -902,6 +1031,12 @@ echo "enabled=${value}"
         if (el.dataset.prev) tile.title = '上次读取：' + el.dataset.prev;
       }
     });
+    const chrootDetail = $('stChrootDetail');
+    if (chrootDetail) {
+      chrootDetail.hidden = true;
+      chrootDetail.textContent = '';
+      chrootDetail.removeAttribute('title');
+    }
   }
 
   function applyStatus(data) {
@@ -914,6 +1049,24 @@ echo "enabled=${value}"
     if (!accelOn) setTile('stChroot', '已关闭', '');
     else if (on('chroot')) setTile('stChroot', '已就绪', 'ok');
     else setTile('stChroot', '不可用', 'warn');
+    if (!accelOn) setTile('stChrootRoot', '已关闭', '');
+    else if (on('chroot_root')) setTile('stChrootRoot', '已就绪', 'ok');
+    else if (on('chroot')) setTile('stChrootRoot', '失败', 'bad');
+    else setTile('stChrootRoot', '不可用', 'warn');
+    const chrootDetail = $('stChrootDetail');
+    if (chrootDetail) {
+      const details = [];
+      if (accelOn && !on('chroot') && data.chroot_app_err) {
+        details.push('Chroot（app）探活失败：' + data.chroot_app_err);
+      }
+      if (accelOn && !on('chroot_root') && data.chroot_root_err) {
+        details.push('Chroot（root）探活失败：' + data.chroot_root_err);
+      }
+      chrootDetail.hidden = details.length === 0;
+      chrootDetail.textContent = details.join(' · ');
+      if (details.length) chrootDetail.title = '完整记录见 /data/adb/dsh-ksu-bridge/chroot-probe.log';
+      else chrootDetail.removeAttribute('title');
+    }
     const accelToggle = $('accelToggle');
     if (accelToggle && !accelToggle.disabled) accelToggle.checked = accelOn;
     const timeout = /^\d+$/.test(data.timeout || '') ? data.timeout : '300';
@@ -963,6 +1116,30 @@ echo "enabled=${value}"
       }
       updateDoneMaxDirtyFlag();
     }
+    const auditMax = /^\d+$/.test(data.audit_max_kb || '') ? data.audit_max_kb : '1024';
+    lastStatusAuditMax = auditMax;
+    const auditMaxInput = $('auditMaxInput');
+    if (auditMaxInput) {
+      if (!auditMaxDirty) {
+        if (document.activeElement !== auditMaxInput) auditMaxInput.value = auditMax;
+      } else if (auditMaxInput.value.trim() === auditMax) {
+        auditMaxDirty = false;
+      }
+      updateAuditMaxDirtyFlag();
+    }
+    const auditRot = /^\d+$/.test(data.audit_rotations || '') ? data.audit_rotations : '3';
+    lastStatusAuditRot = auditRot;
+    const auditRotInput = $('auditRotInput');
+    if (auditRotInput) {
+      if (!auditRotDirty) {
+        if (document.activeElement !== auditRotInput) auditRotInput.value = auditRot;
+      } else if (auditRotInput.value.trim() === auditRot) {
+        auditRotDirty = false;
+      }
+      updateAuditRotDirtyFlag();
+    }
+    const auditFullToggle = $('auditFullToggle');
+    if (auditFullToggle && !auditFullToggle.disabled) auditFullToggle.checked = on('audit_full');
     const logToggle = $('logToggle');
     if (logToggle && !logToggle.disabled) logToggle.checked = on('errlog');
     const meta = $('stMeta');
@@ -976,6 +1153,7 @@ echo "enabled=${value}"
       ' · 运行中 ' + (data.running || '0') + ' · 已完成 ' + (data.done || '0');
     lastStatusAt = nowLabel();
     $('stUpdated').textContent = '最后更新 ' + lastStatusAt;
+    if (auditEntries.length) renderAudit();
   }
 
   async function refreshStatus(manual) {
@@ -1486,7 +1664,14 @@ echo "enabled=${value}"
         ' · 运行中 ' + (data.running || '0') +
         ' · 已完成 ' + (data.done || '0'));
       lines.push('默认超时: ' + (data.timeout || '?') + ' 秒 · 异常日志记录: ' + (data.errlog === '1' ? '开启' : '关闭'));
-      lines.push('Chroot 加速: ' + (data.accel === '0' ? '已关闭' : (data.chroot === '1' ? '已就绪' : '不可用')));
+      if (data.accel === '0') {
+        lines.push('Chroot（app）: 已关闭 · Chroot（root）: 已关闭');
+      } else {
+        lines.push('Chroot（app）: ' + (data.chroot === '1' ? '已就绪' : '不可用') +
+          ' · Chroot（root）: ' + (data.chroot_root === '1' ? '已就绪' : (data.chroot === '1' ? '失败' : '不可用')));
+        if (data.chroot_app_err) lines.push('Chroot（app）失败原因: ' + data.chroot_app_err);
+        if (data.chroot_root_err) lines.push('Chroot（root）失败原因: ' + data.chroot_root_err);
+      }
       lines.push('改动备份: 最多保留 ' + (data.keep || '20') + ' 条');
       lines.push('任务记录: 保留 ' + (data.done_keep || '100') + ' 条 · 最多 ' +
         (data.done_max_mb || '200') + ' MB · 当前已完成 ' + (data.done || '0') + ' 条');
@@ -1494,6 +1679,9 @@ echo "enabled=${value}"
       lines.push('日志大小: error.log ' + (data.logsize || '0') +
         ' B · worker.log ' + (data.workerlogsize || '0') +
         ' B · service.log ' + (data.servicelogsize || '0') + ' B');
+      lines.push('审计日志: ' + (data.audit_size || '0') + ' B · 单文件上限 ' +
+        (data.audit_max_kb || '1024') + ' KB × 轮转 ' + (data.audit_rotations || '3') +
+        ' 份 · 完整命令' + (data.audit_full === '1' ? '开启' : '关闭'));
       const ok = await copyText(lines.join('\n'));
       toast(ok ? '诊断摘要已复制' : '复制失败，请手动截图');
     } catch (err) {
@@ -1625,8 +1813,8 @@ echo "enabled=${value}"
       return;
     }
     const value = Number(raw);
-    if (!Number.isFinite(value) || value < 20 || value > 500) {
-      toast('任务保留数量范围是 20-500 条');
+    if (!Number.isFinite(value) || value < 20 || value > 2000) {
+      toast('任务保留数量范围是 20-2000 条');
       return;
     }
     const label = btn.textContent;
@@ -1675,6 +1863,91 @@ echo "enabled=${value}"
     } finally {
       btn.disabled = false;
       btn.textContent = label || '保存';
+    }
+  }
+
+  async function saveAuditMax() {
+    const btn = $('btnSaveAuditMax');
+    if (btn.disabled) return;
+    const raw = $('auditMaxInput').value.trim();
+    if (!/^\d+$/.test(raw)) {
+      toast('请输入整数 KB 数');
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 64 || value > 16384) {
+      toast('审计日志大小范围是 64-16384 KB');
+      return;
+    }
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const r = await ksuExec(buildSaveAuditMaxCmd(String(value)));
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      auditMaxDirty = false;
+      updateAuditMaxDirtyFlag();
+      toast('已保存：审计日志最多占用 ' + value + ' KB');
+      await refreshStatus(false);
+      renderAudit();
+    } catch (err) {
+      toast('保存失败：' + describeError(err));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label || '保存';
+    }
+  }
+
+  async function saveAuditRot() {
+    const btn = $('btnSaveAuditRot');
+    if (btn.disabled) return;
+    const raw = $('auditRotInput').value.trim();
+    if (!/^\d+$/.test(raw)) {
+      toast('请输入整数份数');
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 1 || value > 10) {
+      toast('轮转保留范围是 1-10 份');
+      return;
+    }
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const r = await ksuExec(buildSaveAuditRotCmd(String(value)));
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      auditRotDirty = false;
+      updateAuditRotDirtyFlag();
+      toast('已保存：审计日志轮转保留 ' + value + ' 份');
+      await refreshStatus(false);
+      renderAudit();
+    } catch (err) {
+      toast('保存失败：' + describeError(err));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label || '保存';
+    }
+  }
+
+  async function onAuditFullToggle() {
+    const box = $('auditFullToggle');
+    if (auditFullBusy) return;
+    auditFullBusy = true;
+    const want = box.checked;
+    box.disabled = true;
+    try {
+      const r = await ksuExec(buildAuditFullCmd(want));
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      toast(want ? '审计将额外记录完整命令（注意敏感信息）' : '审计已关闭完整命令记录');
+      await refreshStatus(false);
+      renderAudit();
+    } catch (err) {
+      box.checked = !want;
+      toast('设置失败：' + describeError(err));
+    } finally {
+      auditFullBusy = false;
+      box.disabled = false;
     }
   }
 
@@ -1802,6 +2075,186 @@ echo "enabled=${value}"
     }
     const ok = await copyText(currentLogText);
     toast(ok ? '异常日志已复制' : '复制失败，请长按日志手动复制');
+  }
+
+  function auditMatches(entry, filter) {
+    if (filter === 'ok') return entry.status === 'ok';
+    if (filter === 'failed') return entry.status !== 'ok';
+    if (filter === 'root') return entry.channel === 'root';
+    if (filter === 'chroot') return entry.channel === 'chroot';
+    if (filter === 'txn') return entry.kind === 'txn';
+    return true;
+  }
+
+  function auditStatusLabel(entry) {
+    if (entry.status === 'ok') return '成功';
+    if (entry.status === 'not_executed') return '未执行';
+    if (entry.status === 'unknown') return '状态未知';
+    if (entry.status === 'invalid') return '无效任务';
+    if (entry.reason === 'timeout') return '超时';
+    if (entry.reason === 'output_limit') return '输出超限';
+    if (entry.reason === 'root_not_ready') return 'root 探活失败';
+    return '失败';
+  }
+
+  function formatAuditEntry(entry) {
+    const channel = entry.channel || 'root';
+    const kind = entry.kind || '?';
+    const mode = kind === 'chroot' ? ('/' + (entry.mode || '?')) : '';
+    const parts = [
+      entry.time || '?',
+      '[' + channel + mode + ']',
+      kind,
+      auditStatusLabel(entry),
+    ];
+    if (entry.rc !== undefined && entry.rc !== null) parts.push('rc=' + entry.rc);
+    if (Number(entry.duration) > 0) parts.push(entry.duration + 's');
+    parts.push('job=' + (entry.job || '?'));
+    if (entry.source) parts.push('source=' + entry.source);
+    let line = parts.join(' ');
+    if (kind === 'txn') {
+      const txn = [];
+      if (entry.txn_op) txn.push('op=' + entry.txn_op);
+      if (entry.txn_target) txn.push('target=' + entry.txn_target);
+      if (entry.txn_txid) txn.push('txid=' + entry.txn_txid);
+      if (entry.txn_hash) txn.push('hash=' + entry.txn_hash);
+      if (txn.length) line += '\n  txn: ' + txn.join(' ');
+    }
+    if (entry.cmd_summary) line += '\n  cmd: ' + entry.cmd_summary;
+    if (entry.cmd_full) line += '\n  full: ' + entry.cmd_full;
+    if (entry.cmd_hash) line += '\n  sha256: ' + entry.cmd_hash;
+    const flags = [];
+    if (entry.timeout) flags.push('超时');
+    if (entry.output_limit) flags.push('输出超限');
+    if (entry.output_truncated) flags.push('输出截断');
+    if (entry.worker_restart) flags.push('重启中断');
+    if (entry.not_executed) flags.push('未执行');
+    if (flags.length) line += '\n  flags: ' + flags.join(', ');
+    return line;
+  }
+
+  function renderAudit() {
+    const pre = $('auditPre');
+    const meta = $('auditMeta');
+    if (!pre || !meta) return;
+    const visible = auditEntries.filter((entry) => auditMatches(entry, auditFilter));
+    if (visible.length) {
+      currentAuditText = visible.map(formatAuditEntry).join('\n');
+      pre.textContent = currentAuditText;
+    } else {
+      currentAuditText = '';
+      pre.textContent = auditEntries.length ? '没有符合筛选条件的审计记录' : '暂无审计记录';
+    }
+    const data = lastStatusData || {};
+    const maxKb = data.audit_max_kb || lastStatusAuditMax || '1024';
+    const rotations = data.audit_rotations || lastStatusAuditRot || '3';
+    const full = data.audit_full === '1' ? '开启' : '关闭';
+    meta.textContent = '共 ' + auditEntries.length + ' 条 · 显示 ' + visible.length +
+      ' 条 · 单文件上限 ' + maxKb + ' KB × 轮转 ' + rotations + ' 份 · 完整命令' + full +
+      ' · 更新于 ' + nowLabel();
+    meta.title = '完整内容位于 ' + FULL_AUDIT_PATH + '，页面只显示最后 64 KB';
+    meta.classList.remove('error');
+  }
+
+  async function loadAudit(manual) {
+    if (auditBusy) return;
+    auditBusy = true;
+    const btn = $('btnLoadAudit');
+    const label = btn ? btn.textContent : '';
+    if (manual && btn) {
+      btn.disabled = true;
+      btn.textContent = '读取中…';
+    }
+    const pre = $('auditPre');
+    const meta = $('auditMeta');
+    try {
+      const r = await ksuExec(AUDIT_CMD);
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      const entries = [];
+      r.stdout.split(/\r?\n/).forEach((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        try {
+          const entry = JSON.parse(trimmed);
+          if (entry && typeof entry === 'object') entries.push(entry);
+        } catch (e) {
+          /* tail may start in the middle of a line */
+        }
+      });
+      auditEntries = entries;
+      renderAudit();
+    } catch (err) {
+      auditEntries = [];
+      currentAuditText = '';
+      pre.textContent = '读取审计日志失败：' + describeError(err);
+      meta.textContent = '读取审计日志失败：' + describeError(err);
+      meta.classList.add('error');
+    } finally {
+      auditBusy = false;
+      if (manual && btn) {
+        btn.disabled = false;
+        btn.textContent = label || '刷新';
+      }
+    }
+  }
+
+  function setAuditFilter(filter) {
+    if (!['all', 'ok', 'failed', 'root', 'chroot', 'txn'].includes(filter)) return;
+    auditFilter = filter;
+    document.querySelectorAll('.chip[data-audit-filter]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.auditFilter === filter);
+    });
+    renderAudit();
+  }
+
+  function disarmAuditClear() {
+    auditClearArmed = false;
+    auditClearArmTimer = null;
+    const btn = $('btnClearAudit');
+    if (!btn) return;
+    btn.textContent = '清空';
+    btn.classList.remove('danger-armed');
+    btn.disabled = false;
+  }
+
+  async function clearAudit() {
+    const btn = $('btnClearAudit');
+    if (!auditClearArmed) {
+      auditClearArmed = true;
+      btn.textContent = '再点一次清空';
+      btn.classList.add('danger-armed');
+      auditClearArmTimer = setTimeout(disarmAuditClear, 3000);
+      return;
+    }
+    if (auditClearArmTimer) {
+      clearTimeout(auditClearArmTimer);
+      auditClearArmTimer = null;
+    }
+    auditClearArmed = false;
+    btn.disabled = true;
+    btn.textContent = '清空中…';
+    btn.classList.remove('danger-armed');
+    try {
+      const r = await ksuExec(CLEAR_AUDIT_CMD);
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      toast('审计日志已清空');
+      await loadAudit(false);
+      await refreshStatus(false);
+    } catch (err) {
+      toast('清空失败：' + describeError(err));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '清空';
+    }
+  }
+
+  async function copyAudit() {
+    if (!currentAuditText) {
+      toast(auditEntries.length ? '当前筛选没有记录可复制' : '暂无审计记录可复制');
+      return;
+    }
+    const ok = await copyText(currentAuditText);
+    toast(ok ? '审计日志已复制' : '复制失败，请长按日志手动复制');
   }
 
   function init() {
@@ -1938,6 +2391,56 @@ echo "enabled=${value}"
       });
     });
 
+    $('auditMaxInput').addEventListener('input', () => {
+      auditMaxDirty = true;
+      updateAuditMaxDirtyFlag();
+    });
+    $('auditMaxInput').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        saveAuditMax();
+      } else if (ev.key === 'Escape') {
+        $('auditMaxInput').value = lastStatusAuditMax;
+        auditMaxDirty = false;
+        updateAuditMaxDirtyFlag();
+        $('auditMaxInput').blur();
+      }
+    });
+    document.querySelectorAll('.chip[data-audit-max]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const input = $('auditMaxInput');
+        input.value = btn.dataset.auditMax;
+        auditMaxDirty = true;
+        updateAuditMaxDirtyFlag();
+        input.focus();
+      });
+    });
+
+    $('auditRotInput').addEventListener('input', () => {
+      auditRotDirty = true;
+      updateAuditRotDirtyFlag();
+    });
+    $('auditRotInput').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        saveAuditRot();
+      } else if (ev.key === 'Escape') {
+        $('auditRotInput').value = lastStatusAuditRot;
+        auditRotDirty = false;
+        updateAuditRotDirtyFlag();
+        $('auditRotInput').blur();
+      }
+    });
+    document.querySelectorAll('.chip[data-audit-rot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const input = $('auditRotInput');
+        input.value = btn.dataset.auditRot;
+        auditRotDirty = true;
+        updateAuditRotDirtyFlag();
+        input.focus();
+      });
+    });
+
     $('btnRefresh').addEventListener('click', () => refreshStatus(true));
     $('btnRestart').addEventListener('click', restartWorker);
     $('btnTest').addEventListener('click', testChannel);
@@ -1947,11 +2450,20 @@ echo "enabled=${value}"
     $('btnSaveKeep').addEventListener('click', saveKeep);
     $('btnSaveDoneKeep').addEventListener('click', saveDoneKeep);
     $('btnSaveDoneMax').addEventListener('click', saveDoneMax);
+    $('btnSaveAuditMax').addEventListener('click', saveAuditMax);
+    $('btnSaveAuditRot').addEventListener('click', saveAuditRot);
     $('accelToggle').addEventListener('change', onAccelToggle);
+    $('auditFullToggle').addEventListener('change', onAuditFullToggle);
     $('logToggle').addEventListener('change', onLogToggle);
     $('btnLoadLog').addEventListener('click', () => loadLog(true));
     $('btnCopyLog').addEventListener('click', copyLog);
     $('btnClearLog').addEventListener('click', clearLog);
+    $('btnLoadAudit').addEventListener('click', () => loadAudit(true));
+    $('btnCopyAudit').addEventListener('click', copyAudit);
+    $('btnClearAudit').addEventListener('click', clearAudit);
+    document.querySelectorAll('.chip[data-audit-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => setAuditFilter(btn.dataset.auditFilter));
+    });
     $('btnLoadOverlay').addEventListener('click', () => loadOverlay(true));
     $('overlayList').addEventListener('click', onOverlayListClick);
     $('btnLoadTxn').addEventListener('click', () => loadTransactions(true));

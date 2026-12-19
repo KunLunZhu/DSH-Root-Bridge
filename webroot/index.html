@@ -17,7 +17,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=3.8.5">
+  <link rel="stylesheet" href="style.css?v=3.9.0">
 </head>
 <body>
   <div class="wrap">
@@ -35,7 +35,7 @@
           <h1 id="moduleTitle">DSH Root Bridge</h1>
           <p class="sub">排队执行 · 可验证 · 可回滚</p>
         </div>
-        <span class="badge" id="versionBadge">v3.8.5</span>
+        <span class="badge" id="versionBadge">v3.9.0</span>
       </div>
     </header>
 
@@ -81,8 +81,15 @@
             <span class="row-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3 5 13h5l-1 8 9-12h-6l1-6z"></path></svg>
             </span>
-            <span class="k">自动加速</span>
+            <span class="k">Chroot（app）</span>
             <span class="v" id="stChroot">—</span>
+          </div>
+          <div class="stat status-row">
+            <span class="row-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="10" rx="3"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3"></path></svg>
+            </span>
+            <span class="k">Chroot（root）</span>
+            <span class="v" id="stChrootRoot">—</span>
           </div>
           <div class="stat status-row">
             <span class="row-icon" aria-hidden="true">
@@ -106,6 +113,7 @@
             <span class="v" id="stOverlay">—</span>
           </div>
         </div>
+        <div class="meta warn" id="stChrootDetail" hidden></div>
         <div class="meta-stack">
           <div class="meta" id="stMeta" aria-live="polite">正在读取状态…</div>
           <div class="meta counts" id="stCounts" aria-live="polite"></div>
@@ -174,13 +182,14 @@
             <span class="dirty-flag" id="doneKeepDirty" hidden>未保存</span>
           </div>
           <div class="input-line">
-            <input id="doneKeepInput" type="number" min="20" max="500" step="1" inputmode="numeric" value="100">
+            <input id="doneKeepInput" type="number" min="20" max="2000" step="1" inputmode="numeric" value="100">
             <button class="btn soft" id="btnSaveDoneKeep" type="button">保存</button>
           </div>
           <div class="quick-row" aria-label="常用任务保留数量">
             <button class="chip" type="button" data-done-keep="50">50 条</button>
             <button class="chip" type="button" data-done-keep="100">100 条</button>
             <button class="chip" type="button" data-done-keep="200">200 条</button>
+            <button class="chip" type="button" data-done-keep="2000">2000 条</button>
           </div>
           <p class="hint">已完成的任务只保留最近这么多条，更早的会自动清理；被清掉的任务不能用 <code>dsh-root --status</code> 再查。</p>
         </div>
@@ -199,6 +208,48 @@
             <button class="chip" type="button" data-done-max="500">500 MB</button>
           </div>
           <p class="hint">超过占用上限时从最旧的任务开始清理；最近 5 条和 1 分钟内刚结束的任务会保留，避免正在取结果的任务被打断。</p>
+        </div>
+        <div class="setting">
+          <div class="label-row">
+            <label for="auditMaxInput">审计日志最多占用（KB）</label>
+            <span class="dirty-flag" id="auditMaxDirty" hidden>未保存</span>
+          </div>
+          <div class="input-line">
+            <input id="auditMaxInput" type="number" min="64" max="16384" step="1" inputmode="numeric" value="1024">
+            <button class="btn soft" id="btnSaveAuditMax" type="button">保存</button>
+          </div>
+          <div class="quick-row" aria-label="常用审计日志大小">
+            <button class="chip" type="button" data-audit-max="256">256 KB</button>
+            <button class="chip" type="button" data-audit-max="1024">1 MB</button>
+            <button class="chip" type="button" data-audit-max="4096">4 MB</button>
+          </div>
+          <p class="hint">审计日志记录每次 root / chroot / 事务任务的摘要，超过大小后会轮转成旧文件；清理任务记录不会动它。</p>
+        </div>
+        <div class="setting">
+          <div class="label-row">
+            <label for="auditRotInput">审计日志轮转保留（份）</label>
+            <span class="dirty-flag" id="auditRotDirty" hidden>未保存</span>
+          </div>
+          <div class="input-line">
+            <input id="auditRotInput" type="number" min="1" max="10" step="1" inputmode="numeric" value="3">
+            <button class="btn soft" id="btnSaveAuditRot" type="button">保存</button>
+          </div>
+          <div class="quick-row" aria-label="常用轮转份数">
+            <button class="chip" type="button" data-audit-rot="1">1 份</button>
+            <button class="chip" type="button" data-audit-rot="3">3 份</button>
+            <button class="chip" type="button" data-audit-rot="5">5 份</button>
+          </div>
+          <p class="hint">保留几份旧的审计日志；最旧的会被删掉，整体占用有上限。</p>
+        </div>
+        <div class="setting row-between">
+          <div>
+            <label for="auditFullToggle">审计记录完整命令</label>
+            <p class="hint">默认关闭：只记命令哈希和脱敏摘要。打开后会额外保存命令前 300 字节原文，可能包含密码、token 或私钥路径，分享日志前务必检查。</p>
+          </div>
+          <label class="switch" aria-label="审计完整命令开关">
+            <input id="auditFullToggle" type="checkbox">
+            <span class="slider"></span>
+          </label>
         </div>
         <div class="setting row-between">
           <div>
@@ -260,8 +311,39 @@
             <button class="btn ghost danger" id="btnClearLog" type="button">清空</button>
           </div>
         </div>
+        <p class="hint">只记录失败、超时等异常，开关在「设置」；可能包含命令输出和错误信息。审计日志是另一份长期摘要记录，清空这里不会影响它。</p>
         <div class="meta" id="logMeta" aria-live="polite"></div>
         <pre id="logPre" class="log" tabindex="0">暂无异常日志</pre>
+      </section>
+
+      <section class="card">
+        <div class="section-head">
+          <div class="section-title">
+            <span class="section-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 4h14v16H5z"></path>
+                <path d="M8 8h8"></path><path d="M8 12h8"></path><path d="M8 16h5"></path>
+              </svg>
+            </span>
+            <h2>审计日志</h2>
+          </div>
+          <div class="btn-row">
+            <button class="btn ghost" id="btnLoadAudit" type="button">刷新</button>
+            <button class="btn ghost" id="btnCopyAudit" type="button">复制</button>
+            <button class="btn ghost danger" id="btnClearAudit" type="button">清空</button>
+          </div>
+        </div>
+        <p class="hint">每次 root / chroot / 事务任务的摘要和结果。默认不记录环境变量、标准输入、文件内容和完整命令；只保留命令哈希与脱敏摘要。审计能追溯，但不防篡改。</p>
+        <div class="quick-row" role="group" aria-label="审计筛选">
+          <button class="chip active" type="button" data-audit-filter="all">全部</button>
+          <button class="chip" type="button" data-audit-filter="ok">成功</button>
+          <button class="chip" type="button" data-audit-filter="failed">失败</button>
+          <button class="chip" type="button" data-audit-filter="root">root</button>
+          <button class="chip" type="button" data-audit-filter="chroot">chroot</button>
+          <button class="chip" type="button" data-audit-filter="txn">事务</button>
+        </div>
+        <div class="meta" id="auditMeta" aria-live="polite"></div>
+        <pre id="auditPre" class="log" tabindex="0">暂无审计记录</pre>
       </section>
     </div>
 
@@ -401,7 +483,9 @@
             <div class="help-item"><b>root 通道</b><span>root 命令队列是否已经准备好。</span></div>
             <div class="help-item"><b>命令超时</b><span>root 命令开始执行后最多跑多长时间，超时会自动停止；排队等待不算在内。</span></div>
             <div class="help-item"><b>自动加速</b><span>装包、编译、跑测试这类重活会自动走更快的通道；看文件状态、看日志这类轻活和普通命令留在原来的地方。两边共用同一个 Ubuntu，文件不会分开。</span></div>
+            <div class="help-item"><b>Chroot（app）/ Chroot（root）</b><span>分别显示普通命令和装包用的受限 root 两种加速通道是否探活通过；root 通道失败只影响 apt / dpkg，不影响 app 模式。</span></div>
             <div class="help-item"><b>异常记录</b><span>失败、超时等任务会写进「日志」，可能包含敏感输出。</span></div>
+            <div class="help-item"><b>审计日志</b><span>每次特权任务都会留下摘要、哈希和结果，清理任务记录后仍可追溯；默认不记环境变量、标准输入和文件内容。模块本身给了 App UID root 权限，所以审计只能防遗忘、不能防篡改。</span></div>
             <div class="help-item"><b>暂存修改</b><span>用 <code>dsh-apply stage</code> 暂存的文件重启后生效；重启后 600 秒内需要确认，否则自动停用。</span></div>
             <div class="help-item"><b>最近改动</b><span><code>dsh-apply replace/delete</code> 的修改记录；已提交的可以尝试回滚。</span></div>
             <div class="help-item"><b>事务备份</b><span>默认自动保留最近 20 条已提交或已回滚的改动备份，更早的会清理；失败或未完成的备份会保留。可以在「设置」里改保留数量，也可以在「维护」里手动清理一次。</span></div>
@@ -472,6 +556,6 @@
     </button>
   </nav>
 
-  <script src="app.js?v=3.8.5"></script>
+  <script src="app.js?v=3.9.0"></script>
 </body>
 </html>

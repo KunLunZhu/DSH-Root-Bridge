@@ -25,10 +25,14 @@ QUEUE_CHROOT="$CHAN/queue-chroot"
 RUNNING="$CHAN/running"
 DONE="$CHAN/done"
 CHROOT_READY="$CHAN/chroot-ready"
+CHROOT_ROOT_READY="$CHAN/chroot-root-ready"
 ACCEL_MARKER="$CHAN/accel"
 TXN_BIN="$MODDIR/bin/dsh-txn"
 DONE_CLEAN="$MODDIR/bin/dsh-done-clean"
 LOG="$STATEDIR/worker.log"
+AUDIT_LOG="$STATEDIR/audit.log"
+PROBE_APP_REASON="$STATEDIR/chroot-probe-app.reason"
+PROBE_ROOT_REASON="$STATEDIR/chroot-probe-root.reason"
 CURRENT_PGID=""
 APP_GID=""
 APP_GROUPS=""
@@ -38,6 +42,16 @@ NL='
 JOB_FILE_LIMIT_KB=${DSH_ROOT_FILE_LIMIT_KB:-524288}
 MAX_OUTPUT_BYTES=${DSH_ROOT_MAX_OUTPUT_BYTES:-8388608}
 ERROR_LOG_LIMIT_BYTES=${DSH_ROOT_ERROR_LOG_BYTES:-262144}
+PROBE_APP_FAIL_LOGGED=0
+PROBE_ROOT_FAIL_LOGGED=0
+
+if [ -r "$MODDIR/bin/dsh-audit" ]; then
+  . "$MODDIR/bin/dsh-audit"
+else
+  audit_job() {
+    return 0
+  }
+fi
 
 mkdir -p "$STATEDIR" 2>/dev/null
 chmod 0700 "$STATEDIR" 2>/dev/null
@@ -189,7 +203,7 @@ install_prompt_plugin() {
   chown "$APP_UID:$APP_UID" "$ppp_dir" 2>/dev/null
   chcon_rootfs_paths "$ppp_dir"
   if [ "$ppp_force" = "1" ] || [ ! -f "$ppp_file" ] || \
-     ! grep -F -q 'dsh-root-bridge:v3.8.5:prompt' "$ppp_file" 2>/dev/null; then
+     ! grep -F -q 'dsh-root-bridge:v3.9.0:prompt' "$ppp_file" 2>/dev/null; then
     cp "$ppp_src" "$ppp_file.new.$$" 2>/dev/null &&
       chmod 0644 "$ppp_file.new.$$" &&
       chown "$APP_UID:$APP_UID" "$ppp_file.new.$$" 2>/dev/null &&
@@ -349,30 +363,198 @@ fix_rootfs_fake_links() {
     "$STATEDIR/fake-links.marker" >>"$LOG" 2>&1
 }
 
-probe_chroot() {
-  [ -d "$ROOTFS" ] || return 1
-  [ -f "$MODDIR/chroot-run.sh" ] || return 1
-  install_chroot_layout || return 1
-  fix_rootfs_fake_links
-  if /system/bin/sh "$MODDIR/chroot-run.sh" --probe "$ROOTFS" "$APP_UID" "$APP_GID" "$APP_GROUPS" \
-      >"$STATEDIR/chroot-probe.log" 2>&1; then
-    pc_tmp="$CHAN/.chroot-ready.$$"
-    if printf '1\n' > "$pc_tmp" 2>/dev/null &&
-       chmod 0644 "$pc_tmp" 2>/dev/null &&
-       mv -f "$pc_tmp" "$CHROOT_READY" 2>/dev/null; then
-      PROBE_FAIL_LOGGED=0
-      log_msg "chroot ready uid=$APP_UID groups=$APP_GROUPS"
-      install_accel_shims
-      return 0
-    fi
-    rm -f "$pc_tmp" 2>/dev/null
+rootfs_stamp() {
+  rfs_dev=$(stat -c %d "$ROOTFS" 2>/dev/null)
+  rfs_ino=$(stat -c %i "$ROOTFS" 2>/dev/null)
+  rfs_dpkg=$(stat -c %i "$ROOTFS/usr/bin/dpkg" 2>/dev/null)
+  printf '%s:%s:%s\n' "${rfs_dev:-0}" "${rfs_ino:-0}" "${rfs_dpkg:-0}"
+}
+
+chroot_marker_ok() {
+  cmo_file=$1
+  cmo_value=$(cat "$cmo_file" 2>/dev/null)
+  [ -n "$cmo_value" ] && [ "$cmo_value" = "1 $(rootfs_stamp)" ]
+}
+
+write_chroot_marker() {
+  wcm_file=$1
+  wcm_stamp=$2
+  wcm_tmp="$CHAN/.chroot-marker.$$"
+  if printf '1 %s\n' "$wcm_stamp" > "$wcm_tmp" 2>/dev/null &&
+     chmod 0644 "$wcm_tmp" 2>/dev/null &&
+     mv -f "$wcm_tmp" "$wcm_file" 2>/dev/null; then
+    return 0
   fi
-  rm -f "$CHROOT_READY" 2>/dev/null
-  if [ "${PROBE_FAIL_LOGGED:-0}" != 1 ]; then
-    PROBE_FAIL_LOGGED=1
-    log_msg "chroot probe failed; see $STATEDIR/chroot-probe.log"
+  rm -f "$wcm_tmp" 2>/dev/null
+  return 1
+}
+
+probe_prune_log() {
+  ppl_file="$STATEDIR/chroot-probe.log"
+  ppl_size=$(stat -c %s "$ppl_file" 2>/dev/null)
+  case "$ppl_size" in
+    ''|*[!0-9]*) ppl_size=0 ;;
+  esac
+  if [ "$ppl_size" -gt 16384 ]; then
+    ppl_tmp="$STATEDIR/.chroot-probe-log.$$"
+    tail -c 8192 "$ppl_file" > "$ppl_tmp" 2>/dev/null &&
+      mv -f "$ppl_tmp" "$ppl_file" 2>/dev/null
+    rm -f "$ppl_tmp" 2>/dev/null
+  fi
+  chmod 0600 "$ppl_file" 2>/dev/null
+}
+
+probe_log_line() {
+  pll_text=$1
+  {
+    printf '=== %s ===\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    printf '%s\n' "$pll_text"
+  } >> "$STATEDIR/chroot-probe.log" 2>/dev/null
+  probe_prune_log
+}
+
+probe_failure_reason() {
+  pfr_file=$1
+  pfr_line=$(grep -E 'dsh-(root-)?probe:' "$pfr_file" 2>/dev/null | tail -n 1)
+  [ -n "$pfr_line" ] || pfr_line=$(tail -n 3 "$pfr_file" 2>/dev/null | tr '\n' ' ')
+  pfr_line=$(printf '%s' "$pfr_line" | tr '\n\r\t' '   ' | cut -c1-240)
+  [ -n "$pfr_line" ] || pfr_line="probe failed without output"
+  printf '%s\n' "$pfr_line"
+}
+
+probe_chroot_prepare() {
+  [ -d "$ROOTFS" ] || {
+    probe_log_line "layout failed: rootfs missing: $ROOTFS"
+    return 1
+  }
+  [ -f "$MODDIR/chroot-run.sh" ] || {
+    probe_log_line "layout failed: chroot-run.sh missing"
+    return 1
+  }
+  if ! install_chroot_layout; then
+    probe_log_line "layout failed: accel-install.sh --layout-only failed"
+    return 1
+  fi
+  fix_rootfs_fake_links
+  return 0
+}
+
+probe_chroot_app() {
+  pca_stamp=$(rootfs_stamp)
+  pca_out="$STATEDIR/.chroot-probe.$$"
+  if [ ! -d "$ROOTFS" ]; then
+    pca_rc=126
+    printf 'dsh-probe: rootfs missing: %s\n' "$ROOTFS" > "$pca_out"
+  elif [ ! -f "$MODDIR/chroot-run.sh" ]; then
+    pca_rc=126
+    printf 'dsh-probe: chroot-run.sh missing\n' > "$pca_out"
+  elif /system/bin/sh "$MODDIR/chroot-run.sh" --probe "$ROOTFS" "$APP_UID" "$APP_GID" "$APP_GROUPS" \
+      >"$pca_out" 2>&1; then
+    pca_rc=0
+  else
+    pca_rc=$?
+  fi
+  pca_out_text=$(cat "$pca_out" 2>/dev/null)
+  probe_log_line "app probe rc=$pca_rc ${pca_out_text}"
+  if [ "$pca_rc" -eq 0 ] && write_chroot_marker "$CHROOT_READY" "$pca_stamp"; then
+    rm -f "$pca_out" "$PROBE_APP_REASON" 2>/dev/null
+    PROBE_APP_FAIL_LOGGED=0
+    log_msg "chroot ready app uid=$APP_UID groups=$APP_GROUPS"
+    install_accel_shims
+    return 0
+  fi
+  if [ "$pca_rc" -eq 0 ]; then
+    pca_reason="cannot write chroot-ready marker"
+  else
+    pca_reason=$(probe_failure_reason "$pca_out")
+  fi
+  rm -f "$CHROOT_READY" "$pca_out" 2>/dev/null
+  printf '%s\n' "$pca_reason" > "$PROBE_APP_REASON" 2>/dev/null
+  chmod 0600 "$PROBE_APP_REASON" 2>/dev/null
+  if [ "$PROBE_APP_FAIL_LOGGED" != 1 ]; then
+    PROBE_APP_FAIL_LOGGED=1
+    log_msg "chroot app probe failed: $pca_reason"
   fi
   return 1
+}
+
+probe_chroot_root() {
+  pcr_stamp=$(rootfs_stamp)
+  pcr_out="$STATEDIR/.chroot-probe-root.$$"
+  if [ ! -d "$ROOTFS" ]; then
+    pcr_rc=126
+    printf 'dsh-root-probe: rootfs missing: %s\n' "$ROOTFS" > "$pcr_out"
+  elif [ ! -f "$MODDIR/chroot-run.sh" ]; then
+    pcr_rc=126
+    printf 'dsh-root-probe: chroot-run.sh missing\n' > "$pcr_out"
+  elif /system/bin/sh "$MODDIR/chroot-run.sh" --probe-root "$ROOTFS" \
+      >"$pcr_out" 2>&1; then
+    pcr_rc=0
+  else
+    pcr_rc=$?
+  fi
+  pcr_out_text=$(cat "$pcr_out" 2>/dev/null)
+  probe_log_line "root probe rc=$pcr_rc ${pcr_out_text}"
+  if [ "$pcr_rc" -eq 0 ] && write_chroot_marker "$CHROOT_ROOT_READY" "$pcr_stamp"; then
+    rm -f "$pcr_out" "$PROBE_ROOT_REASON" 2>/dev/null
+    PROBE_ROOT_FAIL_LOGGED=0
+    log_msg "chroot ready root (restricted uid=0)"
+    return 0
+  fi
+  if [ "$pcr_rc" -eq 0 ]; then
+    pcr_reason="cannot write chroot-root-ready marker"
+  else
+    pcr_reason=$(probe_failure_reason "$pcr_out")
+  fi
+  rm -f "$CHROOT_ROOT_READY" "$pcr_out" 2>/dev/null
+  printf '%s\n' "$pcr_reason" > "$PROBE_ROOT_REASON" 2>/dev/null
+  chmod 0600 "$PROBE_ROOT_REASON" 2>/dev/null
+  if [ "$PROBE_ROOT_FAIL_LOGGED" != 1 ]; then
+    PROBE_ROOT_FAIL_LOGGED=1
+    log_msg "chroot root probe failed: $pcr_reason"
+  fi
+  return 1
+}
+
+probe_fail_both() {
+  pfb_reason=$1
+  rm -f "$CHROOT_READY" "$CHROOT_ROOT_READY" 2>/dev/null
+  printf '%s\n' "$pfb_reason" > "$PROBE_APP_REASON" 2>/dev/null
+  printf '%s\n' "$pfb_reason" > "$PROBE_ROOT_REASON" 2>/dev/null
+  chmod 0600 "$PROBE_APP_REASON" "$PROBE_ROOT_REASON" 2>/dev/null
+  if [ "$PROBE_APP_FAIL_LOGGED" != 1 ] || [ "$PROBE_ROOT_FAIL_LOGGED" != 1 ]; then
+    PROBE_APP_FAIL_LOGGED=1
+    PROBE_ROOT_FAIL_LOGGED=1
+    log_msg "chroot probe failed: $pfb_reason"
+  fi
+}
+
+probe_chroot() {
+  if ! probe_chroot_prepare; then
+    probe_fail_both "chroot layout preparation failed; see $STATEDIR/chroot-probe.log"
+    return 1
+  fi
+  probe_chroot_app
+  probe_chroot_root
+  return 0
+}
+
+maintain_chroot_ready() {
+  mcr_need_app=0
+  mcr_need_root=0
+  chroot_marker_ok "$CHROOT_READY" || mcr_need_app=1
+  chroot_marker_ok "$CHROOT_ROOT_READY" || mcr_need_root=1
+  if [ "$mcr_need_app" = 0 ] && [ "$mcr_need_root" = 0 ]; then
+    install_accel_shims
+    return 0
+  fi
+  if ! probe_chroot_prepare; then
+    probe_fail_both "chroot layout preparation failed; see $STATEDIR/chroot-probe.log"
+    return 1
+  fi
+  [ "$mcr_need_app" = 1 ] && probe_chroot_app
+  [ "$mcr_need_root" = 1 ] && probe_chroot_root
+  return 0
 }
 
 cleanup_chroot_owner() {
@@ -413,6 +595,7 @@ move_to_done() {
   mv_done_id=${mv_done_src##*/}
   if [ -d "$DONE/$mv_done_id" ]; then
     log_msg "duplicate done id $mv_done_id; discarding stale job"
+    audit_job "$mv_done_src" 126 "not_executed" "duplicate_job" 0 0 0 0 1
     rm -rf "$mv_done_src" 2>/dev/null
     return 1
   fi
@@ -430,6 +613,7 @@ recover_stale() {
       esac
       printf '%s\n' "126" > "$job/rc"
       printf '%s\n' "dsh-root: worker restarted before execution; job was not run" >> "$job/stderr"
+      audit_job "$job" 126 "not_executed" "worker_restart_queued" 0 0 0 1 1
       append_error_log "worker_restart_queued" "$job" "126"
       move_to_done "$job"
     done
@@ -456,6 +640,7 @@ recover_stale() {
     fi
     printf '%s\n' "125" > "$job/rc"
     printf '%s\n' "dsh-root: worker restarted while this job was running; state is unknown" >> "$job/stderr"
+    audit_job "$job" 125 "unknown" "worker_restart_running" 0 0 0 1 0
     append_error_log "worker_restart_running" "$job" "125"
     move_to_done "$job"
   done
@@ -470,8 +655,11 @@ finish_bad_job() {
   bad_job=$1
   bad_rc=$2
   bad_msg=$3
+  bad_status=${4:-invalid}
+  bad_reason=${5:-invalid_job}
   printf '%s\n' "$bad_rc" > "$bad_job/rc"
   printf '%s\n' "$bad_msg" >> "$bad_job/stderr"
+  audit_job "$bad_job" "$bad_rc" "$bad_status" "$bad_reason" 0 0 0 0 0
   append_error_log "invalid_job" "$bad_job" "$bad_rc"
   mv "$bad_job" "$DONE/${bad_job##*/}" 2>/dev/null || rm -rf "$bad_job"
 }
@@ -559,6 +747,7 @@ run_job() {
   if [ "$deadline" -le "$now" ]; then
     printf '%s\n' "124" > "$jobdir/rc"
     printf '%s\n' "dsh-root: deadline passed while queued; job was not executed" >> "$jobdir/stderr"
+    audit_job "$jobdir" 124 "not_executed" "expired_before_start" 0 0 0 0 1
     append_error_log "expired_before_start" "$jobdir" "124"
     move_to_done "$jobdir"
     return
@@ -608,6 +797,12 @@ run_job() {
           return
           ;;
       esac
+      if [ "$chroot_mode" = "root" ] && ! chroot_marker_ok "$CHROOT_ROOT_READY"; then
+        finish_bad_job "$jobdir" 126 \
+          "dsh-chroot: root 模式探活未通过，拒绝执行 root chroot 任务（查看模块 WebUI 或 /data/adb/dsh-ksu-bridge/chroot-probe.log）" \
+          failed root_not_ready
+        return
+      fi
       ;;
     *)
       finish_bad_job "$jobdir" 2 "dsh-root: invalid job kind"
@@ -710,6 +905,22 @@ run_job() {
 
   printf '%s\n' "$(date +%s)" > "$jobdir/ended"
   printf '%s\n' "$rc" > "$jobdir/rc"
+  audit_status=ok
+  audit_reason=""
+  if [ "$timed_out" = "1" ]; then
+    audit_status=failed
+    audit_reason=timeout
+  elif [ "$output_limited" = "1" ]; then
+    audit_status=failed
+    audit_reason=output_limit
+  elif [ "$rc" -ne 0 ]; then
+    audit_status=failed
+    audit_reason=exit
+  elif [ "$output_truncated" = "1" ]; then
+    audit_reason=output_truncated
+  fi
+  audit_job "$jobdir" "$rc" "$audit_status" "$audit_reason" \
+    "$timed_out" "$output_limited" "$output_truncated" 0 0
   log_msg "end job=$id rc=$rc"
   if [ "$rc" -ne 0 ] || [ "$output_limited" = "1" ] || [ "$output_truncated" = "1" ]; then
     if [ "$timed_out" = "1" ]; then
@@ -753,12 +964,7 @@ while true; do
     if [ -z "$APP_GROUPS" ]; then
       detect_app_groups
     fi
-    if [ ! -f "$CHROOT_READY" ]; then
-      install_chroot_layout
-      probe_chroot
-    else
-      install_accel_shims
-    fi
+    maintain_chroot_ready
   fi
   if [ $((loop_count % 300)) -eq 0 ]; then
     clean_done_jobs
@@ -793,6 +999,7 @@ while true; do
   id=${next_job##*/}
   if [ -d "$DONE/$id" ]; then
     log_msg "discarding duplicate job=$id"
+    audit_job "$next_job" 126 "not_executed" "duplicate_job" 0 0 0 0 1
     rm -rf "$next_job" 2>/dev/null
     continue
   fi

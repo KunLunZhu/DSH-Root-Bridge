@@ -20,18 +20,6 @@ if [ "${DSH_CHROOT_ACTIVE:-}" = 1 ]; then
   echo "dsh-chroot: 已经在 chroot 任务中，不能再次调度" >&2
   exit 126
 fi
-if [ ! -d "$dsh_channel" ] || ! dsh_ready; then
-  echo "dsh-chroot: root bridge is not ready ($dsh_channel)" >&2
-  exit 126
-fi
-if ! dsh_chroot_ready; then
-  echo "dsh-chroot: chroot 队列尚未就绪（请重启 DSH Go 或查看模块 WebUI 状态）" >&2
-  exit 126
-fi
-if [ ! -f "$dsh_channel/chroot-ready" ]; then
-  echo "dsh-chroot: chroot 加速尚未就绪（可查看模块 WebUI 状态）" >&2
-  exit 126
-fi
 
 as_root=0
 exec_mode=0
@@ -84,6 +72,24 @@ nl='
 case "$cwd" in
   *"$nl"*) echo "dsh-chroot: cwd must not contain a newline" >&2; exit 2 ;;
 esac
+
+if [ ! -d "$dsh_channel" ] || ! dsh_ready; then
+  echo "dsh-chroot: root bridge is not ready ($dsh_channel)" >&2
+  exit 126
+fi
+if ! dsh_chroot_ready; then
+  echo "dsh-chroot: chroot 队列尚未就绪（请重启 DSH Go 或查看模块 WebUI 状态）" >&2
+  exit 126
+fi
+if [ "$as_root" = 1 ]; then
+  if ! dsh_chroot_root_ready; then
+    echo "dsh-chroot: root 模式 chroot 尚未就绪（root 探活未通过，详见模块 WebUI 或 /data/adb/dsh-ksu-bridge/chroot-probe.log）；app 模式的 chroot 仍可使用" >&2
+    exit 126
+  fi
+elif ! dsh_chroot_app_ready; then
+  echo "dsh-chroot: chroot 加速尚未就绪（可查看模块 WebUI 状态）" >&2
+  exit 126
+fi
 
 timeout=${DSH_CHROOT_TIMEOUT:-${DSH_ROOT_TIMEOUT:-3600}}
 case "$timeout" in
