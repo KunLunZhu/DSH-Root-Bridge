@@ -17,24 +17,20 @@ Author: KunLunZhu (渣男) · Current version: v3.9.0
 
 ### First, peace of mind: reliable and safe
 
-| What you might worry about | How the module protects you |
-| --- | --- |
-| Multiple root commands fighting over the same files | 🔒 **Single-worker queue**: root, chroot, and transaction jobs always run one at a time; root goes first, but never concurrently |
-| Package installs getting too much root power and touching sensitive host areas | 🧱 **Restricted root**: `apt` / `dpkg` keep only the small set of capabilities they need; a private mount environment with no host `/proc`, `/sys`, or `/sdcard`; file ownership and SELinux context are restored afterwards |
-| A command hanging or leaving stray processes | ⏱️ **Timeout cleanup**: the timer starts only when a job actually runs, not while queued; on timeout it sends TERM first, then KILLs the whole process group |
-| Jobs silently re-running after a reboot and applying half an operation twice | ♻️ **Restart handling**: queued jobs are marked “not executed”, interrupted jobs “state unknown”, and nothing is automatically re-run |
-| Power loss or failure halfway through editing a system file | 🛡️ **Bad edits roll back**: automatic backup, verified atomic replacement, automatic recovery, and rollback by transaction ID; read-only files can be staged for the next boot with boot protection |
-| Hidden network access or forced upgrades | 🚫 **Local-first**: all logic runs on-device; module scripts do not access the network; updates only prompt you and are applied by you in SukiSU |
-| Nothing to check later, or logs leaking sensitive data | 🕵️ **Traceable, with boundaries**: every root / chroot / transaction job goes to the audit log and survives task-record cleanup; by default only a command hash and redacted summary are stored — no environment variables, stdin, or file contents; full commands require opting in |
+- 🔒 **Single-worker queue, no concurrent writes**: root, chroot, and transaction jobs always run one at a time; root goes first, but they never touch files at the same moment.
+- 🧱 **Restricted root, only the power it needs**: `apt` / `dpkg` keep only the small set of capabilities they need; a private mount environment with no host `/proc`, `/sys`, or `/sdcard`; file ownership and SELinux context are restored afterwards.
+- ⏱️ **Timeout cleanup, no stray processes**: the timer starts only when a job actually runs, not while queued; on timeout it sends TERM first, then KILLs the whole process group.
+- ♻️ **Restart handling, no silent re-runs**: queued jobs are marked “not executed”, interrupted jobs “state unknown”, and nothing is automatically re-run.
+- 🛡️ **Bad edits roll back, even on read-only partitions**: automatic backup, verified atomic replacement, automatic recovery, and rollback by transaction ID; read-only files can be staged for the next boot with boot protection.
+- 🚫 **Local-first, no hidden network access or forced upgrades**: all logic runs on-device; module scripts do not access the network; updates only prompt you and are applied by you in SukiSU.
+- 🕵️ **Traceable, with boundaries**: every root / chroot / transaction job goes to the audit log and survives task-record cleanup; by default only a command hash and redacted summary are stored — no environment variables, stdin, or file contents; full commands require opting in.
 
 ### Then the nice part: smooth and fast
 
-| Strength | What you get |
-| --- | --- |
-| 👑 **Real root** | Inspect the system, install APKs, and edit system files without detours |
-| ⚡ **Heavy work on the fast lane** | Package installs, builds, and tests go to chroot automatically; ordinary commands and interactive terminals stay on proot |
-| 🖥️ **Web console** | Status, logs, changes, transactions, and audit in one page; test the root bridge, restart the service, and copy diagnostics |
-| 🧹 **Stays lean** | Transaction backups, task records, and audit logs all have retention limits and rotation; defaults are adjustable |
+- 👑 **Real root**: inspect the system, install APKs, and edit system files without detours.
+- ⚡ **Heavy work on the fast lane**: package installs, builds, and tests go to chroot automatically; ordinary commands and interactive terminals stay on proot.
+- 🖥️ **Web console**: status, logs, changes, transactions, and audit in one page; test the root bridge, restart the service, and copy diagnostics.
+- 🧹 **Stays lean**: transaction backups, task records, and audit logs all have retention limits and rotation; defaults are adjustable.
 
 ## What it helps you do
 
@@ -122,23 +118,21 @@ How much faster a command runs depends on the command and the device; the module
 
 Many people are not afraid of root itself; they are afraid of breaking something. This module closes the most dangerous gaps in advance:
 
-| What you might worry about | How it protects you |
-| --- | --- |
-| Two root commands running at once | Root commands and automatic chroot jobs use two queues, but a single background worker still executes them one at a time; root commands are checked first, never concurrently |
-| A command hanging, heating up the phone, or leaving stray processes | Root jobs do not spend their execution timeout while queued; the timer starts when they actually run. Timeout sends TERM first, then KILLs the whole process group |
-| A pending job silently running again after a reboot | Pending jobs are marked “not executed”; interrupted running jobs are marked “state unknown”; nothing is automatically re-run |
-| Power loss or failure halfway through editing a system file | The original is backed up first; new content is written to a temporary file and permissions, owner, and SELinux label are checked before an atomic replacement, then verified again; if something goes wrong, the backup is restored |
-| You want to undo a change | Replace/delete operations leave a transaction record that can be rolled back by transaction ID (TXID); recent records are visible in the WebUI |
-| A read-only system partition change prevents booting | Changes can be staged for the next boot, with individual rollback; if boot does not complete within 600 seconds, the whole staged set is disabled next time |
-| Old transaction backups piling up | Only the latest 20 committed or rolled-back backups are kept by default; failed or unfinished backups are retained. The limit is configurable and the Maintenance page has a manual cleanup button |
-| Completed task records piling up | Keep the latest 100 and at most 200 MB by default, deleting from the oldest end; the newest five and anything finished in the last minute are kept |
-| The assistant does not know root is available | A short prompt is injected into new conversations, explaining `dsh-root`, `dsh-apply`, and `dsh-run` |
-| Heavy commands are slow in proot | The scheduler sends common package installs, builds, and tests to chroot while light commands stay on proot |
-| You cannot tell what the background service is doing | A built-in web console shows status, tests, restart, logs, staged changes, and transaction rollback |
-| Fear of hidden network access or forced upgrades | All logic is local; module scripts do not access the network; updates only prompt you and are applied by you |
-| One noisy command filling storage | Command output has a size cap (8 MiB per output stream by default); file edits are capped at 128 MiB; jobs stop with a clear error when exceeded |
-| Exceptions going unnoticed | Optional error logging records failed, timed-out, output-limited, or interrupted jobs and shows them in the WebUI |
-| Wanting to know what ran before | The audit log records the summary, hash, and result of every root / chroot / transaction job; it stays after task records are cleaned and supports filtering and copy |
+- **Two root commands fighting over the same files?** Root commands and automatic chroot jobs use two queues, but a single background worker still executes them one at a time; root commands go first, never concurrently.
+- **A command hanging, heating up the phone, or leaving stray processes?** Queued jobs do not spend their execution timeout; the timer starts when they actually run. Timeout sends TERM first, then KILLs the whole process group.
+- **A pending job silently running again after a reboot?** Pending jobs are marked “not executed”; interrupted running jobs are marked “state unknown”; nothing is automatically re-run.
+- **Power loss or failure halfway through editing a system file?** The original is backed up first; new content is written to a temporary file and permissions, owner, and SELinux label are checked before an atomic replacement, then verified again; if something goes wrong, the backup is restored.
+- **You want to undo a change?** Replace/delete operations leave a transaction record that can be rolled back by transaction ID (TXID); recent records are visible in the WebUI.
+- **A read-only system partition change prevents booting?** Changes can be staged for the next boot, with individual rollback; if boot does not complete within 600 seconds, the whole staged set is disabled next time.
+- **Old transaction backups piling up?** Only the latest 20 committed or rolled-back backups are kept by default; failed or unfinished backups are retained. The limit is configurable and the Maintenance page has a manual cleanup button.
+- **Completed task records piling up?** Keep the latest 100 and at most 200 MB by default, deleting from the oldest end; the newest five and anything finished in the last minute are kept.
+- **The assistant does not know root is available?** A short prompt is injected into new conversations, explaining `dsh-root`, `dsh-apply`, and `dsh-run`.
+- **Heavy commands are slow in proot?** The scheduler sends common package installs, builds, and tests to chroot while light commands stay on proot.
+- **You cannot tell what the background service is doing?** A built-in web console shows status, tests, restart, logs, staged changes, and transaction rollback.
+- **Fear of hidden network access or forced upgrades?** All logic is local; module scripts do not access the network; updates only prompt you and are applied by you.
+- **One noisy command filling storage?** Command output has a size cap (8 MiB per output stream by default); file edits are capped at 128 MiB; jobs stop with a clear error when exceeded.
+- **Exceptions going unnoticed?** Optional error logging records failed, timed-out, output-limited, or interrupted jobs and shows them in the WebUI.
+- **Wanting to know what ran before?** The audit log records the summary, hash, and result of every root / chroot / transaction job; it stays after task records are cleaned and supports filtering and copy.
 
 A plain root shell can also run commands. What this module adds is discipline around the riskiest parts: **queuing, time limits, backups, verification, rollback, and visibility**.
 
