@@ -11,26 +11,26 @@ Author: KunLunZhu (渣男) · Current version: v3.9.0
 
 > **v3.9.0 update:** Two things that used to be invisible now show up: the root-mode chroot used by `apt` / `dpkg` has its own health probe, and a privileged task now leaves a long-term audit summary that survives task-record cleanup.
 
-## Why it stands out
+## Why it stands out: one diagram
 
 > With root, what matters most is not flashy features — it is **reliability** and **safety**.
 
-### First, peace of mind: reliable and safe
+```mermaid
+flowchart LR
+    M(["DSH Root Bridge<br/>real root for DSH GO"])
+    M --> R["🛡️ Reliable: no surprises<br/>single-worker queue · timeout cleanup<br/>no silent re-runs · bad edits roll back"]
+    M --> S["🔒 Safe: least privilege<br/>restricted root · private mounts · no host dirs<br/>ownership/SELinux restored · local-only"]
+    M --> F["⚡ Fast: heavy work on the fast lane<br/>installs / builds / tests use chroot<br/>light commands and terminals stay on proot"]
+    M --> V["🕵️ Visible: always traceable<br/>web console for status / logs / transactions<br/>audit log, redacted by default"]
+```
 
-- 🔒 **Single-worker queue, no concurrent writes**: root, chroot, and transaction jobs always run one at a time; root goes first, but they never touch files at the same moment.
-- 🧱 **Restricted root, only the power it needs**: `apt` / `dpkg` keep only the small set of capabilities they need; a private mount environment with no host `/proc`, `/sys`, or `/sdcard`; file ownership and SELinux context are restored afterwards.
-- ⏱️ **Timeout cleanup, no stray processes**: the timer starts only when a job actually runs, not while queued; on timeout it sends TERM first, then KILLs the whole process group.
-- ♻️ **Restart handling, no silent re-runs**: queued jobs are marked “not executed”, interrupted jobs “state unknown”, and nothing is automatically re-run.
-- 🛡️ **Bad edits roll back, even on read-only partitions**: automatic backup, verified atomic replacement, automatic recovery, and rollback by transaction ID; read-only files can be staged for the next boot with boot protection.
-- 🚫 **Local-first, no hidden network access or forced upgrades**: all logic runs on-device; module scripts do not access the network; updates only prompt you and are applied by you in SukiSU.
-- 🕵️ **Traceable, with boundaries**: every root / chroot / transaction job goes to the audit log and survives task-record cleanup; by default only a command hash and redacted summary are stored — no environment variables, stdin, or file contents; full commands require opting in.
+### How to read it
 
-### Then the nice part: smooth and fast
-
-- 👑 **Real root**: inspect the system, install APKs, and edit system files without detours.
-- ⚡ **Heavy work on the fast lane**: package installs, builds, and tests go to chroot automatically; ordinary commands and interactive terminals stay on proot.
-- 🖥️ **Web console**: status, logs, changes, transactions, and audit in one page; test the root bridge, restart the service, and copy diagnostics.
-- 🧹 **Stays lean**: transaction backups, task records, and audit logs all have retention limits and rotation; defaults are adjustable.
+- **🛡️ Reliable (no surprises)**: all root / chroot / transaction jobs form one queue and run one at a time, so they never fight over files; queue time does not count against the timeout, and a timeout kills the whole process group; after a reboot, queued jobs are marked “not executed” and interrupted jobs “state unknown” — nothing is automatically re-run; system files are backed up, verified after replacement, and recovered on failure, with rollback by transaction ID. Read-only files can be staged for the next boot, and a bad boot automatically disables the staged set.
+- **🔒 Safe (least privilege)**: the package-install root channel keeps only the few capabilities `apt` / `dpkg` need and cannot mount, trace processes, or re-chroot; root mode uses a private mount environment without the host’s `/proc`, `/sys`, or `/sdcard`; file ownership and SELinux context are restored afterwards. All logic runs on-device, scripts do not access the network, and updates only prompt you for confirmation in SukiSU.
+- **⚡ Fast (heavy work on the fast lane)**: package installs, builds, and tests automatically go to chroot; ordinary commands, interactive terminals, and read-only operations stay on proot without paying a pointless switch cost; use `dsh-run` / `dsh-chroot` when you want manual control. Root commands wait while a long chroot job runs — a deliberate trade-off to guarantee no concurrency.
+- **🕵️ Visible (always traceable)**: the web console shows status, logs, changes, and transactions, and lets you test the root bridge, restart the service, and copy diagnostics; every root / chroot / transaction job goes to the audit log and survives task-record cleanup; by default only a command hash and redacted summary are stored — no environment variables, stdin, or file contents; full commands require opting in. The audit log supports traceability, not tamper prevention, and the submission source is self-reported.
+- **👑 The foundation is real root**: `dsh-root` runs Android root commands, and `dsh-apply` edits system files or stages read-only files; install APKs, inspect the system, and change configuration without detours.
 
 ## What it helps you do
 
