@@ -11,26 +11,29 @@ Author: KunLunZhu (渣男) · Current version: v3.9.0
 
 > **v3.9.0 update:** Two things that used to be invisible now show up: the root-mode chroot used by `apt` / `dpkg` has its own health probe, and a privileged task now leaves a long-term audit summary that survives task-record cleanup.
 
-## Why it stands out: one diagram
+## Why it stands out
 
 > With root, what matters most is not flashy features — it is **reliability** and **safety**.
 
-```mermaid
-flowchart LR
-    M(["DSH Root Bridge<br/>real root for DSH GO"])
-    M --> R["🛡️ Reliable: no surprises<br/>single-worker queue · timeout cleanup<br/>no silent re-runs · bad edits roll back"]
-    M --> S["🔒 Safe: least privilege<br/>restricted root · private mounts · no host dirs<br/>ownership/SELinux restored · local-only"]
-    M --> F["⚡ Fast: heavy work on the fast lane<br/>installs / builds / tests use chroot<br/>light commands and terminals stay on proot"]
-    M --> V["🕵️ Visible: always traceable<br/>web console for status / logs / transactions<br/>audit log, redacted by default"]
-```
+### First, peace of mind: reliable and safe
 
-### How to read it
+| Strength | What it gives you |
+| --- | --- |
+| Concurrency | 🔒 **Single-worker queue**: root, chroot, and transaction jobs run one at a time, never concurrently; root goes first |
+| Permissions | 🧱 **Restricted root**: `apt` / `dpkg` keep only the few capabilities they need; private mounts with no host `/proc`, `/sys`, or `/sdcard`; ownership and SELinux restored afterwards |
+| Fallback | ⏱️ The timer starts only when a job runs; on timeout TERM then KILL the whole process group; after a reboot queued jobs are “not executed”, interrupted jobs “state unknown”, and nothing auto-re-runs |
+| Rollback | 🛡️ Backup before edits, verify after replacement, recover on failure, roll back by transaction ID; read-only files can be staged for the next boot with boot protection |
+| Network | 🚫 All logic is local; module scripts never access the network; updates only prompt you for confirmation in SukiSU |
+| Audit | 🕵️ Every root / chroot / transaction job goes to the audit log and survives task-record cleanup; by default only a hash and redacted summary are stored, without environment variables, stdin, or file contents; full commands need opting in |
 
-- **🛡️ Reliable (no surprises)**: all root / chroot / transaction jobs form one queue and run one at a time, so they never fight over files; queue time does not count against the timeout, and a timeout kills the whole process group; after a reboot, queued jobs are marked “not executed” and interrupted jobs “state unknown” — nothing is automatically re-run; system files are backed up, verified after replacement, and recovered on failure, with rollback by transaction ID. Read-only files can be staged for the next boot, and a bad boot automatically disables the staged set.
-- **🔒 Safe (least privilege)**: the package-install root channel keeps only the few capabilities `apt` / `dpkg` need and cannot mount, trace processes, or re-chroot; root mode uses a private mount environment without the host’s `/proc`, `/sys`, or `/sdcard`; file ownership and SELinux context are restored afterwards. All logic runs on-device, scripts do not access the network, and updates only prompt you for confirmation in SukiSU.
-- **⚡ Fast (heavy work on the fast lane)**: package installs, builds, and tests automatically go to chroot; ordinary commands, interactive terminals, and read-only operations stay on proot without paying a pointless switch cost; use `dsh-run` / `dsh-chroot` when you want manual control. Root commands wait while a long chroot job runs — a deliberate trade-off to guarantee no concurrency.
-- **🕵️ Visible (always traceable)**: the web console shows status, logs, changes, and transactions, and lets you test the root bridge, restart the service, and copy diagnostics; every root / chroot / transaction job goes to the audit log and survives task-record cleanup; by default only a command hash and redacted summary are stored — no environment variables, stdin, or file contents; full commands require opting in. The audit log supports traceability, not tamper prevention, and the submission source is self-reported.
-- **👑 The foundation is real root**: `dsh-root` runs Android root commands, and `dsh-apply` edits system files or stages read-only files; install APKs, inspect the system, and change configuration without detours.
+### Then the nice part: smooth and fast
+
+| Strength | What it gives you |
+| --- | --- |
+| Real root | 👑 Inspect the system, install APKs, and edit system files without detours |
+| Acceleration | ⚡ Package installs, builds, and tests automatically go to chroot; ordinary commands and terminals stay on proot |
+| Console | 🖥️ Web console for status, logs, changes, and transactions; test the root bridge, restart the service, copy diagnostics |
+| Lean | 🧹 Transaction backups, task records, and audit logs all have retention limits and rotation, with automatic cleanup and adjustable defaults |
 
 ## What it helps you do
 
@@ -118,21 +121,23 @@ How much faster a command runs depends on the command and the device; the module
 
 Many people are not afraid of root itself; they are afraid of breaking something. This module closes the most dangerous gaps in advance:
 
-- **Two root commands fighting over the same files?** Root commands and automatic chroot jobs use two queues, but a single background worker still executes them one at a time; root commands go first, never concurrently.
-- **A command hanging, heating up the phone, or leaving stray processes?** Queued jobs do not spend their execution timeout; the timer starts when they actually run. Timeout sends TERM first, then KILLs the whole process group.
-- **A pending job silently running again after a reboot?** Pending jobs are marked “not executed”; interrupted running jobs are marked “state unknown”; nothing is automatically re-run.
-- **Power loss or failure halfway through editing a system file?** The original is backed up first; new content is written to a temporary file and permissions, owner, and SELinux label are checked before an atomic replacement, then verified again; if something goes wrong, the backup is restored.
-- **You want to undo a change?** Replace/delete operations leave a transaction record that can be rolled back by transaction ID (TXID); recent records are visible in the WebUI.
-- **A read-only system partition change prevents booting?** Changes can be staged for the next boot, with individual rollback; if boot does not complete within 600 seconds, the whole staged set is disabled next time.
-- **Old transaction backups piling up?** Only the latest 20 committed or rolled-back backups are kept by default; failed or unfinished backups are retained. The limit is configurable and the Maintenance page has a manual cleanup button.
-- **Completed task records piling up?** Keep the latest 100 and at most 200 MB by default, deleting from the oldest end; the newest five and anything finished in the last minute are kept.
-- **The assistant does not know root is available?** A short prompt is injected into new conversations, explaining `dsh-root`, `dsh-apply`, and `dsh-run`.
-- **Heavy commands are slow in proot?** The scheduler sends common package installs, builds, and tests to chroot while light commands stay on proot.
-- **You cannot tell what the background service is doing?** A built-in web console shows status, tests, restart, logs, staged changes, and transaction rollback.
-- **Fear of hidden network access or forced upgrades?** All logic is local; module scripts do not access the network; updates only prompt you and are applied by you.
-- **One noisy command filling storage?** Command output has a size cap (8 MiB per output stream by default); file edits are capped at 128 MiB; jobs stop with a clear error when exceeded.
-- **Exceptions going unnoticed?** Optional error logging records failed, timed-out, output-limited, or interrupted jobs and shows them in the WebUI.
-- **Wanting to know what ran before?** The audit log records the summary, hash, and result of every root / chroot / transaction job; it stays after task records are cleaned and supports filtering and copy.
+| Concern | How it protects you |
+| --- | --- |
+| Concurrency | Two root commands fighting over the same files? No. Root commands and automatic chroot jobs use two queues, but a single background worker runs them one at a time; root goes first, never concurrently |
+| Hangs | A command hanging, heating up the phone, or leaving stray processes? Queued jobs do not spend their timeout; the timer starts when they actually run, and timeout sends TERM then KILLs the whole process group |
+| Reboot | A pending job silently running again after a reboot? Queued jobs are marked “not executed”, interrupted jobs “state unknown”, and nothing is automatically re-run |
+| Power loss | Failure or power loss halfway through editing a system file? The original is backed up first; the new content is written to a temporary file and permissions, owner, and SELinux label are checked before an atomic replacement, then verified again; if anything goes wrong, the backup is restored |
+| Undo | Want to undo a change? Replace/delete operations leave a transaction record that can be rolled back by transaction ID (TXID); recent records are visible in the WebUI |
+| Read-only | A read-only system partition change prevents booting? Changes can be staged for the next boot with individual rollback; if boot does not complete within 600 seconds, the whole staged set is disabled next time |
+| Backups | Old transaction backups piling up? Only the latest 20 committed or rolled-back backups are kept by default; failed or unfinished backups are retained. The limit is configurable and the Maintenance page has a manual cleanup button |
+| Records | Completed task records piling up? Keep the latest 100 and at most 200 MB by default, deleting from the oldest end; the newest five and anything finished in the last minute are kept |
+| Prompt | The assistant does not know root is available? A short prompt is injected into new conversations, explaining `dsh-root`, `dsh-apply`, and `dsh-run` |
+| Heavy work | Heavy commands are slow in proot? The scheduler sends common package installs, builds, and tests to chroot while light commands stay on proot |
+| Background | Cannot tell what the background service is doing? A built-in web console shows status, tests, restart, logs, staged changes, and transaction rollback |
+| Network | Hidden network access or forced upgrades? All logic is local; module scripts do not access the network; updates only prompt you and are applied by you |
+| Output | One noisy command filling storage? Command output has a size cap (8 MiB per output stream by default); file edits are capped at 128 MiB; jobs stop with a clear error when exceeded |
+| Errors | Exceptions going unnoticed? Optional error logging records failed, timed-out, output-limited, or interrupted jobs and shows them in the WebUI |
+| History | Want to know what ran before? The audit log records the summary, hash, and result of every root / chroot / transaction job; it stays after task records are cleaned and supports filtering and copy |
 
 A plain root shell can also run commands. What this module adds is discipline around the riskiest parts: **queuing, time limits, backups, verification, rollback, and visibility**.
 
