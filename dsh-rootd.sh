@@ -241,7 +241,7 @@ install_prompt_plugin() {
   chown "$APP_UID:$APP_UID" "$ppp_dir" 2>/dev/null
   chcon_rootfs_paths "$ppp_dir"
   if [ "$ppp_force" = "1" ] || [ ! -f "$ppp_file" ] || \
-     ! grep -F -q 'dsh-root-bridge:v3.10.0:prompt' "$ppp_file" 2>/dev/null; then
+     ! grep -F -q 'dsh-root-bridge:v3.11.0:prompt' "$ppp_file" 2>/dev/null; then
     cp "$ppp_src" "$ppp_file.new.$$" 2>/dev/null &&
       chmod 0644 "$ppp_file.new.$$" &&
       chown "$APP_UID:$APP_UID" "$ppp_file.new.$$" 2>/dev/null &&

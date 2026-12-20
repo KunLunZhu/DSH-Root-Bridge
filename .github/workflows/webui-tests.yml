@@ -36,6 +36,8 @@ jobs:
           node-version: '20'
       - name: Run WebUI persistent-shell regression test
         run: node tests/webui-persistent-shell.test.js
+      - name: Run terminal log viewer test
+        run: node tests/webui-log-render.test.js
       - name: Run audit log test
         run: node tests/audit-log.test.js
       - name: Run accelerator policy test

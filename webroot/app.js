@@ -537,8 +537,319 @@
 
   const LOG_HIGHLIGHT = /(error|failed|fail|timeout|timed out|killed|denied|fatal|abort(?:ed)?|异常|失败|超时|拒绝|中断)/gi;
 
-  function renderLogText(text) {
+  function highlightLogText(text) {
     return escapeHtml(text).replace(LOG_HIGHLIGHT, '<span class="log-hi">$1</span>');
+  }
+
+  // 日志保留原始格式，只在页面上重新分组：状态和命令放前面，
+  // 任务号、指纹这类不常看的字段收进「详情」。
+  const REASON_TEXT = {
+    timeout: '超时',
+    output_limit: '输出超过上限',
+    cancelled: '已取消',
+    root_not_ready: 'root 通道未就绪',
+    worker_restart_running: '后台重启中断',
+    worker_restart_queued: '后台重启，未执行',
+    expired_before_start: '排队过期，未执行',
+    invalid_job: '无效任务',
+    failed: '失败',
+    exit: '',
+    none: '',
+  };
+
+  function reasonLabel(reason) {
+    const key = String(reason || '');
+    if (Object.prototype.hasOwnProperty.call(REASON_TEXT, key)) return REASON_TEXT[key];
+    return key;
+  }
+
+  function failureStatusInfo(reason) {
+    const key = String(reason || '');
+    if (key === 'cancelled' || key === 'worker_restart_queued' ||
+        key === 'expired_before_start' || key === 'invalid_job') {
+      return { text: reasonLabel(key) || '失败', tone: 'warn', symbol: '!' };
+    }
+    return { text: reasonLabel(key) || '失败', tone: 'bad', symbol: '✕' };
+  }
+
+  function auditStatusInfo(entry) {
+    if (entry.status === 'ok') return { text: '成功', tone: 'ok', symbol: '✓' };
+    if (entry.status === 'not_executed') {
+      return { text: reasonLabel(entry.reason) || '未执行', tone: 'muted', symbol: '○' };
+    }
+    if (entry.status === 'invalid') return { text: '无效任务', tone: 'warn', symbol: '!' };
+    if (entry.status === 'unknown') {
+      const extra = entry.reason === 'worker_restart_running' ? '（后台重启中断）' : '';
+      return { text: '状态未知' + extra, tone: 'warn', symbol: '?' };
+    }
+    return failureStatusInfo(entry.reason);
+  }
+
+  function errorStatusInfo(entry) {
+    if (entry.reason === 'worker_restart_running') {
+      return { text: '状态未知（后台重启中断）', tone: 'warn', symbol: '?' };
+    }
+    if (entry.reason === 'worker_restart_queued') {
+      return { text: '后台重启，未执行', tone: 'muted', symbol: '○' };
+    }
+    if (entry.reason === 'expired_before_start') {
+      return { text: '排队过期，未执行', tone: 'muted', symbol: '○' };
+    }
+    if (entry.reason === 'invalid_job') return { text: '无效任务', tone: 'warn', symbol: '!' };
+    return failureStatusInfo(entry.reason);
+  }
+
+  const TXN_OP_TEXT = {
+    replace: '替换文件',
+    delete: '删除文件',
+    stage: '暂存修改',
+    unstage: '取消暂存',
+  };
+
+  function txnOpLabel(op) {
+    const key = String(op || '');
+    return TXN_OP_TEXT[key] || ('操作 ' + (key || '?'));
+  }
+
+  function auditKindLabel(entry) {
+    if (entry.kind === 'txn') return '文件事务';
+    if (entry.kind === 'chroot' || entry.channel === 'chroot') {
+      return 'chroot' + (entry.mode ? ' · ' + entry.mode : '');
+    }
+    if (entry.kind === 'shell') return 'root 命令';
+    return entry.kind || '任务';
+  }
+
+  function errorKindLabel(entry) {
+    if (entry.kind === 'shell') return 'root 命令';
+    if (entry.kind === 'chroot') return 'chroot 任务';
+    if (entry.kind === 'txn') return '文件事务';
+    return entry.kind || '任务';
+  }
+
+  function sourceLabel(source) {
+    if (source === 'cli') return '命令行';
+    if (source === 'webui') return '网页';
+    return source || '';
+  }
+
+  function durationLabel(value) {
+    const seconds = Number(value);
+    if (!Number.isFinite(seconds) || seconds <= 0) return '';
+    if (seconds < 60) return '耗时 ' + seconds + ' 秒';
+    const minutes = Math.floor(seconds / 60);
+    const rest = seconds % 60;
+    return '耗时 ' + minutes + ' 分' + (rest ? ' ' + rest + ' 秒' : '');
+  }
+
+  function rcLabel(entry) {
+    if (entry.rc === undefined || entry.rc === null || entry.rc === '' || entry.rc === '?') return '';
+    if (entry.status === 'ok' && Number(entry.rc) === 0) return '';
+    return '退出码 ' + entry.rc;
+  }
+
+  function termBadge(info) {
+    return '<span class="term-badge ' + info.tone + '">' +
+      escapeHtml(info.symbol + ' ' + info.text) + '</span>';
+  }
+
+  function termMeta(parts) {
+    const visible = parts.filter(Boolean);
+    if (!visible.length) return '';
+    return '<span class="term-meta">' + escapeHtml(visible.join(' · ')) + '</span>';
+  }
+
+  // 只在显示时把顶层分号拆成多行，方便读一长串命令；引号、$() 和
+  // case 的 ;; 不拆。复制的仍然是最原始的日志内容。
+  function formatCommandForDisplay(text) {
+    const source = String(text || '');
+    if (source.indexOf(';') < 0) return source;
+    const parts = [];
+    let start = 0;
+    let quote = '';
+    let depth = 0;
+    for (let i = 0; i < source.length; i += 1) {
+      const ch = source[i];
+      if (ch === '\\' && quote !== "'") {
+        i += 1;
+        continue;
+      }
+      if (quote) {
+        if (ch === quote) quote = '';
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+        continue;
+      }
+      if (ch === '(' || ch === '{' || ch === '[') {
+        depth += 1;
+        continue;
+      }
+      if (ch === ')' || ch === '}' || ch === ']') {
+        if (depth > 0) depth -= 1;
+        continue;
+      }
+      if (ch === ';' && depth === 0) {
+        if (source[i + 1] === ';') {
+          i += 1;
+          continue;
+        }
+        parts.push(source.slice(start, i + 1).trim());
+        start = i + 1;
+        while (start < source.length && /\s/.test(source[start])) start += 1;
+        i = start - 1;
+      }
+    }
+    const tail = source.slice(start).trim();
+    if (tail) parts.push(tail);
+    return parts.join('\n');
+  }
+
+  function termCommand(text, options) {
+    const opts = options || {};
+    return '<div class="term-cmd">' +
+      (opts.label ? '<span class="term-label">' + escapeHtml(opts.label) + '</span>' : '') +
+      '<span class="term-prompt' + (opts.txn ? ' txn' : '') + '">' +
+      escapeHtml(opts.prompt || '$') + '</span>' +
+      '<span class="term-cmd-text' + (opts.raw ? ' raw' : '') + '">' +
+      escapeHtml(opts.split ? formatCommandForDisplay(text) : text) + '</span></div>';
+  }
+
+  function termErrorOutput(text) {
+    return '<div class="term-out"><span class="term-out-label">错误输出</span>' +
+      '<span class="term-out-text">' + highlightLogText(text) + '</span></div>';
+  }
+
+  function termFlags(flags) {
+    const visible = flags.filter(Boolean);
+    if (!visible.length) return '';
+    return '<div class="term-flags">' + visible.map((flag) =>
+      '<span class="term-flag">' + escapeHtml(flag) + '</span>').join('') + '</div>';
+  }
+
+  function termDetails(rows) {
+    const visible = rows.filter((row) => row && row[1]);
+    if (!visible.length) return '';
+    const grid = visible.map((row) =>
+      '<span class="term-more-k">' + escapeHtml(row[0]) + '</span>' +
+      '<span class="term-more-v">' + escapeHtml(row[1]) + '</span>').join('');
+    return '<details class="term-more"><summary>详情</summary>' +
+      '<div class="term-more-grid">' + grid + '</div></details>';
+  }
+
+  function renderTermEmpty(message, isError) {
+    return '<div class="term-empty' + (isError ? ' error' : '') + '">' +
+      escapeHtml(message) + '</div>';
+  }
+
+  function renderAuditEntry(entry) {
+    if (!entry || typeof entry !== 'object') return '';
+    const info = auditStatusInfo(entry);
+    const head = '<div class="term-head">' +
+      '<span class="term-time">' + escapeHtml(entry.time || '时间未知') + '</span>' +
+      termBadge(info) +
+      termMeta([auditKindLabel(entry), durationLabel(entry.duration), rcLabel(entry)]) +
+      '</div>';
+    const lines = [];
+    if (entry.kind === 'txn') {
+      const target = entry.txn_target || '（没有记录路径）';
+      lines.push(termCommand(txnOpLabel(entry.txn_op) + ' ' + target, { prompt: '›', txn: true }));
+    } else {
+      const summary = entry.cmd_summary || '';
+      lines.push(termCommand(summary || '（没有记录命令摘要）',
+        { prompt: '$', raw: !summary, split: true }));
+    }
+    if (entry.cmd_full && entry.cmd_full !== entry.cmd_summary) {
+      lines.push(termCommand(entry.cmd_full,
+        { prompt: '$', label: '完整命令', raw: true, split: true }));
+    }
+    const flags = [];
+    if (entry.output_truncated) flags.push('输出已截断');
+    if (entry.timeout && !/超时/.test(info.text)) flags.push('超时');
+    if (entry.output_limit && !/输出/.test(info.text)) flags.push('输出超限');
+    if (entry.not_executed && !/未执行/.test(info.text)) flags.push('未执行');
+    if (entry.worker_restart && !/重启/.test(info.text)) flags.push('后台重启');
+    const details = termDetails([
+      ['任务号', entry.job || ''],
+      ['来源', sourceLabel(entry.source)],
+      ['命令指纹', entry.cmd_hash || ''],
+      ['事务号', entry.txn_txid || ''],
+      ['文件哈希', entry.txn_hash || ''],
+    ]);
+    return '<div class="term-entry">' + head + lines.join('') +
+      termFlags(flags) + details + '</div>';
+  }
+
+  const ERROR_HEADER_RE = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) job=(\S+) kind=(\S+) rc=(\S+) reason=(\S+) duration=(\S+)$/;
+
+  function parseErrorLog(text) {
+    const entries = [];
+    let current = null;
+    String(text || '').split(/\r?\n/).forEach((line) => {
+      if (!line.trim()) return;
+      const head = line.match(ERROR_HEADER_RE);
+      if (head) {
+        current = {
+          time: head[1],
+          job: head[2],
+          kind: head[3],
+          rc: head[4],
+          reason: head[5],
+          duration: String(head[6] || '').replace(/s$/, ''),
+          cmd: '',
+          stderr: '',
+          extra: [],
+        };
+        entries.push(current);
+        return;
+      }
+      if (!current) {
+        entries.push({ raw: line });
+        return;
+      }
+      const field = line.match(/^\s{2}(cmd|stderr):\s?(.*)$/);
+      if (field) {
+        if (field[1] === 'cmd') {
+          current.cmd = current.cmd ? current.cmd + '\n' + field[2] : field[2];
+        } else {
+          current.stderr = current.stderr ? current.stderr + '\n' + field[2] : field[2];
+        }
+        return;
+      }
+      current.extra.push(line);
+    });
+    return entries;
+  }
+
+  function renderErrorEntry(entry) {
+    if (entry.raw !== undefined) {
+      return '<div class="term-entry"><div class="term-raw">' +
+        escapeHtml(entry.raw) + '</div></div>';
+    }
+    const info = errorStatusInfo(entry);
+    const head = '<div class="term-head">' +
+      '<span class="term-time">' + escapeHtml(entry.time || '时间未知') + '</span>' +
+      termBadge(info) +
+      termMeta([errorKindLabel(entry), durationLabel(entry.duration), rcLabel(entry)]) +
+      '</div>';
+    const lines = [];
+    if (entry.cmd) lines.push(termCommand(entry.cmd, { prompt: '$', split: true }));
+    if (entry.stderr) lines.push(termErrorOutput(entry.stderr));
+    if (!entry.cmd && !entry.stderr) {
+      lines.push('<div class="term-raw">（没有记录命令和错误输出）</div>');
+    }
+    entry.extra.forEach((line) => {
+      if (String(line).trim()) lines.push('<div class="term-raw">' + escapeHtml(line) + '</div>');
+    });
+    const details = termDetails([['任务号', entry.job || '']]);
+    return '<div class="term-entry">' + head + lines.join('') + details + '</div>';
+  }
+
+  function renderErrorLog(text) {
+    const entries = parseErrorLog(text);
+    if (!entries.length) return renderTermEmpty('暂无异常日志');
+    return entries.map(renderErrorEntry).join('');
   }
 
   function updateTimeoutDirtyFlag() {
@@ -2614,19 +2925,19 @@ echo "enabled=${value}"
       const text = r.stdout.replace(/\s+$/, '');
       currentLogText = text;
       if (text) {
-        pre.innerHTML = renderLogText(text);
+        pre.innerHTML = renderErrorLog(text);
         const lineCount = text.split(/\r?\n/).length;
         meta.textContent = '共 ' + lineCount + ' 行 · 仅显示最后 8 KB · 更新于 ' + nowLabel();
         meta.title = '完整内容位于 ' + FULL_LOG_PATH;
       } else {
-        pre.textContent = '暂无异常日志';
+        pre.innerHTML = renderTermEmpty('暂无异常日志');
         meta.textContent = '更新于 ' + nowLabel();
         meta.removeAttribute('title');
       }
       meta.classList.remove('error');
     } catch (err) {
       currentLogText = '';
-      pre.textContent = '读取异常日志失败：' + describeError(err);
+      pre.innerHTML = renderTermEmpty('读取异常日志失败：' + describeError(err), true);
       meta.textContent = '读取异常日志失败：' + describeError(err);
       meta.classList.add('error');
     } finally {
@@ -2699,15 +3010,7 @@ echo "enabled=${value}"
   }
 
   function auditStatusLabel(entry) {
-    if (entry.status === 'ok') return '成功';
-    if (entry.status === 'not_executed') return '未执行';
-    if (entry.status === 'unknown') return '状态未知';
-    if (entry.status === 'invalid') return '无效任务';
-    if (entry.reason === 'timeout') return '超时';
-    if (entry.reason === 'output_limit') return '输出超限';
-    if (entry.reason === 'cancelled') return '已取消';
-    if (entry.reason === 'root_not_ready') return 'root 探活失败';
-    return '失败';
+    return auditStatusInfo(entry).text;
   }
 
   function formatAuditEntry(entry) {
@@ -2754,10 +3057,11 @@ echo "enabled=${value}"
     const visible = auditEntries.filter((entry) => auditMatches(entry, auditFilter, auditAllSearch ? '' : query));
     if (visible.length) {
       currentAuditText = visible.map(formatAuditEntry).join('\n');
-      pre.textContent = currentAuditText;
+      pre.innerHTML = visible.map(renderAuditEntry).join('');
     } else {
       currentAuditText = '';
-      pre.textContent = auditEntries.length ? '没有符合筛选条件的审计记录' : '暂无审计记录';
+      pre.innerHTML = renderTermEmpty(
+        auditEntries.length ? '没有符合筛选条件的审计记录' : '暂无审计记录');
     }
     const data = lastStatusData || {};
     const maxKb = data.audit_max_kb || lastStatusAuditMax || '1024';
@@ -2818,7 +3122,7 @@ echo "enabled=${value}"
       auditEntries = [];
       auditAllSearch = false;
       currentAuditText = '';
-      pre.textContent = '读取审计日志失败：' + describeError(err);
+      pre.innerHTML = renderTermEmpty('读取审计日志失败：' + describeError(err), true);
       meta.textContent = '读取审计日志失败：' + describeError(err);
       meta.classList.add('error');
     } finally {
@@ -3209,6 +3513,19 @@ echo "enabled=${value}"
     syncAutoRefresh();
     refreshLive();
     loadLog(false);
+  }
+
+  if (typeof module !== 'undefined' && module.exports && typeof document === 'undefined') {
+    module.exports = {
+      parseErrorLog,
+      renderErrorLog,
+      renderAuditEntry,
+      renderTermEmpty,
+      auditStatusInfo,
+      errorStatusInfo,
+      formatAuditEntry,
+    };
+    return;
   }
 
   document.addEventListener('DOMContentLoaded', init);

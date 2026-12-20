@@ -7,9 +7,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
 
-Author: KunLunZhu (渣男) · Current version: v3.10.0
+Author: KunLunZhu (渣男) · Current version: v3.11.0
 
-> **v3.10.0 update:** New boot protection automatically disables unconfirmed or timed-out staged startup changes; the status page shows what is running and lets you cancel it; `python3 -m pip` / `pytest` also take the fast lane; audit search covers all rotated logs; worker log size is capped and rotated; and the web UI got a full polish.
+> **v3.11.0 update:** The Logs page is now terminal-style: each record shows time, status, and type first, the command gets its own line with a `$` prompt, error output is highlighted separately, and job ids, fingerprints, and sources fold into a Details section — much easier to scan when troubleshooting. The whole WebUI now uses an alien spaceship console layout: chamfered panels, dark instrument-style status strips, glowing status dots, and a glowing heartbeat trace with a bright pulse running along it on every status row.
 
 ## Why it stands out
 
@@ -50,18 +50,19 @@ With this module, the assistant in DSH can:
 
 ## At a glance
 
-| What you get | Before | Now in v3.10.0 |
+| What you get | Before | Now in v3.11.0 |
 | --- | --- | --- |
 | Heavy commands | Everything took the slower proot route | Package installs, builds, tests, and `python -m pip` automatically take the **Chroot fast lane** |
 | Light commands / terminal | You had to pick a route yourself | Automatically stay on proot; interactive I/O keeps working normally |
 | Transaction backups | One copy per change, growing forever | Keep the latest 20 by default; older ones are cleaned up automatically, with a configurable limit and a manual cleanup button |
 | Task records | Completed jobs stayed in the queue forever | Keep the latest 100 and at most 200 MB by default; older jobs are cleaned up automatically |
-| Interface | Looked like a debug panel, hard to read | Soft light theme, one-row status bars, plain-language settings |
+| Interface | Looked like a debug panel, hard to read | Alien spaceship console layout with chamfered panels, raised buttons, dark instrument-style status strips, and plain-language settings |
 | Permissions | Individual root commands | One queue, time limits, restricted root, and automatic ownership / security-context restoration |
 | When something goes wrong | Fix it yourself | If acceleration is unavailable, commands stay on proot; `dsh-root` / `dsh-apply` keep working |
 | Looking back at history | Successful jobs disappeared after cleanup | The audit log keeps summaries and hashes, merges rotated files, and supports keyword search |
 | Running now | Only a number | The status page shows the current job, type, mode, and elapsed time, and can cancel it |
 | Boot guard | No idea how often it triggered | The status page shows count, state, and reason; the Maintenance page lists the newest 20 disabled manifests |
+| Reading logs | Status, command, and hashes jammed into one block | Terminal-style rows with status / command / error output separated and secondary details folded away |
 
 The Ubuntu environment inside DSH Go is a comfortable room, but normally it cannot touch the real Android system. This module builds a bridge: your assistant can hand root-required work to it, and the module queues it, limits its runtime, and keeps a way back. Heavy Ubuntu work is automatically placed on the chroot fast lane.
 
@@ -158,7 +159,7 @@ A plain root shell can also run commands. What this module adds is discipline ar
 - **Transaction backup cleanup**: keep the latest 20 by default, clean old transaction backups automatically, and clean manually at any time.
 - **Task record cleanup**: keep the latest 100 and at most 200 MB by default, clean automatically, and clean manually from the Maintenance page; removed jobs can no longer be queried with `--status`.
 - **Long-term privileged-task audit**: successful, failed, timed-out, output-limited, expired-while-queued, and worker-restart-interrupted jobs all get a record in `audit.log`; the Logs page merges rotated files and can search across all rotated audit files; by default only a command hash and redacted summary are stored, without environment variables, stdin, or file contents.
-- **A built-in WebUI**: Status, Settings, Logs, Maintenance, and About pages, all explained in plain language.
+- **A built-in WebUI**: Status, Settings, Logs, Maintenance, and About pages, all explained in plain language; the interface uses an alien spaceship console style with chamfered panels, dark status strips, and flowing light.
 - **New conversations know the rules**: the assistant is told how the root bridge works without repeating the explanation.
 - **Local-first**: module scripts do not access the network; updates are confirmed by you in SukiSU.
 
@@ -178,7 +179,7 @@ A plain root shell can also run commands. What this module adds is discipline ar
 
 ## Installation
 
-1. Flash `DSH-Root-Bridge-v3.10.0.zip` in KernelSU / SukiSU.
+1. Flash `DSH-Root-Bridge-v3.11.0.zip` in KernelSU / SukiSU.
 2. Reboot the phone.
 3. Start (or restart) DSH Go.
 4. In SukiSU, open DSH Root Bridge → WebUI → tap **Test Root**.
@@ -258,7 +259,7 @@ Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance 
 
 - **Status**: one full-width row each for Background Worker, Auto Supervisor, root bridge, Chroot (app), Chroot (root), error logging, boot guard, command timeout, and staged changes. Rows and spacing are tighter so the nine status bars fit on one screen more easily. While a job runs, the current job type, mode, and elapsed time are shown with a Cancel button; if boot protection triggered, the count, latest reason, and disabled file count are shown. Buttons: Test Root, Restart background service, Copy diagnostics. A failed probe shows a reason line under the status rows.
 - **Settings**: split into **Common / Appearance / Logs and retention** tabs; command timeout, auto-acceleration, error logging, and auto-refresh live in Common; Appearance offers theme and font style (Modern / Serif); transaction backup, task record, audit log, worker log, and full-command settings live in Logs and retention.
-- **Logs**: switch between **Audit log** and **Error log** at the top; the last choice is remembered. Without a search the audit log merges rotated files with the current file and shows the last 64 KB; with a search it scans all rotated audit files and shows up to the newest 200 matches. It supports success / failure / root / chroot / transaction filters, keyword search for commands, job ids, paths, or transaction ids, refresh, copy, and clear (clear requires confirmation). The error log only records failures, timeouts, and other exceptions (toggle in Settings; may contain command output). Clearing error logs does not affect the audit log.
+- **Logs**: switch between **Audit log** and **Error log** at the top; the last choice is remembered. Both use a dark terminal-style viewer: each record shows time, status, type, and duration first, then the command with a `$` prompt; error output is marked and highlighted separately, while job ids, command fingerprints, sources, and transaction ids fold into Details. Without a search the audit log merges rotated files with the current file and shows the last 64 KB; with a search it scans all rotated audit files and shows up to the newest 200 matches. It supports success / failure / root / chroot / transaction filters, keyword search for commands, job ids, paths, or transaction ids, refresh, copy, and clear (clear requires confirmation). The error log only records failures, timeouts, and other exceptions (toggle in Settings; may contain command output). Clearing error logs does not affect the audit log.
 - **Maintenance**: shows staged changes only when present, with individual undo; the **Boot guard** card lists the newest 20 disabled manifests with paths and can clear them; recent 5 change records are expandable and committed records can be rolled back; **Clean transaction backups** applies the current retention limit immediately; the **Task records** card shows the completed-job count and disk usage, with a manual cleanup action.
 - **About**: version, author, project home, changelog, update check, support the author, join the feedback QQ group (524244143, answer: root极限玩家), star on GitHub, and help.
 
@@ -368,6 +369,7 @@ If this module saves you some trouble, you can support the author by scanning th
 ## Development and tests
 
 - `node tests/webui-persistent-shell.test.js`: regression tests for commands used by the WebUI in one persistent shell
+- `node tests/webui-log-render.test.js`: checks terminal log parsing, grouping, escaping, and folded fields
 - `node tests/audit-log.test.js`: checks audit fields, redaction, privacy defaults, transaction records, and rotation bounds
 - `node tests/accel-policy.test.js`: checks that the auto-scheduler does not send commands down the wrong route
 - `node tests/queue-lanes.test.js`: checks that root and chroot jobs are submitted to the correct queues

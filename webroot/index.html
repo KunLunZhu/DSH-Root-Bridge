@@ -17,7 +17,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=3.10.0">
+  <link rel="stylesheet" href="style.css?v=3.11.0">
 </head>
 <body>
   <div class="wrap">
@@ -35,7 +35,7 @@
           <h1 id="moduleTitle">DSH Root Bridge</h1>
           <p class="sub">启动保护 · 可回滚 · 排队执行</p>
         </div>
-        <span class="badge" id="versionBadge">v3.10.0</span>
+        <span class="badge" id="versionBadge">v3.11.0</span>
       </div>
     </header>
 
@@ -388,9 +388,16 @@
             <button class="btn ghost danger" id="btnClearLog" type="button">清空</button>
           </div>
         </div>
-        <p class="hint">只记录失败、超时等异常，开关在「设置」；可能包含命令输出和错误信息。审计日志是另一份长期摘要记录，清空这里不会影响它。</p>
+        <p class="hint">只记录失败、超时等异常，开关在「设置」；每条按状态、命令、错误输出分行显示，可能包含命令输出和错误信息。审计日志是另一份长期摘要记录，清空这里不会影响它。</p>
         <div class="meta" id="logMeta" aria-live="polite"></div>
-        <pre id="logPre" class="log" tabindex="0">暂无异常日志</pre>
+        <div class="term">
+          <div class="term-bar">
+            <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="term-title">error.log</span>
+            <span class="term-sub">异常记录</span>
+          </div>
+          <div id="logPre" class="term-body" tabindex="0" role="log" aria-label="异常日志内容"><div class="term-empty">暂无异常日志</div></div>
+        </div>
       </section>
 
       <section class="card" id="auditLogCard">
@@ -410,7 +417,7 @@
             <button class="btn ghost danger" id="btnClearAudit" type="button">清空</button>
           </div>
         </div>
-        <p class="hint">每次 root / chroot / 事务任务的摘要和结果。默认不记录环境变量、标准输入、文件内容和完整命令；只保留命令哈希与脱敏摘要。审计能追溯，但不防篡改。</p>
+        <p class="hint">每次 root / chroot / 事务任务的摘要和结果。每条按状态、命令分行显示，任务号和指纹收在「详情」里。默认不记录环境变量、标准输入、文件内容和完整命令；只保留命令哈希与脱敏摘要。审计能追溯，但不防篡改。</p>
         <div class="quick-row" role="group" aria-label="审计筛选">
           <button class="chip active" type="button" data-audit-filter="all">全部</button>
           <button class="chip" type="button" data-audit-filter="ok">成功</button>
@@ -424,7 +431,14 @@
           <button class="btn ghost" id="btnClearAuditSearch" type="button">清除</button>
         </div>
         <div class="meta" id="auditMeta" aria-live="polite"></div>
-        <pre id="auditPre" class="log" tabindex="0">暂无审计记录</pre>
+        <div class="term">
+          <div class="term-bar">
+            <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="term-title">audit.log</span>
+            <span class="term-sub">审计记录</span>
+          </div>
+          <div id="auditPre" class="term-body" tabindex="0" role="log" aria-label="审计日志内容"><div class="term-empty">暂无审计记录</div></div>
+        </div>
       </section>
     </div>
 
@@ -606,14 +620,14 @@
             <div class="help-item"><b>Chroot（app）/ Chroot（root）</b><span>分别显示普通命令和装包用的受限 root 两种加速通道是否探活通过；root 通道失败只影响 apt / dpkg，不影响 app 模式。</span></div>
             <div class="help-item"><b>启动保护</b><span>用 <code>dsh-apply stage</code> 暂存的只读分区文件每次开机都会挂载，并在 600 秒内等启动完成确认；如果没确认就重启/断电，或启动超时未完成，下次开机会自动停用整批改动。状态页显示累计触发次数、最近原因和停用文件数，维护页能查看并清理最近 20 份停用清单；开机特别慢但最终成功时，worker 会补确认，不会误停。</span></div>
             <div class="help-item"><b>暂存修改</b><span>暂存文件重启后才生效；其中「待确认」表示这次开机还没完成启动确认，详细规则看「启动保护」。</span></div>
-            <div class="help-item"><b>异常记录</b><span>失败、超时等任务会写进「日志」的异常页，可能包含敏感输出；开关在设置里。</span></div>
-            <div class="help-item"><b>审计日志</b><span>每次特权任务都会留下摘要、哈希和结果，清理任务记录后仍可追溯；日志页可在「审计日志 / 异常日志」切换，搜索会扫描所有轮转审计文件，默认不记环境变量、标准输入和文件内容。模块本身给了 App UID root 权限，所以审计只能防遗忘、不能防篡改。</span></div>
+            <div class="help-item"><b>异常记录</b><span>失败、超时等任务会写进「日志」的异常页，页面按状态、命令和错误输出分行显示；可能包含敏感输出，开关在设置里。</span></div>
+            <div class="help-item"><b>审计日志</b><span>每次特权任务都会留下摘要、哈希和结果，清理任务记录后仍可追溯；页面用终端样式分行显示状态和命令，任务号、指纹等收在「详情」里。日志页可在「审计日志 / 异常日志」切换，搜索会扫描所有轮转审计文件，默认不记环境变量、标准输入和文件内容。模块本身给了 App UID root 权限，所以审计只能防遗忘、不能防篡改。</span></div>
             <div class="help-item"><b>后台 worker 日志</b><span><code>worker.log</code> 超过设置里的上限会自动轮转成 <code>worker.log.1</code>，只保留一份旧日志；设置页能看到当前占用。</span></div>
             <div class="help-item"><b>正在运行 / 取消任务</b><span>状态页会显示正在跑的任务类型、模式和已运行时间；运行中可以点「取消任务」二次确认终止它，取消会记入审计。</span></div>
             <div class="help-item"><b>最近改动</b><span><code>dsh-apply replace/delete</code> 的修改记录；已提交的可以尝试回滚。</span></div>
             <div class="help-item"><b>事务备份</b><span>默认自动保留最近 20 条已提交或已回滚的改动备份，更早的会清理；失败或未完成的备份会保留。可以在「设置」里改保留数量，也可以在「维护」里手动清理一次。</span></div>
             <div class="help-item"><b>任务记录</b><span><code>dsh-root</code> 执行过的任务会留下命令和环境记录；默认保留最近 100 条、最多 200 MB，可在设置里修改，也能在维护页按当前设置清理一次。</span></div>
-            <div class="help-item"><b>外观与字体</b><span>「设置 → 外观」里可以切换跟随系统 / 浅色 / 深色主题，以及「现代 / 书卷」两种字体风格。</span></div>
+            <div class="help-item"><b>外观与字体</b><span>「设置 → 外观」里可以切换跟随系统 / 浅色 / 深色主题，以及「现代 / 书卷」两种字体风格；界面是外星飞船控制台风格：切角面板、深色状态条和底部导航，状态页的每条状态框带有一条带流动亮点的心跳曲线。</span></div>
             <div class="help-item"><b>反馈与支持</b><span>「关于 → 反馈与支持」可以加入 QQ 群 524244143（加群答案：root极限玩家），或跳转到 GitHub 给项目点 Star；QQ 按钮需要手机上已安装 QQ。</span></div>
           </div>
         </details>
@@ -682,6 +696,6 @@
     </button>
   </nav>
 
-  <script src="app.js?v=3.10.0"></script>
+  <script src="app.js?v=3.11.0"></script>
 </body>
 </html>

@@ -137,6 +137,7 @@ WebUI 的 shell 命令遵守以下规则：
 
 ```sh
 node tests/webui-persistent-shell.test.js
+node tests/webui-log-render.test.js
 node tests/audit-log.test.js
 node tests/accel-policy.test.js
 node tests/queue-lanes.test.js
@@ -233,6 +234,7 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] 更新 `CHANGELOG.md`
 - [ ] `node --check webroot/app.js`
 - [ ] `node tests/webui-persistent-shell.test.js`
+- [ ] `node tests/webui-log-render.test.js`
 - [ ] `node tests/audit-log.test.js`
 - [ ] `node tests/accel-policy.test.js`
 - [ ] `node tests/queue-lanes.test.js`
