@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # DESIGN RED LINE: keep exactly one worker. The worker.lock flock below is
 # required; do not replace it with a parallel worker pool. See DEVELOPMENT.md.
-PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin
+PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin:${PATH:-/usr/bin:/bin}
 STATEDIR=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
 case "$0" in
   */*) MODDIR=${0%/*} ;;
