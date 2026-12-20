@@ -79,12 +79,20 @@ dsh_wait_done() {
   dsh_wait_limit=$2
   dsh_wait_start=$(date +%s)
   dsh_wait_target="$dsh_done/$dsh_wait_id"
+  dsh_wait_sleep=0.02
+  dsh_wait_ticks=0
   while [ ! -f "$dsh_wait_target/rc" ]; do
     dsh_wait_now=$(date +%s)
     if [ $((dsh_wait_now - dsh_wait_start)) -ge "$dsh_wait_limit" ]; then
       return 124
     fi
-    sleep 0.1
+    dsh_wait_ticks=$((dsh_wait_ticks + 1))
+    if [ "$dsh_wait_ticks" -ge 100 ]; then
+      dsh_wait_sleep=0.2
+    elif [ "$dsh_wait_ticks" -ge 25 ]; then
+      dsh_wait_sleep=0.1
+    fi
+    sleep "$dsh_wait_sleep"
   done
   return 0
 }

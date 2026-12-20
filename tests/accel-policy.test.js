@@ -39,6 +39,21 @@ const cases = [
   ['python -m pip list', 'proot', '0'],
   ['python -m pytest', 'chroot', '0'],
   ['python -m pytest --version', 'proot', '0'],
+  ['python3 -m pip install x', 'chroot', '0'],
+  ['python3 -m pip download x', 'chroot', '0'],
+  ['python3 -m pip list', 'proot', '0'],
+  ['python3 -m pip --help', 'proot', '0'],
+  ['python3 -m pytest', 'chroot', '0'],
+  ['python3 -u -m pytest -q', 'chroot', '0'],
+  ['python3 -m unittest', 'chroot', '0'],
+  ['python3 -m unittest --help', 'proot', '0'],
+  ['python3 -m build', 'chroot', '0'],
+  ['python3 -m venv .venv', 'chroot', '0'],
+  ['python3 -m not_a_real_module', 'proot', '0'],
+  ['python3 script.py', 'proot', '0'],
+  ['python3 -c "print(1)"', 'proot', '0'],
+  ['python3 --version', 'proot', '0'],
+  ['python3.12 -m pip install x', 'chroot', '0'],
   ['pytest', 'chroot', '0'],
   ['pytest -q', 'chroot', '0'],
   ['pytest --version', 'proot', '0'],
@@ -175,7 +190,7 @@ for (const line of policyLines) {
   assert.ok(fields.length >= 3 && fields.length <= 5, 'bad accel-policy row: ' + line);
   assert.match(fields[0], /^[A-Za-z0-9._-]+$/, 'bad command name: ' + fields[0]);
   assert.ok(fields[1] === '0' || fields[1] === '1', 'bad root flag: ' + line);
-  assert.ok(['subcommand', 'any', 'options'].includes(fields[2]), 'bad rule: ' + line);
+  assert.ok(['subcommand', 'any', 'options', 'module'].includes(fields[2]), 'bad rule: ' + line);
 }
 console.log('policy table: ' + policyNames.length + ' commands, no duplicates');
 fs.rmSync(channelDir, { recursive: true, force: true });

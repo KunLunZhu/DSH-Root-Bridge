@@ -60,7 +60,7 @@ audit_escape() {
   LC_ALL=C audit_sed -E -e 's/[[:space:]]+$//' -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
 
-audit_redact() {
+audit_clean() {
   LC_ALL=C audit_sed -E \
     -e 's/[[:space:]]+$//' \
     -e 's#(https?://)[^/@[:space:]]+@#\1***@#gI' \
@@ -71,7 +71,10 @@ audit_redact() {
     -e 's/(AKIA[0-9A-Z]{16})/***/g' \
     -e 's/((ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,})/***/g' \
     -e 's/(sk-[A-Za-z0-9_-]{16,})/***/g' \
-    -e 's/(-----BEGIN [A-Z ]*PRIVATE KEY-----).*/\1 ***/g'
+    -e 's/(-----BEGIN [A-Z ]*PRIVATE KEY-----).*/\1 ***/g' \
+    -e 's/[[:space:]]+$//' \
+    -e 's/\\/\\\\/g' \
+    -e 's/"/\\"/g'
 }
 
 audit_prepare_log() {
@@ -163,7 +166,13 @@ audit_job() {
   [ -r "$aud_dir/started" ] && IFS= read -r aud_started < "$aud_dir/started" 2>/dev/null || true
   aud_ended=""
   [ -r "$aud_dir/ended" ] && IFS= read -r aud_ended < "$aud_dir/ended" 2>/dev/null || true
-  aud_now=$(date +%s)
+  aud_stamp=$(date '+%Y-%m-%d %H:%M:%S %s' 2>/dev/null)
+  aud_time=${aud_stamp% *}
+  aud_now=${aud_stamp##* }
+  case "$aud_now" in
+    ''|*[!0-9]*) aud_now=0; aud_time="" ;;
+  esac
+  [ -n "$aud_time" ] || aud_time=$(date '+%Y-%m-%d %H:%M:%S')
   case "$aud_ended" in
     ''|*[!0-9]*) aud_ended=$aud_now ;;
   esac
@@ -174,7 +183,6 @@ audit_job() {
       [ "$aud_duration" -ge 0 ] 2>/dev/null || aud_duration=0
       ;;
   esac
-  aud_time=$(date '+%Y-%m-%d %H:%M:%S')
 
   aud_cmd_hash=""
   aud_cmd_summary=""
@@ -195,8 +203,7 @@ audit_job() {
         esac
         aud_cmd_summary=$(head -c 300 "$aud_script" 2>/dev/null |
           audit_tr '\000-\037\177' ' ' |
-          audit_redact |
-          audit_escape)
+          audit_clean)
         if audit_full_cmd_enabled; then
           aud_cmd_full=$(head -c 300 "$aud_script" 2>/dev/null |
             audit_tr '\000-\037\177' ' ' |
@@ -221,8 +228,7 @@ audit_job() {
       if [ -r "$aud_dir/target" ]; then
         aud_txn_target=$(head -c 300 "$aud_dir/target" 2>/dev/null |
           audit_tr '\000-\037\177' ' ' |
-          audit_redact |
-          audit_escape)
+          audit_clean)
       fi
       aud_hash_after=""
       aud_hash_before=""
@@ -236,8 +242,7 @@ audit_job() {
           if [ -z "$aud_txn_target" ] && [ -r "$aud_txdir/target" ]; then
             aud_txn_target=$(head -c 300 "$aud_txdir/target" 2>/dev/null |
               audit_tr '\000-\037\177' ' ' |
-              audit_redact |
-              audit_escape)
+              audit_clean)
           fi
           [ -n "$aud_hash_after" ] || { [ -r "$aud_txdir/hash_after" ] && IFS= read -r aud_hash_after < "$aud_txdir/hash_after" 2>/dev/null || true; }
           [ -n "$aud_hash_before" ] || { [ -r "$aud_txdir/hash_before" ] && IFS= read -r aud_hash_before < "$aud_txdir/hash_before" 2>/dev/null || true; }

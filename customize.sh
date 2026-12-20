@@ -1,6 +1,6 @@
 #!/system/bin/sh
 if command -v ui_print >/dev/null 2>&1; then
-  ui_print "DSH Root Bridge v3.9.0: installing"
+  ui_print "DSH Root Bridge v3.10.0: installing"
 fi
 
 if command -v set_perm >/dev/null 2>&1; then

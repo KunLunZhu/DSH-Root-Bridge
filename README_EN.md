@@ -1,15 +1,15 @@
 # DSH Root Bridge
 
-**Hand the phone's real root to DSH GO: queued execution, least-privilege root, rollback for bad edits, and automatic acceleration for installs, builds, and tests — plus a web console and audit log.**
+**Give DSH GO the phone's real root with guardrails: queued commands, least-privilege root, backups before edits and rollback when something breaks; boot protection disables bad startup changes; installs, builds, and tests (including `python -m pip`) are accelerated automatically — plus a web console and audit log.**
 
 [![简体中文](https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-README-7c5cfc?style=flat-square)](README.md)
 [![Version](https://img.shields.io/github/v/release/KunLunZhu/DSH-Root-Bridge?style=flat-square&color=7c5cfc)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
 
-Author: KunLunZhu (渣男) · Current version: v3.9.0
+Author: KunLunZhu (渣男) · Current version: v3.10.0
 
-> **v3.9.0 update:** Two things that used to be invisible now show up: the root-mode chroot used by `apt` / `dpkg` has its own health probe, and a privileged task now leaves a long-term audit summary that survives task-record cleanup.
+> **v3.10.0 update:** New boot protection automatically disables unconfirmed or timed-out staged startup changes; the status page shows what is running and lets you cancel it; `python3 -m pip` / `pytest` also take the fast lane; audit search covers all rotated logs; worker log size is capped and rotated; and the web UI got a full polish.
 
 ## Why it stands out
 
@@ -33,7 +33,7 @@ Author: KunLunZhu (渣男) · Current version: v3.9.0
 | Real root | 👑 Inspect the system, install APKs, and edit system files without detours |
 | Acceleration | ⚡ Package installs, builds, and tests automatically go to chroot; ordinary commands and terminals stay on proot |
 | Console | 🖥️ Web console for status, logs, changes, and transactions; test the root bridge, restart the service, copy diagnostics |
-| Lean | 🧹 Transaction backups, task records, and audit logs all have retention limits and rotation, with automatic cleanup and adjustable defaults |
+| Lean | 🧹 Transaction backups, task records, audit logs, and the worker log all have retention limits and rotation, with automatic cleanup and adjustable defaults |
 
 ## What it helps you do
 
@@ -50,16 +50,18 @@ With this module, the assistant in DSH can:
 
 ## At a glance
 
-| What you get | Before | Now in v3.9.0 |
+| What you get | Before | Now in v3.10.0 |
 | --- | --- | --- |
-| Heavy commands | Everything took the slower proot route | Package installs, builds, tests, and similar work automatically take the **Chroot fast lane** |
+| Heavy commands | Everything took the slower proot route | Package installs, builds, tests, and `python -m pip` automatically take the **Chroot fast lane** |
 | Light commands / terminal | You had to pick a route yourself | Automatically stay on proot; interactive I/O keeps working normally |
 | Transaction backups | One copy per change, growing forever | Keep the latest 20 by default; older ones are cleaned up automatically, with a configurable limit and a manual cleanup button |
 | Task records | Completed jobs stayed in the queue forever | Keep the latest 100 and at most 200 MB by default; older jobs are cleaned up automatically |
 | Interface | Looked like a debug panel, hard to read | Soft light theme, one-row status bars, plain-language settings |
 | Permissions | Individual root commands | One queue, time limits, restricted root, and automatic ownership / security-context restoration |
 | When something goes wrong | Fix it yourself | If acceleration is unavailable, commands stay on proot; `dsh-root` / `dsh-apply` keep working |
-| Looking back at history | Successful jobs disappeared after cleanup | An audit log keeps summaries, hashes, and results; task-record cleanup does not delete it |
+| Looking back at history | Successful jobs disappeared after cleanup | The audit log keeps summaries and hashes, merges rotated files, and supports keyword search |
+| Running now | Only a number | The status page shows the current job, type, mode, and elapsed time, and can cancel it |
+| Boot guard | No idea how often it triggered | The status page shows count, state, and reason; the Maintenance page lists the newest 20 disabled manifests |
 
 The Ubuntu environment inside DSH Go is a comfortable room, but normally it cannot touch the real Android system. This module builds a bridge: your assistant can hand root-required work to it, and the module queues it, limits its runtime, and keeps a way back. Heavy Ubuntu work is automatically placed on the chroot fast lane.
 
@@ -91,6 +93,7 @@ flowchart TD
 | What you are doing | Route | Why |
 | --- | --- | --- |
 | `npm / pnpm / pip` package installs | chroot | Heavy on file, process, and path operations |
+| `python -m pip` / `python -m pytest` modules | chroot | Direct calls use the same policy table; ordinary scripts stay on proot |
 | `make / cmake / ninja / cargo / go` builds | chroot | Builds repeatedly read and write many files |
 | `pytest / tox / nox` or bulk file processing | chroot | Long-running, syscall-intensive work |
 | `apt / dpkg` package management | chroot (restricted root) | Needs real root while avoiding sensitive host areas |
@@ -128,7 +131,7 @@ Many people are not afraid of root itself; they are afraid of breaking something
 | Reboot | A pending job silently running again after a reboot? Queued jobs are marked “not executed”, interrupted jobs “state unknown”, and nothing is automatically re-run |
 | Power loss | Failure or power loss halfway through editing a system file? The original is backed up first; the new content is written to a temporary file and permissions, owner, and SELinux label are checked before an atomic replacement, then verified again; if anything goes wrong, the backup is restored |
 | Undo | Want to undo a change? Replace/delete operations leave a transaction record that can be rolled back by transaction ID (TXID); recent records are visible in the WebUI |
-| Read-only | A read-only system partition change prevents booting? Changes can be staged for the next boot with individual rollback; if boot does not complete within 600 seconds, the whole staged set is disabled next time |
+| Read-only | A read-only system partition change prevents booting? Changes can be staged for the next boot with individual rollback; if boot does not complete within 600 seconds, the whole staged set is disabled next time, and the status page shows the trigger count and reason |
 | Backups | Old transaction backups piling up? Only the latest 20 committed or rolled-back backups are kept by default; failed or unfinished backups are retained. The limit is configurable and the Maintenance page has a manual cleanup button |
 | Records | Completed task records piling up? Keep the latest 100 and at most 200 MB by default, deleting from the oldest end; the newest five and anything finished in the last minute are kept |
 | Prompt | The assistant does not know root is available? A short prompt is injected into new conversations, explaining `dsh-root`, `dsh-apply`, and `dsh-run` |
@@ -137,7 +140,7 @@ Many people are not afraid of root itself; they are afraid of breaking something
 | Network | Hidden network access or forced upgrades? All logic is local; module scripts do not access the network; updates only prompt you and are applied by you |
 | Output | One noisy command filling storage? Command output has a size cap (8 MiB per output stream by default); file edits are capped at 128 MiB; jobs stop with a clear error when exceeded |
 | Errors | Exceptions going unnoticed? Optional error logging records failed, timed-out, output-limited, or interrupted jobs and shows them in the WebUI |
-| History | Want to know what ran before? The audit log records the summary, hash, and result of every root / chroot / transaction job; it stays after task records are cleaned and supports filtering and copy |
+| History | Want to know what ran before? The audit log records the summary, hash, and result of every root / chroot / transaction job; it merges rotated files, stays after task records are cleaned, and supports search, filtering, and copy |
 
 A plain root shell can also run commands. What this module adds is discipline around the riskiest parts: **queuing, time limits, backups, verification, rollback, and visibility**.
 
@@ -146,11 +149,15 @@ A plain root shell can also run commands. What this module adds is discipline ar
 - **Run Android root commands**: `dsh-root 'command'`, with automatic timeout cleanup.
 - **Schedule heavy Ubuntu commands**: `dsh-run` chooses between proot and chroot automatically; heavy work goes to chroot, ordinary commands stay as they were.
 - **Manual acceleration**: `dsh-chroot 'command'` runs in chroot; `dsh-chroot --root` uses restricted root.
+- **Python module acceleration**: direct `python -m pip install`, `python3 -m pytest`, and similar module calls use the same policy table; ordinary `python script.py`, `-c`, and `--help` stay on proot.
+- **Visible boot guard**: the status page shows boot-guard state, total trigger count, latest reason, and disabled file count; the Maintenance page lists the newest 20 disabled manifests with paths and can clear them; the worker also confirms a late successful boot, so slow boots are not misclassified; the total count does not get lost when old manifests are pruned.
+- **Cancel long jobs**: while a job is running, the status page offers a two-step Cancel button; the same worker terminates the job group and records `cancelled` in the audit log.
+- **Bounded worker log**: `worker.log` rotates to `worker.log.1` when it exceeds the configured KB limit (default 1 MB, adjustable in Settings).
 - **A way back for system edits**: `dsh-apply` backs up files before changing them and supports rollback.
 - **Try read-only partition changes safely**: files on `/system` and similar partitions can be staged for the next boot; startup protection disables a bad batch.
 - **Transaction backup cleanup**: keep the latest 20 by default, clean old transaction backups automatically, and clean manually at any time.
 - **Task record cleanup**: keep the latest 100 and at most 200 MB by default, clean automatically, and clean manually from the Maintenance page; removed jobs can no longer be queried with `--status`.
-- **Long-term privileged-task audit**: successful, failed, timed-out, output-limited, expired-while-queued, and worker-restart-interrupted jobs all get a record in `audit.log`; by default only a command hash and redacted summary are stored, without environment variables, stdin, or file contents.
+- **Long-term privileged-task audit**: successful, failed, timed-out, output-limited, expired-while-queued, and worker-restart-interrupted jobs all get a record in `audit.log`; the Logs page merges rotated files and can search across all rotated audit files; by default only a command hash and redacted summary are stored, without environment variables, stdin, or file contents.
 - **A built-in WebUI**: Status, Settings, Logs, Maintenance, and About pages, all explained in plain language.
 - **New conversations know the rules**: the assistant is told how the root bridge works without repeating the explanation.
 - **Local-first**: module scripts do not access the network; updates are confirmed by you in SukiSU.
@@ -171,7 +178,7 @@ A plain root shell can also run commands. What this module adds is discipline ar
 
 ## Installation
 
-1. Flash `DSH-Root-Bridge-v3.9.0.zip` in KernelSU / SukiSU.
+1. Flash `DSH-Root-Bridge-v3.10.0.zip` in KernelSU / SukiSU.
 2. Reboot the phone.
 3. Start (or restart) DSH Go.
 4. In SukiSU, open DSH Root Bridge → WebUI → tap **Test Root**.
@@ -249,11 +256,11 @@ dsh-chroot --root 'apt-get install -y hello'  # explicitly use restricted root
 
 Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance / About**.
 
-- **Status**: one full-width row each for Background Worker, Auto Supervisor, root bridge, Chroot (app), Chroot (root), error logging, command timeout, and staged changes. Buttons: Test Root, Restart background service, Copy diagnostics. A failed probe shows a reason line under the status rows.
-- **Settings**: command timeout, transaction backup retention (1–500, default 20), task record retention (20–2000, default 100) and maximum size (20–2000 MB, default 200), audit-log file size (64–16384 KB, default 1024) and rotation count (1–10, default 3), auto-acceleration toggle, error logging toggle, audit full-command toggle (off by default), auto-refresh, appearance (System / Light / Dark).
-- **Logs**: the top card shows recent error logs (failures, timeouts, and other exceptions; toggle in Settings; may contain command output); the bottom card is the audit log with success / failure / root / chroot / transaction filters, refresh, copy, and clear (clear requires confirmation). Clearing error logs does not affect the audit log.
-- **Maintenance**: shows staged changes only when present, with individual undo; recent 5 change records are expandable and committed records can be rolled back; **Clean transaction backups** applies the current retention limit immediately; the **Task records** card shows the completed-job count and disk usage, with a manual cleanup action.
-- **About**: version, author, project home, changelog, update check, support the author, and help.
+- **Status**: one full-width row each for Background Worker, Auto Supervisor, root bridge, Chroot (app), Chroot (root), error logging, boot guard, command timeout, and staged changes. Rows and spacing are tighter so the nine status bars fit on one screen more easily. While a job runs, the current job type, mode, and elapsed time are shown with a Cancel button; if boot protection triggered, the count, latest reason, and disabled file count are shown. Buttons: Test Root, Restart background service, Copy diagnostics. A failed probe shows a reason line under the status rows.
+- **Settings**: split into **Common / Appearance / Logs and retention** tabs; command timeout, auto-acceleration, error logging, and auto-refresh live in Common; Appearance offers theme and font style (Modern / Serif); transaction backup, task record, audit log, worker log, and full-command settings live in Logs and retention.
+- **Logs**: switch between **Audit log** and **Error log** at the top; the last choice is remembered. Without a search the audit log merges rotated files with the current file and shows the last 64 KB; with a search it scans all rotated audit files and shows up to the newest 200 matches. It supports success / failure / root / chroot / transaction filters, keyword search for commands, job ids, paths, or transaction ids, refresh, copy, and clear (clear requires confirmation). The error log only records failures, timeouts, and other exceptions (toggle in Settings; may contain command output). Clearing error logs does not affect the audit log.
+- **Maintenance**: shows staged changes only when present, with individual undo; the **Boot guard** card lists the newest 20 disabled manifests with paths and can clear them; recent 5 change records are expandable and committed records can be rolled back; **Clean transaction backups** applies the current retention limit immediately; the **Task records** card shows the completed-job count and disk usage, with a manual cleanup action.
+- **About**: version, author, project home, changelog, update check, support the author, join the feedback QQ group (524244143, answer: root极限玩家), star on GitHub, and help.
 
 ## Safety notes
 
@@ -274,6 +281,9 @@ Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance 
 - **No root prompt in a new conversation**: restart the DSH Go engine (or reboot the phone); the prompt depends on the `web` profile and Cordis loading.
 - **Update check does not show a new version**: refresh the module list in SukiSU; clear SukiSU's cache (not data) if a fresh release is still hidden.
 - **Staged change did not take effect**: make sure you rebooted; if boot protection triggered, the whole staged batch is disabled and needs to be staged again.
+- **Boot guard shows previous triggers**: check the count and reason under **Boot guard** on the Status page; `timeout` means boot did not confirm within 600 seconds, and `interrupted` means the phone rebooted or lost power before confirmation. Full details are in `/data/adb/dsh-ksu-bridge/overlay/boot.log`.
+- **Cancel a running job**: the Status page shows **Cancel** while a job runs; tap it twice to confirm. The worker terminates the job group and records `cancelled` in the audit log.
+- **`worker.log` is too large**: lower **Worker log max size** in Settings; the next worker check rotates the current file to `worker.log.1`.
 - **Transaction backups are taking space**: lower **Backup retention** in Settings, then tap **Clean transaction backups** on the Maintenance page.
 - **Task records are taking space**: lower **Task record retention** or **Task record maximum size** in Settings, then tap **Clean old task records** on the Maintenance page; removed jobs can no longer be queried with `dsh-root --status`.
 - **More detailed errors**: enable error logging on the Logs page, reproduce the issue, then check again.
@@ -290,6 +300,7 @@ Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance 
 | `124` | Timed out; process group has been cleaned up |
 | `125` | Output exceeded the limit, the worker restarted while the job was running (state unknown), or the client wait expired (the job may still be queued/running; check its job id) |
 | `126` | Root bridge not ready, or worker restarted while the job was queued (not executed) |
+| `143` | Cancelled by the WebUI Cancel button; job group has been cleaned up |
 
 **Environment variables**
 
@@ -319,8 +330,10 @@ Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance 
 - Backup retention: `/data/adb/dsh-ksu-bridge/config/txn-keep` (1–500, default 20)
 - Task record count limit: `/data/adb/dsh-ksu-bridge/config/done-keep` (20–2000, default 100)
 - Task record size limit: `/data/adb/dsh-ksu-bridge/config/done-max-mb` (20–2000 MB, default 200)
+- Worker log size cap: `/data/adb/dsh-ksu-bridge/config/worker-log-kb` (64–16384 KB, default 1024); current `worker.log`, old `worker.log.1`
 - Fake-link scan cache marker: `/data/adb/dsh-ksu-bridge/fake-links.marker`
-- Staged read-only files: `/data/adb/dsh-ksu-bridge/overlay/`
+- Staged read-only files: `/data/adb/dsh-ksu-bridge/overlay/` (`manifest`, `pending`, `pending.timeout`, `boot.log`)
+- Boot-guard counter: `/data/adb/dsh-ksu-bridge/overlay/boot-guard.count`; latest info: `last-guard`; history: `boot-guard.history`; disabled manifests: `manifest.disabled.*` (newest 20 kept)
 - Clients: `/usr/local/bin/dsh-root`, `/usr/local/bin/dsh-apply`, `/usr/local/bin/dsh-run`, `/usr/local/bin/dsh-chroot`
 - Acceleration config: `/data/adb/dsh-ksu-bridge/config/accel` (`0` disables auto-acceleration; missing or `1` enables it)
 - chroot probe log: `/data/adb/dsh-ksu-bridge/chroot-probe.log`
@@ -360,4 +373,6 @@ If this module saves you some trouble, you can support the author by scanning th
 - `node tests/queue-lanes.test.js`: checks that root and chroot jobs are submitted to the correct queues
 - `node tests/dsh-run-proot.test.js`: checks that `dsh-run --proot` really stays on proot
 - `node tests/fake-links-cache.test.js`: checks that the fake-link scan cache skips unchanged scans and refreshes after a tawcroot change or TTL expiry
+- `node tests/boot-guard.test.js`: checks Overlay boot-guard confirmation, timeout, interruption, counting, and pruning of old manifests
+- `node tests/worker-log-rotate.test.js`: checks worker.log thresholds, invalid-config fallback, dynamic changes, and keeping one old file
 - See [DEVELOPMENT.md](DEVELOPMENT.md) for constraints, the device test checklist, and release checks

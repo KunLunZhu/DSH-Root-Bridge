@@ -1,7 +1,7 @@
 id=dsh-ksu-bridge
 name=DSH Root Bridge
-version=v3.9.0
-versionCode=30090
+version=v3.10.0
+versionCode=30100
 author=渣男
 updateJson=https://raw.githubusercontent.com/KunLunZhu/DSH-Root-Bridge/main/update.json
-description=让 DSH GO 用上手机真正的 root：装 APK、改文件能回滚，装包/构建/测试自动加速。
+description=给 DSH GO 用上手机真 root：命令排队、改坏能回滚、开机有启动保护；装包/编译/测试自动加速，还带网页控制台。

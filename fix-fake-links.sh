@@ -54,27 +54,53 @@ fix_from_list() {
 }
 
 if [ -n "$MARKER" ] && [ -f "$MARKER" ]; then
-  marker_mtime=$(stat -c %Y "$MARKER" 2>/dev/null)
-  now=$(date +%s)
   fresh=0
-  case "$marker_mtime" in
-    ''|*[!0-9]*) fresh=0 ;;
-    *)
-      if [ $((now - marker_mtime)) -le "$CACHE_TTL" ]; then
-        fresh=1
-      fi
-      ;;
+  marker_boot=""
+  marker_uptime=""
+  IFS=' ' read -r marker_boot marker_uptime < "$MARKER" 2>/dev/null || true
+  boot_now=""
+  IFS= read -r boot_now < /proc/sys/kernel/random/boot_id 2>/dev/null || boot_now=""
+  up_now=""
+  IFS=' ' read -r up_now _ < /proc/uptime 2>/dev/null || up_now=""
+  up_now=${up_now%%.*}
+  case "$marker_uptime" in
+    ''|*[!0-9]*) marker_uptime="" ;;
   esac
+  case "$up_now" in
+    ''|*[!0-9]*) up_now="" ;;
+  esac
+  if [ -n "$marker_boot" ] && [ -n "$marker_uptime" ] && [ -n "$up_now" ] && [ -n "$boot_now" ]; then
+    # The boot id catches a marker left over from before a reboot, where
+    # /proc/uptime resets and an uptime-only check could look fresh forever.
+    if [ "$marker_boot" = "$boot_now" ] && [ $((up_now - marker_uptime)) -le "$CACHE_TTL" ]; then
+      fresh=1
+    fi
+  else
+    marker_mtime=$(stat -c %Y "$MARKER" 2>/dev/null)
+    now=$(date +%s)
+    case "$marker_mtime" in
+      ''|*[!0-9]*) fresh=0 ;;
+      *)
+        if [ $((now - marker_mtime)) -le "$CACHE_TTL" ]; then
+          fresh=1
+        fi
+        ;;
+    esac
+  fi
   if [ "$fresh" = 1 ]; then
     # New backing ids change the link directory; new links that reuse an
     # existing id touch its .cnt sidecar. Normal file writes only change the
     # backing file's own mtime, which must not invalidate the cache.
     invalid=0
-    newer=$($FIND "$BACK" -maxdepth 0 -newer "$MARKER" -print -quit 2>/dev/null)
-    [ -n "$newer" ] && invalid=1
+    [ "$BACK" -nt "$MARKER" ] && invalid=1
     if [ "$invalid" = 0 ]; then
-      newer=$($FIND "$BACK" -maxdepth 1 -type f -name '*.cnt' -newer "$MARKER" -print -quit 2>/dev/null)
-      [ -n "$newer" ] && invalid=1
+      for sidecar in "$BACK"/*.cnt; do
+        [ -e "$sidecar" ] || continue
+        if [ "$sidecar" -nt "$MARKER" ]; then
+          invalid=1
+          break
+        fi
+      done
     fi
     if [ "$invalid" = 0 ]; then
       exit 0
@@ -86,7 +112,20 @@ marker_tmp=""
 if [ -n "$MARKER" ]; then
   mkdir -p "${MARKER%/*}" 2>/dev/null
   marker_tmp="$MARKER.tmp.$$"
-  if : > "$marker_tmp" 2>/dev/null; then
+  marker_boot=""
+  IFS= read -r marker_boot < /proc/sys/kernel/random/boot_id 2>/dev/null || marker_boot=""
+  marker_uptime=""
+  IFS=' ' read -r marker_uptime _ < /proc/uptime 2>/dev/null || marker_uptime=""
+  marker_uptime=${marker_uptime%%.*}
+  case "$marker_uptime" in
+    ''|*[!0-9]*) marker_uptime="" ;;
+  esac
+  if [ -n "$marker_boot" ] && [ -n "$marker_uptime" ]; then
+    printf '%s %s\n' "$marker_boot" "$marker_uptime" > "$marker_tmp" 2>/dev/null
+  else
+    : > "$marker_tmp" 2>/dev/null
+  fi
+  if [ -f "$marker_tmp" ]; then
     chmod 600 "$marker_tmp" 2>/dev/null
   else
     marker_tmp=""

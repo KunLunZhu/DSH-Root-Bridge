@@ -21,6 +21,7 @@ const linkA2 = path.join(rootfs, 'usr', 'share', 'a2');
 const linkA3 = path.join(rootfs, 'usr', 'share', 'a3');
 const linkSkip = path.join(rootfs, 'usr', 'share', 'skip');
 const linkBack = path.join(rootfs, 'usr', 'share', 'back');
+const linkBoot = path.join(rootfs, 'usr', 'share', 'boot');
 
 fs.mkdirSync(path.dirname(linkA), { recursive: true });
 fs.mkdirSync(linkDir, { recursive: true });
@@ -64,6 +65,15 @@ try {
   runFixer();
   assert.equal(fs.lstatSync(linkBack).isSymbolicLink(), true, 'backing content writes must not invalidate the cache');
 
+  // A marker from a different boot must not be trusted even if its stored
+  // uptime still looks recent.
+  const bootId = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  const uptimeNow = Math.floor(Number(fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0]));
+  fs.symlinkSync('tawcroot:link:a', linkBoot);
+  fs.writeFileSync(marker, '00000000-0000-0000-0000-000000000000 ' + uptimeNow + '\n');
+  runFixer();
+  assertFixed(linkBoot);
+
   // A new link that reuses an existing backing id is signalled by the .cnt
   // sidecar changing; that must invalidate the cache without a directory mtime
   // change.
@@ -79,6 +89,8 @@ try {
   const oldSeconds = Math.floor(Date.now() / 1000) - 700;
   const old = new Date(oldSeconds * 1000);
   const older = new Date((oldSeconds - 100) * 1000);
+  const uptimeOld = Math.floor(Number(fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0]));
+  fs.writeFileSync(marker, bootId + ' ' + (uptimeOld - 700) + '\n');
   fs.utimesSync(path.join(linkDir, 'a'), older, older);
   fs.utimesSync(path.join(linkDir, 'a.cnt'), older, older);
   fs.utimesSync(linkDir, older, older);

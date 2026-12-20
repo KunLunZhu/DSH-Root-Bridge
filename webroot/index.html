@@ -17,7 +17,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=3.9.0">
+  <link rel="stylesheet" href="style.css?v=3.10.0">
 </head>
 <body>
   <div class="wrap">
@@ -33,9 +33,9 @@
         <div class="brand-copy">
           <div class="eyebrow">KernelSU / SukiSU 模块</div>
           <h1 id="moduleTitle">DSH Root Bridge</h1>
-          <p class="sub">排队执行 · 可验证 · 可回滚</p>
+          <p class="sub">启动保护 · 可回滚 · 排队执行</p>
         </div>
-        <span class="badge" id="versionBadge">v3.9.0</span>
+        <span class="badge" id="versionBadge">v3.10.0</span>
       </div>
     </header>
 
@@ -100,6 +100,13 @@
           </div>
           <div class="stat status-row">
             <span class="row-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.3-5.6"></path><path d="M4 4v4h4"></path><path d="M12 8v4l2.5 1.5"></path></svg>
+            </span>
+            <span class="k">启动保护</span>
+            <span class="v" id="stBootGuard">—</span>
+          </div>
+          <div class="stat status-row">
+            <span class="row-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 7.5V12l3 1.8"></path></svg>
             </span>
             <span class="k">命令超时</span>
@@ -114,9 +121,14 @@
           </div>
         </div>
         <div class="meta warn" id="stChrootDetail" hidden></div>
+        <div class="meta warn" id="stBootGuardDetail" hidden></div>
         <div class="meta-stack">
           <div class="meta" id="stMeta" aria-live="polite">正在读取状态…</div>
           <div class="meta counts" id="stCounts" aria-live="polite"></div>
+          <div class="running-row" id="stRunningRow" hidden>
+            <div class="meta" id="stRunning" aria-live="polite"></div>
+            <button class="btn ghost danger" id="btnCancelJob" type="button">取消任务</button>
+          </div>
           <div class="meta updated" id="stUpdated" aria-live="polite"></div>
         </div>
         <div class="actions">
@@ -131,7 +143,12 @@
     </div>
 
     <div class="tab-panel" data-tab-panel="settings" id="panel-settings" hidden>
-      <section class="card">
+      <div class="quick-row settings-switch" role="group" aria-label="设置分类">
+        <button class="chip active" type="button" data-settings-view="common">常用</button>
+        <button class="chip" type="button" data-settings-view="theme">外观</button>
+        <button class="chip" type="button" data-settings-view="retention">日志与保留</button>
+      </div>
+      <section class="card" id="settingsCommonCard">
         <div class="section-head">
           <div class="section-title">
             <span class="section-icon" aria-hidden="true">
@@ -158,8 +175,86 @@
             <button class="chip" type="button" data-timeout="900">15 分钟</button>
             <button class="chip" type="button" data-timeout="3600">1 小时</button>
           </div>
-          <p class="hint">开始执行后超过这个时间还没结束，模块会自动停止它。排队等待不算在内；默认 5 分钟，只影响需要 root 的任务。</p>
+          <p class="hint">真正开始执行后才计时，超时会自动停止；排队不算，默认 5 分钟，只影响需要 root 的任务。</p>
         </div>
+        <div class="setting row-between">
+          <div>
+            <label for="accelToggle">自动加速</label>
+            <p class="hint">装包、编译、跑测试等重命令自动走更快的方式；普通命令和交互终端保持原样，关掉后全部按原方式运行。</p>
+          </div>
+          <label class="switch" aria-label="自动加速开关">
+            <input id="accelToggle" type="checkbox" checked>
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div class="setting row-between">
+          <div>
+            <label for="logToggle">记录出错的任务</label>
+            <p class="hint">失败、超时或被中断的任务会写进「日志」，方便回头查原因。日志可能包含命令输出，发给别人前先看一眼。</p>
+          </div>
+          <label class="switch" aria-label="异常日志开关">
+            <input id="logToggle" type="checkbox">
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div class="setting row-between">
+          <div>
+            <label for="autoRefreshToggle">自动刷新</label>
+            <p class="hint">停留在状态页时每 5 秒更新一次；页面切到后台时自动暂停。</p>
+          </div>
+          <label class="switch" aria-label="自动刷新状态开关">
+            <input id="autoRefreshToggle" type="checkbox" checked>
+            <span class="slider"></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card" id="settingsThemeCard" hidden>
+        <div class="section-head">
+          <div class="section-title">
+            <span class="section-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"></circle>
+                <path d="M12 3a9 9 0 0 0 0 18c1.4 0 2-.9 2-1.9 0-1 .5-1.9 2-1.9h1a4 4 0 0 0 4-4c0-5.1-4-10.2-9-10.2z"></path>
+                <circle cx="7.5" cy="11" r=".7" fill="currentColor" stroke="none"></circle>
+                <circle cx="10" cy="7.5" r=".7" fill="currentColor" stroke="none"></circle>
+                <circle cx="14" cy="7.5" r=".7" fill="currentColor" stroke="none"></circle>
+              </svg>
+            </span>
+            <h2>外观</h2>
+          </div>
+        </div>
+        <div class="setting">
+          <div class="theme-picker" role="group" aria-label="界面主题">
+            <button class="theme-option" type="button" data-theme-choice="system">跟随系统</button>
+            <button class="theme-option" type="button" data-theme-choice="light">浅色</button>
+            <button class="theme-option" type="button" data-theme-choice="dark">深色</button>
+          </div>
+          <p class="hint">默认是浅色；深色用了柔和的墨蓝，不会一片黑。</p>
+        </div>
+        <div class="setting">
+          <label>字体风格</label>
+          <div class="theme-picker" role="group" aria-label="字体风格">
+            <button class="theme-option font-option active" type="button" data-font-choice="modern">现代</button>
+            <button class="theme-option font-option" type="button" data-font-choice="serif">书卷</button>
+          </div>
+          <p class="hint">现代用系统界面字体；书卷用衬线字体，适合喜欢安静纸质感的界面。</p>
+        </div>
+      </section>
+
+      <section class="card" id="settingsRetentionCard" hidden>
+        <div class="section-head">
+          <div class="section-title">
+            <span class="section-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 4h14v16H5z"></path>
+                <path d="M8 8h8"></path><path d="M8 12h8"></path><path d="M8 16h5"></path>
+              </svg>
+            </span>
+            <h2>保留与日志设置</h2>
+          </div>
+        </div>
+        <p class="settings-note">备份、任务、审计和 worker 日志的保留上限都在这里，平时不用动。</p>
         <div class="setting">
           <div class="label-row">
             <label for="keepInput">改动备份最多保留（条）</label>
@@ -241,6 +336,23 @@
           </div>
           <p class="hint">保留几份旧的审计日志；最旧的会被删掉，整体占用有上限。</p>
         </div>
+        <div class="setting">
+          <div class="label-row">
+            <label for="workerLogInput">后台 worker 日志最多占用（KB）</label>
+            <span class="dirty-flag" id="workerLogDirty" hidden>未保存</span>
+          </div>
+          <div class="input-line">
+            <input id="workerLogInput" type="number" min="64" max="16384" step="1" inputmode="numeric" value="1024">
+            <button class="btn soft" id="btnSaveWorkerLog" type="button">保存</button>
+          </div>
+          <div class="quick-row" aria-label="常用 worker 日志大小">
+            <button class="chip" type="button" data-worker-log="256">256 KB</button>
+            <button class="chip" type="button" data-worker-log="1024">1 MB</button>
+            <button class="chip" type="button" data-worker-log="2048">2 MB</button>
+            <button class="chip" type="button" data-worker-log="4096">4 MB</button>
+          </div>
+          <p class="hint">后台 worker 日志超过这个大小会轮转成 worker.log.1，只留一份旧日志；worker 启动和运行中都会检查。当前占用 <span id="workerLogCurrent">—</span>。</p>
+        </div>
         <div class="setting row-between">
           <div>
             <label for="auditFullToggle">审计记录完整命令</label>
@@ -251,50 +363,15 @@
             <span class="slider"></span>
           </label>
         </div>
-        <div class="setting row-between">
-          <div>
-            <label for="accelToggle">自动加速</label>
-            <p class="hint">把装包、编译、跑测试这类比较慢的命令自动放到更快的方式里运行；普通命令和终端里的交互操作保持原样。关掉后全部按原来的方式运行。</p>
-          </div>
-          <label class="switch" aria-label="自动加速开关">
-            <input id="accelToggle" type="checkbox" checked>
-            <span class="slider"></span>
-          </label>
-        </div>
-        <div class="setting row-between">
-          <div>
-            <label for="logToggle">记录出错的任务</label>
-            <p class="hint">失败、超时或被中断的任务会写进「日志」，方便回头查原因。日志可能包含命令输出，发给别人前先看一眼。</p>
-          </div>
-          <label class="switch" aria-label="异常日志开关">
-            <input id="logToggle" type="checkbox">
-            <span class="slider"></span>
-          </label>
-        </div>
-        <div class="setting row-between">
-          <div>
-            <label for="autoRefreshToggle">自动刷新</label>
-            <p class="hint">停留在状态页时每 5 秒更新一次；页面切到后台时自动暂停。</p>
-          </div>
-          <label class="switch" aria-label="自动刷新状态开关">
-            <input id="autoRefreshToggle" type="checkbox" checked>
-            <span class="slider"></span>
-          </label>
-        </div>
-        <div class="setting">
-          <label>外观</label>
-          <div class="theme-picker" role="group" aria-label="界面主题">
-            <button class="theme-option" type="button" data-theme-choice="system">跟随系统</button>
-            <button class="theme-option" type="button" data-theme-choice="light">浅色</button>
-            <button class="theme-option" type="button" data-theme-choice="dark">深色</button>
-          </div>
-          <p class="hint">默认是浅色；深色用了柔和的墨蓝，不会一片黑。</p>
-        </div>
       </section>
     </div>
 
     <div class="tab-panel" data-tab-panel="logs" id="panel-logs" hidden>
-      <section class="card">
+      <div class="quick-row log-switch" role="group" aria-label="日志类型">
+        <button class="chip active" type="button" data-log-view="audit">审计日志</button>
+        <button class="chip" type="button" data-log-view="error">异常日志</button>
+      </div>
+      <section class="card" id="errorLogCard" hidden>
         <div class="section-head">
           <div class="section-title">
             <span class="section-icon" aria-hidden="true">
@@ -316,7 +393,7 @@
         <pre id="logPre" class="log" tabindex="0">暂无异常日志</pre>
       </section>
 
-      <section class="card">
+      <section class="card" id="auditLogCard">
         <div class="section-head">
           <div class="section-title">
             <span class="section-icon" aria-hidden="true">
@@ -342,6 +419,10 @@
           <button class="chip" type="button" data-audit-filter="chroot">chroot</button>
           <button class="chip" type="button" data-audit-filter="txn">事务</button>
         </div>
+        <div class="search-line">
+          <input id="auditSearch" type="search" placeholder="搜索命令、任务号或路径" aria-label="搜索审计日志" autocomplete="off" spellcheck="false">
+          <button class="btn ghost" id="btnClearAuditSearch" type="button">清除</button>
+        </div>
         <div class="meta" id="auditMeta" aria-live="polite"></div>
         <pre id="auditPre" class="log" tabindex="0">暂无审计记录</pre>
       </section>
@@ -362,6 +443,26 @@
         </div>
         <div class="meta" id="overlayMeta" aria-live="polite"></div>
         <div class="entry-list" id="overlayList"></div>
+      </section>
+
+      <section class="card" id="bootGuardCard">
+        <div class="section-head">
+          <div class="section-title">
+            <span class="section-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 12a8 8 0 1 0 2.3-5.6"></path><path d="M4 4v4h4"></path><path d="M12 8v4l2.5 1.5"></path>
+              </svg>
+            </span>
+            <h2>启动保护记录</h2>
+          </div>
+          <div class="btn-row">
+            <button class="btn ghost danger" id="btnCleanBootGuard" type="button">清理停用清单</button>
+            <button class="btn ghost" id="btnLoadBootGuard" type="button">刷新</button>
+          </div>
+        </div>
+        <p class="hint">这里列出最近 20 份被启动保护停用的暂存清单；清理只删清单记录，不清累计次数。</p>
+        <div class="meta" id="bootGuardMeta" aria-live="polite">正在读取启动保护记录…</div>
+        <div class="entry-list" id="bootGuardList"></div>
       </section>
 
       <section class="card">
@@ -460,6 +561,25 @@
       </section>
 
       <section class="card">
+        <div class="section-head">
+          <div class="section-title">
+            <span class="section-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 5h16v11H8l-4 3V5z"></path>
+                <path d="M8 9h8"></path><path d="M8 12.5h5"></path>
+              </svg>
+            </span>
+            <h2>反馈与支持</h2>
+          </div>
+        </div>
+        <p class="hint">有问题或想交流，欢迎加入 QQ 群 <b>524244143</b>（加群答案：root极限玩家）；觉得好用，也欢迎去 GitHub 点个 Star。</p>
+        <div class="info-actions">
+          <button class="btn soft" id="btnJoinQQGroup" type="button">加入 QQ 群<span class="btn-note">答案：root极限玩家</span></button>
+          <button class="btn soft" id="btnStarGithub" type="button">GitHub 点个 Star</button>
+        </div>
+      </section>
+
+      <section class="card">
         <details class="fold" id="helpFold">
           <summary class="fold-summary">
             <span class="section-title">
@@ -480,16 +600,21 @@
           </summary>
           <div class="fold-body help-list">
             <div class="help-item"><b>后台执行器 / 自动守护</b><span>负责排队执行 root 命令，以及让后台服务保持在线。</span></div>
-            <div class="help-item"><b>root 通道</b><span>root 命令队列是否已经准备好。</span></div>
+            <div class="help-item"><b>root 通道</b><span>root 命令队列是否已经准备好；显示「已就绪」就能用。</span></div>
             <div class="help-item"><b>命令超时</b><span>root 命令开始执行后最多跑多长时间，超时会自动停止；排队等待不算在内。</span></div>
-            <div class="help-item"><b>自动加速</b><span>装包、编译、跑测试这类重活会自动走更快的通道；看文件状态、看日志这类轻活和普通命令留在原来的地方。两边共用同一个 Ubuntu，文件不会分开。</span></div>
+            <div class="help-item"><b>自动加速</b><span>装包、编译、跑测试、直接执行 <code>python -m pip</code> / <code>python -m pytest</code> 这类重活会自动走更快的通道；普通命令、交互终端和看文件状态这类轻活留在原来的地方。两边共用同一个 Ubuntu，文件不会分开。</span></div>
             <div class="help-item"><b>Chroot（app）/ Chroot（root）</b><span>分别显示普通命令和装包用的受限 root 两种加速通道是否探活通过；root 通道失败只影响 apt / dpkg，不影响 app 模式。</span></div>
-            <div class="help-item"><b>异常记录</b><span>失败、超时等任务会写进「日志」，可能包含敏感输出。</span></div>
-            <div class="help-item"><b>审计日志</b><span>每次特权任务都会留下摘要、哈希和结果，清理任务记录后仍可追溯；默认不记环境变量、标准输入和文件内容。模块本身给了 App UID root 权限，所以审计只能防遗忘、不能防篡改。</span></div>
-            <div class="help-item"><b>暂存修改</b><span>用 <code>dsh-apply stage</code> 暂存的文件重启后生效；重启后 600 秒内需要确认，否则自动停用。</span></div>
+            <div class="help-item"><b>启动保护</b><span>用 <code>dsh-apply stage</code> 暂存的只读分区文件每次开机都会挂载，并在 600 秒内等启动完成确认；如果没确认就重启/断电，或启动超时未完成，下次开机会自动停用整批改动。状态页显示累计触发次数、最近原因和停用文件数，维护页能查看并清理最近 20 份停用清单；开机特别慢但最终成功时，worker 会补确认，不会误停。</span></div>
+            <div class="help-item"><b>暂存修改</b><span>暂存文件重启后才生效；其中「待确认」表示这次开机还没完成启动确认，详细规则看「启动保护」。</span></div>
+            <div class="help-item"><b>异常记录</b><span>失败、超时等任务会写进「日志」的异常页，可能包含敏感输出；开关在设置里。</span></div>
+            <div class="help-item"><b>审计日志</b><span>每次特权任务都会留下摘要、哈希和结果，清理任务记录后仍可追溯；日志页可在「审计日志 / 异常日志」切换，搜索会扫描所有轮转审计文件，默认不记环境变量、标准输入和文件内容。模块本身给了 App UID root 权限，所以审计只能防遗忘、不能防篡改。</span></div>
+            <div class="help-item"><b>后台 worker 日志</b><span><code>worker.log</code> 超过设置里的上限会自动轮转成 <code>worker.log.1</code>，只保留一份旧日志；设置页能看到当前占用。</span></div>
+            <div class="help-item"><b>正在运行 / 取消任务</b><span>状态页会显示正在跑的任务类型、模式和已运行时间；运行中可以点「取消任务」二次确认终止它，取消会记入审计。</span></div>
             <div class="help-item"><b>最近改动</b><span><code>dsh-apply replace/delete</code> 的修改记录；已提交的可以尝试回滚。</span></div>
             <div class="help-item"><b>事务备份</b><span>默认自动保留最近 20 条已提交或已回滚的改动备份，更早的会清理；失败或未完成的备份会保留。可以在「设置」里改保留数量，也可以在「维护」里手动清理一次。</span></div>
             <div class="help-item"><b>任务记录</b><span><code>dsh-root</code> 执行过的任务会留下命令和环境记录；默认保留最近 100 条、最多 200 MB，可在设置里修改，也能在维护页按当前设置清理一次。</span></div>
+            <div class="help-item"><b>外观与字体</b><span>「设置 → 外观」里可以切换跟随系统 / 浅色 / 深色主题，以及「现代 / 书卷」两种字体风格。</span></div>
+            <div class="help-item"><b>反馈与支持</b><span>「关于 → 反馈与支持」可以加入 QQ 群 524244143（加群答案：root极限玩家），或跳转到 GitHub 给项目点 Star；QQ 按钮需要手机上已安装 QQ。</span></div>
           </div>
         </details>
       </section>
@@ -520,6 +645,7 @@
   </div>
 
   <nav class="tabbar" id="tabbar" aria-label="页面导航">
+    <span class="tab-indicator" id="tabIndicator" aria-hidden="true"></span>
     <button class="tab-btn active" type="button" data-tab="status" aria-current="page">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M3 12h4l2.5-6 4 12 2.5-6H21"></path>
@@ -556,6 +682,6 @@
     </button>
   </nav>
 
-  <script src="app.js?v=3.9.0"></script>
+  <script src="app.js?v=3.10.0"></script>
 </body>
 </html>

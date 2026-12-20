@@ -136,6 +136,72 @@ _dsh_accel_policy_file() {
 }
 DSH_ACCEL_POLICY=$(_dsh_accel_policy_file)
 
+_dsh_accel_find_row() {
+  local want=$1 name root rule subs flags
+  [ -r "$DSH_ACCEL_POLICY" ] || return 1
+  while IFS='|' read -r name root rule subs flags; do
+    case "$name" in
+      ''|'#'*) continue ;;
+    esac
+    [ "$name" = "$want" ] || continue
+    _DSH_ACCEL_ROW_NAME=$name
+    _DSH_ACCEL_ROW_ROOT=$root
+    _DSH_ACCEL_ROW_RULE=$rule
+    _DSH_ACCEL_ROW_SUBS=$subs
+    _DSH_ACCEL_ROW_FLAGS=$flags
+    return 0
+  done < "$DSH_ACCEL_POLICY"
+  return 1
+}
+
+_dsh_accel_python_module() {
+  local -a margs=("$@")
+  local i=0 n=${#margs[@]} arg
+  DSH_ACCEL_MODULE=""
+  DSH_ACCEL_MODULE_ARGS=()
+  while [ "$i" -lt "$n" ]; do
+    arg=${margs[$i]}
+    case "$arg" in
+      -m)
+        if [ $((i + 1)) -lt "$n" ]; then
+          DSH_ACCEL_MODULE=${margs[$((i + 1))]}
+          i=$((i + 2))
+          DSH_ACCEL_MODULE_ARGS=("${margs[@]:$i}")
+          return 0
+        fi
+        return 1
+        ;;
+      -c|--) return 1 ;;
+      -W|-X|--check-hash-based-pycs)
+        i=$((i + 2))
+        ;;
+      -*)
+        i=$((i + 1))
+        ;;
+      *)
+        return 1
+        ;;
+    esac
+  done
+  return 1
+}
+
+_dsh_accel_apply_row() {
+  local row_root=$1
+  if [ "$row_root" = 1 ]; then
+    if dsh_accel_root_available; then
+      DSH_ACCEL_BACKEND=chroot
+      DSH_ACCEL_AS_ROOT=1
+    else
+      # Keep apt/dpkg in proot instead of sending them into a root-mode
+      # chroot whose probe did not pass.
+      DSH_ACCEL_ROOT_UNAVAILABLE=1
+    fi
+  else
+    DSH_ACCEL_BACKEND=chroot
+  fi
+}
+
 _dsh_accel_rule_matches() {
   local command=$1
   local rule=$2
@@ -205,28 +271,35 @@ dsh_accel_decide_argv() {
   DSH_ACCEL_ROOT_UNAVAILABLE=0
   [ -r "$DSH_ACCEL_POLICY" ] || return 0
 
-  local p_name p_root p_rule p_subs p_flags
-  while IFS='|' read -r p_name p_root p_rule p_subs p_flags; do
-    case "$p_name" in
-      ''|'#'*) continue ;;
+  _dsh_accel_find_row "$target" || return 0
+  local p_root=$_DSH_ACCEL_ROW_ROOT
+  local p_rule=$_DSH_ACCEL_ROW_RULE
+  local p_subs=$_DSH_ACCEL_ROW_SUBS
+  local p_flags=$_DSH_ACCEL_ROW_FLAGS
+
+  if [ "$p_rule" = module ]; then
+    _dsh_accel_python_module "$@" || return 0
+    case " $p_subs " in
+      *" $DSH_ACCEL_MODULE "*) ;;
+      *) return 0 ;;
     esac
-    [ "$p_name" = "$target" ] || continue
-    if _dsh_accel_rule_matches "$target" "$p_rule" "$p_subs" "$p_flags" "$@"; then
-      if [ "$p_root" = 1 ]; then
-        if dsh_accel_root_available; then
-          DSH_ACCEL_BACKEND=chroot
-          DSH_ACCEL_AS_ROOT=1
-        else
-          # Keep apt/dpkg in proot instead of sending them into a root-mode
-          # chroot whose probe did not pass.
-          DSH_ACCEL_ROOT_UNAVAILABLE=1
-        fi
-      else
-        DSH_ACCEL_BACKEND=chroot
-      fi
+    _dsh_accel_is_help "${DSH_ACCEL_MODULE_ARGS[@]}" && return 0
+    if _dsh_accel_find_row "$DSH_ACCEL_MODULE"; then
+      _dsh_accel_rule_matches "$DSH_ACCEL_MODULE" "$_DSH_ACCEL_ROW_RULE" \
+        "$_DSH_ACCEL_ROW_SUBS" "$_DSH_ACCEL_ROW_FLAGS" \
+        "${DSH_ACCEL_MODULE_ARGS[@]}" || return 0
+      _dsh_accel_apply_row "$_DSH_ACCEL_ROW_ROOT"
+    else
+      # Python modules without a command row (unittest/build/...) are heavy
+      # as long as they are not a help/version request.
+      DSH_ACCEL_BACKEND=chroot
     fi
     return 0
-  done < "$DSH_ACCEL_POLICY"
+  fi
+
+  if _dsh_accel_rule_matches "$target" "$p_rule" "$p_subs" "$p_flags" "$@"; then
+    _dsh_accel_apply_row "$p_root"
+  fi
   return 0
 }
 
@@ -251,39 +324,7 @@ dsh_accel_decide_command() {
   name=${words[0]##*/}
   case "$name" in
     command|exec|time|nice|nohup) return 0 ;;
-    python|python3|python3.*)
-      local i=1 module="" midx=""
-      while [ "$i" -lt "${#words[@]}" ]; do
-        case "${words[$i]}" in
-          -m)
-            midx=$((i + 1))
-            [ "$midx" -lt "${#words[@]}" ] && module=${words[$midx]}
-            break
-            ;;
-          -c)
-            return 0
-            ;;
-        esac
-        i=$((i + 1))
-      done
-      case "$module" in
-        pip)
-          local -a pip_args=("${words[@]:$((midx + 1))}")
-          dsh_accel_decide_argv pip "${pip_args[@]}"
-          ;;
-        pytest)
-          local -a pytest_args=("${words[@]:$((midx + 1))}")
-          dsh_accel_decide_argv pytest "${pytest_args[@]}"
-          ;;
-        unittest|build|setuptools|venv)
-          local -a mod_args=("${words[@]:$((midx + 1))}")
-          if ! _dsh_accel_is_help "${mod_args[@]}"; then
-            DSH_ACCEL_BACKEND=chroot
-          fi
-          ;;
-      esac
-      return 0
-      ;;
+    python3.*) name=python3 ;;
   esac
   dsh_accel_decide_argv "$name" "${words[@]:1}"
   return 0

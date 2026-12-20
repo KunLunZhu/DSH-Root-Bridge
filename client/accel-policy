@@ -10,6 +10,8 @@ npm|0|subcommand|ci install i add update up upgrade rebuild audit dedupe prune i
 pnpm|0|subcommand|install i add remove rm update up fetch rebuild prune dedupe patch patch-commit run run-script test t build install-test it|serverish
 pip|0|subcommand|install uninstall download wheel
 pip3|0|subcommand|install uninstall download wheel
+python|0|module|pip pip3 pytest py.test unittest build setuptools venv
+python3|0|module|pip pip3 pytest py.test unittest build setuptools venv
 pytest|0|any|-
 py.test|0|any|-
 tox|0|any|-

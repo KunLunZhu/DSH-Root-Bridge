@@ -19,6 +19,20 @@ run_real() {
   exec "$target" "$@"
 }
 
+# Python is only shimmed so `python -m pip/pytest/...` can share the policy
+# table. Every other Python invocation takes the direct proot path before the
+# slower decision logic.
+if [ "$name" = python ] || [ "$name" = python3 ]; then
+  python_skip=1
+  for arg in "$@"; do
+    case "$arg" in
+      -m) python_skip=0; break ;;
+      -c|--) break ;;
+    esac
+  done
+  [ "$python_skip" = 1 ] && run_real "$@"
+fi
+
 if [ "${DSH_CHROOT_ACTIVE:-}" = 1 ] || [ "${DSH_ACCEL_DISABLE:-}" = 1 ]; then
   run_real "$@"
 fi

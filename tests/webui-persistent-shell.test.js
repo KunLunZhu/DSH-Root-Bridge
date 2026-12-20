@@ -334,6 +334,17 @@ async function main() {
       assert.match(out, /^enabled=0$/m);
     });
 
+    await check('save worker log retention setting', async () => {
+      const fn = evalCommandFunction('buildSaveWorkerLogCmd');
+      let out = await runExpect(shell, 'worker log valid', fn('512'), 0);
+      assert.match(out, /^saved=512$/m);
+      assert.equal(fs.readFileSync(path.join(state, 'config', 'worker-log-kb'), 'utf8'), '512\n');
+      await runExpect(shell, 'worker log too low', fn('63'), 2);
+      await runExpect(shell, 'worker log too high', fn('16385'), 2);
+      await runExpect(shell, 'worker log invalid', fn('abc'), 2);
+      await runExpect(shell, 'worker log restore', fn('1024'), 0);
+    });
+
     await check('log toggle valid and failure paths', async () => {
       const fn = evalCommandFunction('buildLogToggleCmd');
       let out = await runExpect(shell, 'log toggle on', fn(true), 0);
@@ -379,8 +390,26 @@ async function main() {
       fs.writeFileSync(path.join(state, 'audit.log'), '{"v":1,"job":"demo"}\n');
       const auditOut = await runExpect(shell, 'audit log', evalTemplate('AUDIT_CMD'), 0);
       assert.match(auditOut, /"job":"demo"/);
+      fs.writeFileSync(path.join(state, 'audit.log.2'), '{"v":1,"job":"oldest"}\n');
+      fs.writeFileSync(path.join(state, 'audit.log.1'), '{"v":1,"job":"older"}\n');
+      fs.writeFileSync(path.join(state, 'audit.log'), '{"v":1,"job":"current"}\n');
+      const mergedOut = await runExpect(shell, 'audit log rotated files', evalTemplate('AUDIT_CMD'), 0);
+      const oldestAt = mergedOut.indexOf('"job":"oldest"');
+      const olderAt = mergedOut.indexOf('"job":"older"');
+      const currentAt = mergedOut.indexOf('"job":"current"');
+      assert.ok(oldestAt >= 0 && olderAt > oldestAt && currentAt > olderAt,
+        'rotated audit files should be merged oldest to newest:\n' + mergedOut);
+      const searchFn = evalCommandFunction('buildAuditSearchCmd');
+      const searchOut = await runExpect(shell, 'audit search rotated', searchFn('older'), 0);
+      assert.match(searchOut, /"job":"older"/);
+      assert.doesNotMatch(searchOut, /"job":"current"/);
+      fs.appendFileSync(path.join(state, 'audit.log'), '{"v":1,"job":"quote","cmd_summary":"it\'s ok"}\n');
+      const quoteOut = await runExpect(shell, 'audit search single quote', searchFn("it's"), 0);
+      assert.match(quoteOut, /it's ok/);
       await runExpect(shell, 'clear audit', evalTemplate('CLEAR_AUDIT_CMD'), 0);
       assert.equal(fs.existsSync(path.join(state, 'audit.log')), false);
+      assert.equal(fs.existsSync(path.join(state, 'audit.log.1')), false);
+      assert.equal(fs.existsSync(path.join(state, 'audit.log.2')), false);
     });
 
     await check('status command', async () => {
@@ -397,6 +426,55 @@ async function main() {
       assert.match(out, /^audit_max_kb=1024$/m);
       assert.match(out, /^audit_rotations=3$/m);
       assert.match(out, /^audit_full=0$/m);
+      assert.match(out, /^audit_files=0$/m);
+      assert.match(out, /^worker_log_kb=1024$/m);
+
+      fs.writeFileSync(path.join(state, 'audit.log'), 'x'.repeat(100) + '\n');
+      fs.writeFileSync(path.join(state, 'audit.log.1'), 'x'.repeat(50) + '\n');
+      const auditSizeOut = await runExpect(shell, 'status audit total', evalTemplate('STATUS_CMD'), 0);
+      assert.match(auditSizeOut, /^audit_files=2$/m);
+      assert.match(auditSizeOut, /^audit_size=152$/m);
+      fs.rmSync(path.join(state, 'audit.log'), { force: true });
+      fs.rmSync(path.join(state, 'audit.log.1'), { force: true });
+
+      const runDir = path.join(chan, 'running', 'job-demo');
+      fs.mkdirSync(runDir, { recursive: true });
+      fs.writeFileSync(path.join(runDir, 'kind'), 'chroot\n');
+      fs.writeFileSync(path.join(runDir, 'mode'), 'app\n');
+      fs.writeFileSync(path.join(runDir, 'started'), String(Math.floor(Date.now() / 1000) - 5) + '\n');
+      const runStatus = await runExpect(shell, 'status running job', evalTemplate('STATUS_CMD'), 0);
+      assert.match(runStatus, /^run_job=job-demo$/m);
+      assert.match(runStatus, /^run_kind=chroot$/m);
+      assert.match(runStatus, /^run_mode=app$/m);
+      const elapsedMatch = runStatus.match(/^run_elapsed=(\d+)$/m);
+      assert.ok(elapsedMatch && Number(elapsedMatch[1]) >= 5, 'run_elapsed should be at least 5s');
+      fs.rmSync(runDir, { recursive: true, force: true });
+
+      fs.writeFileSync(path.join(state, 'overlay', 'boot-guard.count'), '3\n');
+      fs.writeFileSync(path.join(state, 'overlay', 'last-guard'), '1797700000 timeout 2\n');
+      fs.writeFileSync(path.join(state, 'overlay', 'manifest.disabled.1797700000'),
+        '/system/etc/hosts\n/system/etc/example\n');
+      const guardStatus = await runExpect(shell, 'status boot guard', evalTemplate('STATUS_CMD'), 0);
+      assert.match(guardStatus, /^boot_guard_hits=3$/m);
+      assert.match(guardStatus, /^boot_guard_last=1797700000$/m);
+      assert.match(guardStatus, /^boot_guard_reason=timeout$/m);
+      assert.match(guardStatus, /^boot_guard_last_count=2$/m);
+      fs.rmSync(path.join(state, 'overlay', 'boot-guard.count'), { force: true });
+      fs.rmSync(path.join(state, 'overlay', 'last-guard'), { force: true });
+      fs.rmSync(path.join(state, 'overlay', 'manifest.disabled.1797700000'), { force: true });
+
+      const guardHistory = path.join(state, 'overlay', 'boot-guard.history');
+      fs.writeFileSync(guardHistory, '1797700000 timeout 2\n');
+      fs.writeFileSync(path.join(state, 'overlay', 'manifest.disabled.1797700000'),
+        '/system/etc/hosts\n/system/etc/example\n');
+      const guardOut = await runExpect(shell, 'boot guard detail command', evalTemplate('BOOT_GUARD_CMD'), 0);
+      assert.match(guardOut, /^H\t1797700000\ttimeout\t2$/m);
+      assert.match(guardOut, /^M\t1797700000\t2$/m);
+      assert.match(guardOut, /^T\t1797700000\t\/system\/etc\/hosts$/m);
+      await runExpect(shell, 'clear boot guard detail', evalTemplate('CLEAR_BOOT_GUARD_CMD'), 0);
+      assert.equal(fs.existsSync(guardHistory), true);
+      assert.equal(fs.readFileSync(guardHistory, 'utf8'), '');
+      assert.equal(fs.existsSync(path.join(state, 'overlay', 'manifest.disabled.1797700000')), false);
 
       fs.writeFileSync(path.join(chan, 'chroot-ready'), '1 test\n');
       fs.writeFileSync(path.join(chan, 'chroot-root-ready'), '1 test\n');
@@ -408,6 +486,17 @@ async function main() {
       fs.rmSync(path.join(chan, 'chroot-ready'), { force: true });
       fs.rmSync(path.join(chan, 'chroot-root-ready'), { force: true });
       fs.rmSync(path.join(state, 'chroot-probe-root.reason'), { force: true });
+    });
+
+    await check('cancel running job command', async () => {
+      const cancelDir = path.join(chan, 'running', 'job-cancel-test');
+      fs.mkdirSync(cancelDir, { recursive: true });
+      const out = await runExpect(shell, 'cancel running job', evalTemplate('CANCEL_CMD'), 0);
+      assert.match(out, /^cancelled=job-cancel-test$/m);
+      assert.equal(fs.existsSync(path.join(cancelDir, 'cancel')), true);
+      fs.rmSync(cancelDir, { recursive: true, force: true });
+      const noneOut = await runExpect(shell, 'cancel without running job', evalTemplate('CANCEL_CMD'), 0);
+      assert.match(noneOut, /^cancelled=none$/m);
     });
 
     await check('overlay and transaction listings', async () => {

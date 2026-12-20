@@ -46,3 +46,7 @@ jobs:
         run: node tests/dsh-run-proot.test.js
       - name: Run fake-link cache test
         run: node tests/fake-links-cache.test.js
+      - name: Run boot guard test
+        run: node tests/boot-guard.test.js
+      - name: Run worker log rotation test
+        run: node tests/worker-log-rotate.test.js

@@ -12,8 +12,15 @@
   const FULL_LOG_PATH = '/data/adb/dsh-ksu-bridge/error.log';
   const FULL_AUDIT_PATH = '/data/adb/dsh-ksu-bridge/audit.log';
   const THEME_KEY = 'dshRootBridgeTheme';
+  const FONT_KEY = 'dshRootBridgeFont';
   const TAB_KEY = 'dshRootBridgeTab';
+  const LOG_VIEW_KEY = 'dshRootBridgeLogView';
+  const SETTINGS_VIEW_KEY = 'dshRootBridgeSettingsView';
   const REPO_URL = 'https://github.com/KunLunZhu/DSH-Root-Bridge';
+  const QQ_GROUP_NUMBER = '524244143';
+  const QQ_GROUP_ANSWER = 'root极限玩家';
+  const QQ_GROUP_URL = 'mqqapi://card/show_pslcard?src_type=internal&version=1&uin=' +
+    QQ_GROUP_NUMBER + '&card_type=group&source=sharecard';
   const CHANGELOG_URL = REPO_URL + '/blob/main/CHANGELOG.md';
   const UPDATE_API_URL = 'https://api.github.com/repos/KunLunZhu/DSH-Root-Bridge/releases/latest';
 
@@ -26,8 +33,10 @@
   let overlayBusy = false;
   let txnBusy = false;
   let doneBusy = false;
+  let bootGuardBusy = false;
   let updateBusy = false;
   let restartBusy = false;
+  let cancelBusy = false;
   let timeoutDirty = false;
   let lastStatusTimeout = '300';
   let keepDirty = false;
@@ -40,6 +49,8 @@
   let lastStatusAuditMax = '1024';
   let auditRotDirty = false;
   let lastStatusAuditRot = '3';
+  let workerLogDirty = false;
+  let lastStatusWorkerLog = '1024';
   let lastStatusAt = '';
   let autoRefreshEnabled = true;
   let autoRefreshTimer = null;
@@ -51,8 +62,15 @@
   let currentAuditText = '';
   let auditEntries = [];
   let auditFilter = 'all';
+  let auditSearch = '';
+  let auditAllSearch = false;
+  let auditReloadPending = false;
+  let auditSearchTimer = null;
   let currentTab = 'status';
+  let logView = 'audit';
+  let settingsView = 'common';
   let themePreference = 'light';
+  let fontPreference = 'serif';
   let lastStatusData = null;
 
   const $ = (id) => document.getElementById(id);
@@ -169,6 +187,13 @@
       ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
   }
 
+  function runningJobLabel(kind, mode) {
+    if (kind === 'shell') return 'root 命令';
+    if (kind === 'txn') return '事务';
+    if (kind === 'chroot') return 'chroot（' + (mode || '?') + '）';
+    return kind || '任务';
+  }
+
   function openExternalUrl(url) {
     try {
       if (window.ksu_download && typeof window.ksu_download.openExternal === 'function') {
@@ -181,6 +206,29 @@
       return true;
     } catch (e) { /* ignore */ }
     return false;
+  }
+
+  async function openQQGroup() {
+    const btn = $('btnJoinQQGroup');
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
+    try {
+      const r = await ksuExec("/system/bin/am start -a android.intent.action.VIEW -d '" + QQ_GROUP_URL + "'");
+      const output = ((r.stdout || '') + '\n' + (r.stderr || '')).trim();
+      if (r.errno !== 0 || /error|exception|unable to resolve/i.test(output)) {
+        if (!openExternalUrl(QQ_GROUP_URL)) {
+          toast('无法打开 QQ，请确认已安装 QQ 后搜索群 ' + QQ_GROUP_NUMBER + '（答案：' + QQ_GROUP_ANSWER + '）');
+        } else {
+          toast('已尝试打开 QQ；如果没反应，请手动搜索群 ' + QQ_GROUP_NUMBER + '（答案：' + QQ_GROUP_ANSWER + '）');
+        }
+      } else {
+        toast('正在打开 QQ 群 ' + QQ_GROUP_NUMBER);
+      }
+    } catch (err) {
+      toast('打开 QQ 群失败：' + shortError(err));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   function extractSection(text, name) {
@@ -214,7 +262,7 @@
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', dark ? '#17162b' : '#fbfaff');
-    document.querySelectorAll('.theme-option').forEach((btn) => {
+    document.querySelectorAll('.theme-option[data-theme-choice]').forEach((btn) => {
       const active = btn.dataset.themeChoice === themePreference;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
@@ -225,6 +273,29 @@
     themePreference = value === 'light' || value === 'dark' ? value : 'system';
     try { localStorage.setItem(THEME_KEY, themePreference); } catch (e) { /* ignore */ }
     applyTheme();
+  }
+
+  function readFontPref() {
+    try {
+      return localStorage.getItem(FONT_KEY) === 'modern' ? 'modern' : 'serif';
+    } catch (e) {
+      return 'serif';
+    }
+  }
+
+  function applyFontPreference() {
+    document.body.classList.toggle('font-serif', fontPreference === 'serif');
+    document.querySelectorAll('.font-option').forEach((btn) => {
+      const active = btn.dataset.fontChoice === fontPreference;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function setFontPreference(value) {
+    fontPreference = value === 'serif' ? 'serif' : 'modern';
+    try { localStorage.setItem(FONT_KEY, fontPreference); } catch (e) { /* ignore */ }
+    applyFontPreference();
   }
 
   const DONATE_METHODS = {
@@ -285,6 +356,74 @@
     try { localStorage.setItem(TAB_KEY, name); } catch (e) { /* ignore */ }
   }
 
+  function readLogViewPref() {
+    try {
+      const stored = localStorage.getItem(LOG_VIEW_KEY);
+      return stored === 'error' ? 'error' : 'audit';
+    } catch (e) {
+      return 'audit';
+    }
+  }
+
+  function writeLogViewPref(name) {
+    try { localStorage.setItem(LOG_VIEW_KEY, name); } catch (e) { /* ignore */ }
+  }
+
+  function applyLogView() {
+    const showError = logView === 'error';
+    const auditCard = $('auditLogCard');
+    const errorCard = $('errorLogCard');
+    if (auditCard) auditCard.hidden = showError;
+    if (errorCard) errorCard.hidden = !showError;
+    document.querySelectorAll('.chip[data-log-view]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.logView === logView);
+    });
+  }
+
+  function setLogView(view) {
+    logView = view === 'error' ? 'error' : 'audit';
+    writeLogViewPref(logView);
+    applyLogView();
+    if (logView === 'error') loadLog(false);
+    else loadAudit(false);
+  }
+
+  function readSettingsViewPref() {
+    try {
+      const stored = localStorage.getItem(SETTINGS_VIEW_KEY);
+      return ['common', 'theme', 'retention'].includes(stored) ? stored : 'common';
+    } catch (e) {
+      return 'common';
+    }
+  }
+
+  function writeSettingsViewPref(name) {
+    try { localStorage.setItem(SETTINGS_VIEW_KEY, name); } catch (e) { /* ignore */ }
+  }
+
+  function applySettingsView() {
+    const cards = {
+      common: $('settingsCommonCard'),
+      theme: $('settingsThemeCard'),
+      retention: $('settingsRetentionCard'),
+    };
+    Object.keys(cards).forEach((key) => {
+      if (cards[key]) cards[key].hidden = key !== settingsView;
+    });
+    document.querySelectorAll('.chip[data-settings-view]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.settingsView === settingsView);
+    });
+  }
+
+  function setSettingsView(view) {
+    if (!['common', 'theme', 'retention'].includes(view)) view = 'common';
+    settingsView = view;
+    writeSettingsViewPref(settingsView);
+    applySettingsView();
+    const scrollArea = document.querySelector('.wrap');
+    if (scrollArea) scrollArea.scrollTop = 0;
+  }
+
   function activateTab(name) {
     if (!TAB_NAMES.includes(name)) name = 'status';
     currentTab = name;
@@ -298,15 +437,42 @@
       else btn.removeAttribute('aria-current');
     });
     writeTabPref(name);
+    const scrollArea = document.querySelector('.wrap');
+    if (scrollArea) scrollArea.scrollTop = 0;
+    const panel = document.getElementById('panel-' + name);
+    if (panel) {
+      panel.classList.remove('page-enter');
+      void panel.offsetWidth;
+      panel.classList.add('page-enter');
+    }
+    updateTabIndicator();
     if (name === 'logs') {
       loadLog(false);
       loadAudit(false);
+      applyLogView();
     }
     else if (name === 'maintenance') {
       loadOverlay(false);
       loadTransactions(false);
       loadDone(false);
+      loadBootGuard(false);
     }
+    else if (name === 'settings') {
+      applySettingsView();
+    }
+  }
+
+  function updateTabIndicator() {
+    const bar = $('tabbar');
+    const indicator = $('tabIndicator');
+    const active = document.querySelector('.tab-btn.active');
+    if (!bar || !indicator || !active) return;
+    const barRect = bar.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    if (!activeRect.width) return;
+    const left = activeRect.left - barRect.left - bar.clientLeft;
+    indicator.style.width = activeRect.width + 'px';
+    indicator.style.transform = 'translateX(' + left + 'px)';
   }
 
   function armTwoStepButton(btn, idleLabel, armedLabel) {
@@ -403,6 +569,11 @@
   function updateAuditRotDirtyFlag() {
     const flag = $('auditRotDirty');
     if (flag) flag.hidden = !auditRotDirty;
+  }
+
+  function updateWorkerLogDirtyFlag() {
+    const flag = $('workerLogDirty');
+    if (flag) flag.hidden = !workerLogDirty;
   }
 
   function fallbackCopyText(text) {
@@ -503,6 +674,30 @@ Q2=$(ls -1 "$CHAN/queue-chroot" 2>/dev/null | wc -l)
 echo "queue=$((Q1 + Q2))"
 echo "running=$(ls -1 "$CHAN/running" 2>/dev/null | wc -l)"
 echo "done=$(ls -1 "$CHAN/done" 2>/dev/null | wc -l)"
+RUN_JOB=""
+RUN_KIND=""
+RUN_MODE=""
+RUN_ELAPSED=0
+for rj in "$CHAN"/running/*; do
+  [ -d "$rj" ] || continue
+  [ -L "$rj" ] && continue
+  RUN_JOB=\${rj##*/}
+  RUN_KIND=$(head -n 1 "$rj/kind" 2>/dev/null)
+  case "$RUN_KIND" in shell|txn|chroot) ;; *) RUN_KIND=unknown ;; esac
+  RUN_MODE=$(head -n 1 "$rj/mode" 2>/dev/null)
+  case "$RUN_MODE" in app|root) ;; *) RUN_MODE="" ;; esac
+  RUN_START=$(head -n 1 "$rj/started" 2>/dev/null)
+  NOW_S=$(date +%s)
+  case "$RUN_START" in
+    ''|*[!0-9]*) RUN_ELAPSED=0 ;;
+    *) RUN_ELAPSED=$((NOW_S - RUN_START)); [ "$RUN_ELAPSED" -ge 0 ] || RUN_ELAPSED=0 ;;
+  esac
+  break
+done
+echo "run_job=$RUN_JOB"
+echo "run_kind=$RUN_KIND"
+echo "run_mode=$RUN_MODE"
+echo "run_elapsed=$RUN_ELAPSED"
 T=$(cat "$CHAN/timeout" 2>/dev/null)
 [ -n "$T" ] || T=300
 echo "timeout=$T"
@@ -548,12 +743,45 @@ echo "overlay=$OV"
 P=0
 [ -f "$STATE/overlay/pending" ] && P=1
 echo "pending=$P"
+BG_HITS=0
+if [ -f "$STATE/overlay/boot-guard.count" ]; then
+  BG_HITS=$(cat "$STATE/overlay/boot-guard.count" 2>/dev/null)
+  case "$BG_HITS" in ''|*[!0-9]*) BG_HITS=0 ;; esac
+else
+  for bgf in "$STATE"/overlay/manifest.disabled.*; do
+    [ -f "$bgf" ] || continue
+    BG_HITS=$((BG_HITS + 1))
+  done
+fi
+BG_LAST=0
+BG_REASON=unknown
+BG_LAST_COUNT=0
+if [ -f "$STATE/overlay/last-guard" ]; then
+  read -r BG_LAST BG_REASON BG_LAST_COUNT < "$STATE/overlay/last-guard" 2>/dev/null
+else
+  for bgf in "$STATE"/overlay/manifest.disabled.*; do
+    [ -f "$bgf" ] || continue
+    BG_LAST=\${bgf##*manifest.disabled.}
+    BG_LAST_COUNT=$(grep -c . "$bgf" 2>/dev/null)
+  done
+fi
+case "$BG_LAST" in ''|*[!0-9]*) BG_LAST=0 ;; esac
+case "$BG_LAST_COUNT" in ''|*[!0-9]*) BG_LAST_COUNT=0 ;; esac
+case "$BG_REASON" in timeout|interrupted) ;; *) BG_REASON=unknown ;; esac
+echo "boot_guard_hits=$BG_HITS"
+echo "boot_guard_last=$BG_LAST"
+echo "boot_guard_reason=$BG_REASON"
+echo "boot_guard_last_count=$BG_LAST_COUNT"
 LS=0
 [ -f "$STATE/error.log" ] && LS=$(wc -c < "$STATE/error.log" 2>/dev/null)
 echo "logsize=$LS"
 WS=0
 [ -f "$STATE/worker.log" ] && WS=$(wc -c < "$STATE/worker.log" 2>/dev/null)
 echo "workerlogsize=$WS"
+WLK=$(cat "$STATE/config/worker-log-kb" 2>/dev/null)
+case "$WLK" in ''|*[!0-9]*) WLK=1024 ;; esac
+[ "$WLK" -ge 64 ] && [ "$WLK" -le 16384 ] || WLK=1024
+echo "worker_log_kb=$WLK"
 SS=0
 [ -f "$STATE/service.log" ] && SS=$(wc -c < "$STATE/service.log" 2>/dev/null)
 echo "servicelogsize=$SS"
@@ -573,8 +801,22 @@ AF=0
 [ -f "$STATE/config/audit-full-cmd" ] && [ "$(cat "$STATE/config/audit-full-cmd" 2>/dev/null)" = "1" ] && AF=1
 echo "audit_full=$AF"
 AS=0
-[ -f "$STATE/audit.log" ] && AS=$(wc -c < "$STATE/audit.log" 2>/dev/null)
+AUDIT_FILES=0
+for af in "$STATE/audit.log" "$STATE"/audit.log.*; do
+  [ -f "$af" ] || continue
+  case "\${af##*/}" in
+    audit.log|audit.log.[0-9]|audit.log.[0-9][0-9]) ;;
+    *) continue ;;
+  esac
+  AUDIT_FILES=$((AUDIT_FILES + 1))
+  ASZ=$(wc -c < "$af" 2>/dev/null)
+  case "$ASZ" in
+    ''|*[!0-9]*) ;;
+    *) AS=$((AS + ASZ)) ;;
+  esac
+done
 echo "audit_size=$AS"
+echo "audit_files=$AUDIT_FILES"
 `;
 
   const TEST_CMD = `
@@ -635,10 +877,30 @@ rm -f "$STATE/error.log" "$STATE/error.log.1"
 
   const AUDIT_CMD = `
 STATE='${STATE}'
-if [ -f "$STATE/audit.log" ]; then
-  tail -c ${AUDIT_TAIL_BYTES} "$STATE/audit.log" 2>/dev/null
-fi
+{
+  for i in 10 9 8 7 6 5 4 3 2 1; do
+    [ -f "$STATE/audit.log.$i" ] || continue
+    tail -c ${AUDIT_TAIL_BYTES} "$STATE/audit.log.$i" 2>/dev/null
+    printf '\\n'
+  done
+  [ -f "$STATE/audit.log" ] && tail -c ${AUDIT_TAIL_BYTES} "$STATE/audit.log" 2>/dev/null
+} | tail -c ${AUDIT_TAIL_BYTES}
 `;
+
+  function buildAuditSearchCmd(query) {
+    const q = "'" + String(query).replace(/'/g, "'\\''") + "'";
+    return `
+STATE='${STATE}'
+QUERY=${q}
+{
+  for i in 10 9 8 7 6 5 4 3 2 1; do
+    [ -f "$STATE/audit.log.$i" ] || continue
+    grep -F -h -e "$QUERY" "$STATE/audit.log.$i" 2>/dev/null
+  done
+  [ -f "$STATE/audit.log" ] && grep -F -h -e "$QUERY" "$STATE/audit.log" 2>/dev/null
+} | tail -n 200
+`;
+  }
 
   const CLEAR_AUDIT_CMD = `
 STATE='${STATE}'
@@ -666,6 +928,49 @@ if [ -f "$OV/manifest" ]; then
     printf 'O\\t%s\\t%s\\n' "$size" "$target"
   done < "$OV/manifest"
 fi
+exit 0
+)
+`;
+
+  const BOOT_GUARD_CMD = `
+(
+STATE='${STATE}'
+OV="$STATE/overlay"
+if [ -f "$OV/boot-guard.history" ]; then
+  tail -n 20 "$OV/boot-guard.history" 2>/dev/null | while IFS=' ' read -r ep reason count; do
+    [ -n "$ep" ] || continue
+    printf 'H\\t%s\\t%s\\t%s\\n' "$ep" "$reason" "$count"
+  done
+elif [ -f "$OV/last-guard" ]; then
+  read -r ep reason count < "$OV/last-guard" 2>/dev/null
+  [ -n "$ep" ] && printf 'H\\t%s\\t%s\\t%s\\n' "$ep" "$reason" "$count"
+fi
+for f in "$OV"/manifest.disabled.*; do
+  [ -f "$f" ] || continue
+  ep=\${f##*manifest.disabled.}
+  case "$ep" in ''|*[!0-9]*) continue ;; esac
+  count=$(grep -c . "$f" 2>/dev/null)
+  case "$count" in ''|*[!0-9]*) count=0 ;; esac
+  printf 'M\\t%s\\t%s\\n' "$ep" "$count"
+  n=0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    printf 'T\\t%s\\t%s\\n' "$ep" "$line"
+    n=$((n + 1))
+    [ "$n" -lt 100 ] || break
+  done < "$f"
+done
+exit 0
+)
+`;
+
+  const CLEAR_BOOT_GUARD_CMD = `
+(
+STATE='${STATE}'
+OV="$STATE/overlay"
+rm -f "$OV"/manifest.disabled.* 2>/dev/null
+: > "$OV/boot-guard.history" 2>/dev/null
+echo 'cleared=1'
 exit 0
 )
 `;
@@ -761,6 +1066,26 @@ if [ -x "$BB" ]; then
 fi
 echo 'restarted=0'
 exit 1
+)
+`;
+
+  const CANCEL_CMD = `
+(
+CHAN='${CHAN}'
+for d in "$CHAN"/running/*; do
+  [ -d "$d" ] || continue
+  [ -L "$d" ] && continue
+  id=\${d##*/}
+  case "$id" in
+    ''|*[!A-Za-z0-9._-]*) continue ;;
+  esac
+  if : > "$d/cancel" 2>/dev/null; then
+    echo "cancelled=$id"
+    exit 0
+  fi
+done
+echo 'cancelled=none'
+exit 0
 )
 `;
 
@@ -954,6 +1279,30 @@ echo "saved=$T"
 `;
   }
 
+  function buildSaveWorkerLogCmd(value) {
+    return `
+(
+T='${value}'
+STATE='${STATE}'
+case "$T" in
+  ''|*[!0-9]*) echo '无效的 worker 日志大小' >&2; exit 2 ;;
+esac
+[ "$T" -ge 64 ] && [ "$T" -le 16384 ] || { echo 'worker 日志大小必须在 64-16384 KB 之间' >&2; exit 2; }
+mkdir -p "$STATE/config" 2>/dev/null || { echo '无法创建配置目录' >&2; exit 1; }
+chmod 0700 "$STATE/config" 2>/dev/null
+TMP="$STATE/config/worker-log-kb.new.$$"
+printf '%s\\n' "$T" > "$TMP" 2>/dev/null || { echo '写入配置失败' >&2; exit 1; }
+chmod 0600 "$TMP" 2>/dev/null
+mv -f "$TMP" "$STATE/config/worker-log-kb" 2>/dev/null || {
+  rm -f "$TMP"
+  echo '写入配置失败' >&2
+  exit 1
+}
+echo "saved=$T"
+)
+`;
+  }
+
   function buildAuditFullCmd(enabled) {
     const value = enabled ? '1' : '0';
     return `
@@ -1018,7 +1367,7 @@ echo "enabled=${value}"
   }
 
   function markStatusStale() {
-    ['stWorker', 'stSupervisor', 'stReady', 'stChroot', 'stChrootRoot', 'stTimeout', 'stErrlog', 'stOverlay'].forEach((id) => {
+    ['stWorker', 'stSupervisor', 'stReady', 'stChroot', 'stChrootRoot', 'stTimeout', 'stErrlog', 'stOverlay', 'stBootGuard'].forEach((id) => {
       const el = $(id);
       if (!el) return;
       const previous = el.textContent;
@@ -1037,6 +1386,16 @@ echo "enabled=${value}"
       chrootDetail.textContent = '';
       chrootDetail.removeAttribute('title');
     }
+    const bootGuardDetail = $('stBootGuardDetail');
+    if (bootGuardDetail) {
+      bootGuardDetail.hidden = true;
+      bootGuardDetail.textContent = '';
+      bootGuardDetail.removeAttribute('title');
+    }
+    const runningRow = $('stRunningRow');
+    if (runningRow) runningRow.hidden = true;
+    const runningLine = $('stRunning');
+    if (runningLine) runningLine.textContent = '';
   }
 
   function applyStatus(data) {
@@ -1044,12 +1403,12 @@ echo "enabled=${value}"
     const on = (key) => data[key] === '1';
     setTile('stWorker', on('worker') ? '运行中' : '未运行', on('worker') ? 'ok' : 'bad');
     setTile('stSupervisor', on('supervisor') ? '运行中' : '未运行', on('supervisor') ? 'ok' : 'bad');
-    setTile('stReady', on('ready') ? '就绪' : '不可用', on('ready') ? 'ok' : 'bad');
+    setTile('stReady', on('ready') ? '已就绪' : '不可用', on('ready') ? 'ok' : 'bad');
     const accelOn = data.accel !== '0';
-    if (!accelOn) setTile('stChroot', '已关闭', '');
+    if (!accelOn) setTile('stChroot', '已关闭', 'info');
     else if (on('chroot')) setTile('stChroot', '已就绪', 'ok');
     else setTile('stChroot', '不可用', 'warn');
-    if (!accelOn) setTile('stChrootRoot', '已关闭', '');
+    if (!accelOn) setTile('stChrootRoot', '已关闭', 'info');
     else if (on('chroot_root')) setTile('stChrootRoot', '已就绪', 'ok');
     else if (on('chroot')) setTile('stChrootRoot', '失败', 'bad');
     else setTile('stChrootRoot', '不可用', 'warn');
@@ -1070,9 +1429,33 @@ echo "enabled=${value}"
     const accelToggle = $('accelToggle');
     if (accelToggle && !accelToggle.disabled) accelToggle.checked = accelOn;
     const timeout = /^\d+$/.test(data.timeout || '') ? data.timeout : '300';
-    setTile('stTimeout', timeout + ' 秒', '');
-    setTile('stErrlog', on('errlog') ? '已开启' : '已关闭', on('errlog') ? 'ok' : '');
-    setTile('stOverlay', (data.overlay || '0') + ' 项' + (on('pending') ? ' · 待确认' : ''), on('pending') ? 'warn' : '');
+    setTile('stTimeout', timeout + ' 秒', 'info');
+    setTile('stErrlog', on('errlog') ? '已开启' : '已关闭', on('errlog') ? 'ok' : 'info');
+    setTile('stOverlay', (data.overlay || '0') + ' 项' + (on('pending') ? ' · 待确认' : ''), on('pending') ? 'warn' : 'info');
+    const overlayCount = /^\d+$/.test(data.overlay || '') ? Number(data.overlay) : 0;
+    const guardHits = /^\d+$/.test(data.boot_guard_hits || '') ? Number(data.boot_guard_hits) : 0;
+    const guardLast = /^\d+$/.test(data.boot_guard_last || '') ? Number(data.boot_guard_last) : 0;
+    const guardLastCount = /^\d+$/.test(data.boot_guard_last_count || '') ? Number(data.boot_guard_last_count) : 0;
+    if (on('pending')) setTile('stBootGuard', '等待确认', 'warn');
+    else if (overlayCount > 0) setTile('stBootGuard', '已启用', 'ok');
+    else if (guardHits > 0) setTile('stBootGuard', '上次已停用', 'warn');
+    else setTile('stBootGuard', '正常', 'ok');
+    const bootGuardDetail = $('stBootGuardDetail');
+    if (bootGuardDetail) {
+      const details = [];
+      if (guardHits > 0) {
+        let line = '启动保护已触发 ' + guardHits + ' 次';
+        if (guardLast > 0) line += ' · 最近一次 ' + formatTimestamp(guardLast);
+        if (guardLastCount > 0) line += '，停用 ' + guardLastCount + ' 个文件';
+        details.push(line);
+        if (data.boot_guard_reason === 'timeout') details.push('原因：开机超过 600 秒未确认');
+        else if (data.boot_guard_reason === 'interrupted') details.push('原因：没等确认完成就重启或断电');
+      }
+      bootGuardDetail.hidden = details.length === 0;
+      bootGuardDetail.textContent = details.join(' · ');
+      if (details.length) bootGuardDetail.title = '详细记录见 /data/adb/dsh-ksu-bridge/overlay/boot.log';
+      else bootGuardDetail.removeAttribute('title');
+    }
     lastStatusTimeout = timeout;
     const input = $('timeoutInput');
     if (input) {
@@ -1140,6 +1523,19 @@ echo "enabled=${value}"
     }
     const auditFullToggle = $('auditFullToggle');
     if (auditFullToggle && !auditFullToggle.disabled) auditFullToggle.checked = on('audit_full');
+    const workerLog = /^\d+$/.test(data.worker_log_kb || '') ? data.worker_log_kb : '1024';
+    lastStatusWorkerLog = workerLog;
+    const workerLogInput = $('workerLogInput');
+    if (workerLogInput) {
+      if (!workerLogDirty) {
+        if (document.activeElement !== workerLogInput) workerLogInput.value = workerLog;
+      } else if (workerLogInput.value.trim() === workerLog) {
+        workerLogDirty = false;
+      }
+      updateWorkerLogDirtyFlag();
+    }
+    const workerLogCurrent = $('workerLogCurrent');
+    if (workerLogCurrent) workerLogCurrent.textContent = formatBytes(Number(data.workerlogsize || 0) || 0);
     const logToggle = $('logToggle');
     if (logToggle && !logToggle.disabled) logToggle.checked = on('errlog');
     const meta = $('stMeta');
@@ -1151,6 +1547,24 @@ echo "enabled=${value}"
     meta.classList.toggle('warn', !coreOk);
     $('stCounts').textContent = '队列 ' + (data.queue || '0') +
       ' · 运行中 ' + (data.running || '0') + ' · 已完成 ' + (data.done || '0');
+    const runningLine = $('stRunning');
+    if (runningLine) {
+      if (data.run_job) {
+        const elapsed = /^\d+$/.test(data.run_elapsed || '') ? data.run_elapsed : '0';
+        runningLine.textContent = '正在跑：' + runningJobLabel(data.run_kind, data.run_mode) +
+          ' · job=' + data.run_job + ' · 已运行 ' + elapsed + ' 秒';
+      } else {
+        runningLine.textContent = '';
+      }
+    }
+    const runningRow = $('stRunningRow');
+    if (runningRow) runningRow.hidden = !data.run_job;
+    const cancelBtn = $('btnCancelJob');
+    if (cancelBtn) {
+      if (!data.run_job && cancelBtn.dataset.armed === '1') {
+        resetArmedButton(cancelBtn, '取消任务');
+      }
+    }
     lastStatusAt = nowLabel();
     $('stUpdated').textContent = '最后更新 ' + lastStatusAt;
     if (auditEntries.length) renderAudit();
@@ -1226,6 +1640,44 @@ echo "enabled=${value}"
       }
     });
     return result;
+  }
+
+  function parseBootGuard(text) {
+    const history = new Map();
+    const manifests = new Map();
+    String(text || '').split(/\r?\n/).forEach((line) => {
+      if (!line) return;
+      const parts = line.split('\t');
+      if (parts[0] === 'H' && parts.length >= 4) {
+        history.set(parts[1], { reason: parts[2], count: Number(parts[3]) || 0 });
+      } else if (parts[0] === 'M' && parts.length >= 3) {
+        if (!manifests.has(parts[1])) manifests.set(parts[1], { count: 0, targets: [] });
+        manifests.get(parts[1]).count = Number(parts[2]) || 0;
+      } else if (parts[0] === 'T' && parts.length >= 3) {
+        if (!manifests.has(parts[1])) manifests.set(parts[1], { count: 0, targets: [] });
+        manifests.get(parts[1]).targets.push(parts.slice(2).join('\t'));
+      }
+    });
+    const keys = new Set([...history.keys(), ...manifests.keys()]);
+    return Array.from(keys).map((key) => {
+      const h = history.get(key) || {};
+      const m = manifests.get(key) || {};
+      return {
+        epoch: Number(key) || 0,
+        reason: h.reason || 'unknown',
+        count: Number(m.count || h.count || 0) || 0,
+        targets: m.targets || [],
+        hasManifest: manifests.has(key),
+      };
+    }).filter((item) => item.epoch > 0)
+      .sort((a, b) => b.epoch - a.epoch)
+      .slice(0, 20);
+  }
+
+  function bootGuardReasonLabel(reason) {
+    if (reason === 'timeout') return '开机超过 600 秒未确认';
+    if (reason === 'interrupted') return '没等确认完成就重启或断电';
+    return '原因未记录';
   }
 
   function txnStatusInfo(status) {
@@ -1337,6 +1789,92 @@ echo "enabled=${value}"
       item.appendChild(actions);
       list.appendChild(item);
     });
+  }
+
+  function renderBootGuard(records) {
+    const meta = $('bootGuardMeta');
+    const list = $('bootGuardList');
+    if (!meta || !list) return;
+    list.textContent = '';
+    meta.classList.remove('error');
+    if (!records.length) {
+      meta.textContent = '暂无启动保护记录';
+      return;
+    }
+    const hits = lastStatusData && /^\d+$/.test(lastStatusData.boot_guard_hits || '')
+      ? Number(lastStatusData.boot_guard_hits)
+      : records.length;
+    meta.textContent = '最近 ' + records.length + ' 条 · 累计触发 ' + hits + ' 次';
+    records.forEach((record) => {
+      const item = document.createElement('div');
+      item.className = 'entry-row boot-guard-row';
+      const title = document.createElement('div');
+      title.className = 'entry-title';
+      title.textContent = formatTimestamp(record.epoch) + ' · ' + bootGuardReasonLabel(record.reason);
+      const sub = document.createElement('div');
+      sub.className = 'entry-sub';
+      sub.textContent = '停用 ' + record.count + ' 个文件' +
+        (record.hasManifest ? '' : ' · 清单已清理');
+      item.appendChild(title);
+      item.appendChild(sub);
+      if (record.targets.length) {
+        const paths = document.createElement('div');
+        paths.className = 'entry-sub paths';
+        const shown = record.targets.slice(0, 50);
+        paths.textContent = shown.join('\n') +
+          (record.targets.length > shown.length ? '\n… 还有 ' + (record.targets.length - shown.length) + ' 个' : '');
+        item.appendChild(paths);
+      }
+      list.appendChild(item);
+    });
+  }
+
+  async function loadBootGuard(manual) {
+    if (bootGuardBusy) return;
+    bootGuardBusy = true;
+    const btn = $('btnLoadBootGuard');
+    const label = btn ? btn.textContent : '';
+    if (manual && btn) {
+      btn.disabled = true;
+      btn.textContent = '读取中…';
+    }
+    const meta = $('bootGuardMeta');
+    try {
+      const r = await ksuExec(BOOT_GUARD_CMD);
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      renderBootGuard(parseBootGuard(r.stdout));
+    } catch (err) {
+      if (meta) {
+        meta.textContent = '读取启动保护记录失败：' + shortError(err);
+        meta.classList.add('error');
+      }
+      if (manual) toast('读取启动保护记录失败：' + shortError(err));
+    } finally {
+      bootGuardBusy = false;
+      if (manual && btn) {
+        btn.disabled = false;
+        btn.textContent = label || '刷新';
+      }
+    }
+  }
+
+  async function cleanBootGuard() {
+    const btn = $('btnCleanBootGuard');
+    if (!btn) return;
+    if (!armTwoStepButton(btn, '清理停用清单', '确认清理')) return;
+    btn.disabled = true;
+    btn.textContent = '清理中…';
+    try {
+      const r = await ksuExec(CLEAR_BOOT_GUARD_CMD);
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      toast('启动保护停用清单已清理');
+      await loadBootGuard(false);
+      await refreshStatus(false);
+    } catch (err) {
+      toast('清理失败：' + shortError(err));
+    } finally {
+      if (btn.isConnected) resetArmedButton(btn, '清理停用清单');
+    }
   }
 
   async function loadOverlay(manual) {
@@ -1586,6 +2124,35 @@ echo "enabled=${value}"
     }
   }
 
+  async function cancelRunningJob() {
+    if (cancelBusy) return;
+    const btn = $('btnCancelJob');
+    const row = $('stRunningRow');
+    if (!btn || !row || row.hidden) {
+      toast('当前没有正在运行的任务');
+      return;
+    }
+    if (!armTwoStepButton(btn, '取消任务', '确认取消')) return;
+    cancelBusy = true;
+    btn.disabled = true;
+    btn.textContent = '取消中…';
+    try {
+      const r = await ksuExec(CANCEL_CMD);
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      const out = (r.stdout || '').trim();
+      const match = out.match(/^cancelled=(.+)$/m);
+      const id = match ? match[1].trim() : '';
+      if (!id || id === 'none') toast('当前没有正在运行的任务');
+      else toast('已请求取消任务 ' + id + '，等 worker 收尾');
+      await refreshStatus(false);
+    } catch (err) {
+      toast('取消失败：' + shortError(err));
+    } finally {
+      cancelBusy = false;
+      if (btn.isConnected) resetArmedButton(btn, '取消任务');
+    }
+  }
+
   async function checkUpdate() {
     if (updateBusy) return;
     updateBusy = true;
@@ -1663,6 +2230,10 @@ echo "enabled=${value}"
       lines.push('队列 ' + (data.queue || '0') +
         ' · 运行中 ' + (data.running || '0') +
         ' · 已完成 ' + (data.done || '0'));
+      if (data.run_job) {
+        lines.push('正在运行: ' + runningJobLabel(data.run_kind, data.run_mode) +
+          ' · job=' + data.run_job + ' · 已运行 ' + (data.run_elapsed || '0') + ' 秒');
+      }
       lines.push('默认超时: ' + (data.timeout || '?') + ' 秒 · 异常日志记录: ' + (data.errlog === '1' ? '开启' : '关闭'));
       if (data.accel === '0') {
         lines.push('Chroot（app）: 已关闭 · Chroot（root）: 已关闭');
@@ -1676,9 +2247,18 @@ echo "enabled=${value}"
       lines.push('任务记录: 保留 ' + (data.done_keep || '100') + ' 条 · 最多 ' +
         (data.done_max_mb || '200') + ' MB · 当前已完成 ' + (data.done || '0') + ' 条');
       lines.push('Overlay: ' + (data.overlay || '0') + ' 项' + (data.pending === '1' ? '（待确认）' : ''));
+      lines.push('启动保护: 累计触发 ' + (data.boot_guard_hits || '0') + ' 次');
+      if (data.boot_guard_last && data.boot_guard_last !== '0') {
+        const reason = data.boot_guard_reason === 'timeout'
+          ? '开机超过 600 秒未确认'
+          : (data.boot_guard_reason === 'interrupted' ? '没等确认完成就重启或断电' : '原因未知');
+        lines.push('最近一次启动保护: ' + formatTimestamp(data.boot_guard_last) +
+          ' · ' + reason + ' · 停用 ' + (data.boot_guard_last_count || '0') + ' 个文件');
+      }
       lines.push('日志大小: error.log ' + (data.logsize || '0') +
         ' B · worker.log ' + (data.workerlogsize || '0') +
-        ' B · service.log ' + (data.servicelogsize || '0') + ' B');
+        ' B（上限 ' + (data.worker_log_kb || '1024') + ' KB）' +
+        ' · service.log ' + (data.servicelogsize || '0') + ' B');
       lines.push('审计日志: ' + (data.audit_size || '0') + ' B · 单文件上限 ' +
         (data.audit_max_kb || '1024') + ' KB × 轮转 ' + (data.audit_rotations || '3') +
         ' 份 · 完整命令' + (data.audit_full === '1' ? '开启' : '关闭'));
@@ -1930,6 +2510,37 @@ echo "enabled=${value}"
     }
   }
 
+  async function saveWorkerLog() {
+    const btn = $('btnSaveWorkerLog');
+    if (btn.disabled) return;
+    const raw = $('workerLogInput').value.trim();
+    if (!/^\d+$/.test(raw)) {
+      toast('请输入整数 KB 数');
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 64 || value > 16384) {
+      toast('worker 日志大小范围是 64-16384 KB');
+      return;
+    }
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const r = await ksuExec(buildSaveWorkerLogCmd(String(value)));
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      workerLogDirty = false;
+      updateWorkerLogDirtyFlag();
+      toast('已保存：worker 日志最多占用 ' + value + ' KB');
+      await refreshStatus(false);
+    } catch (err) {
+      toast('保存失败：' + describeError(err));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label || '保存';
+    }
+  }
+
   async function onAuditFullToggle() {
     const box = $('auditFullToggle');
     if (auditFullBusy) return;
@@ -2077,12 +2688,13 @@ echo "enabled=${value}"
     toast(ok ? '异常日志已复制' : '复制失败，请长按日志手动复制');
   }
 
-  function auditMatches(entry, filter) {
-    if (filter === 'ok') return entry.status === 'ok';
-    if (filter === 'failed') return entry.status !== 'ok';
-    if (filter === 'root') return entry.channel === 'root';
-    if (filter === 'chroot') return entry.channel === 'chroot';
-    if (filter === 'txn') return entry.kind === 'txn';
+  function auditMatches(entry, filter, query) {
+    if (filter === 'ok' && entry.status !== 'ok') return false;
+    if (filter === 'failed' && entry.status === 'ok') return false;
+    if (filter === 'root' && entry.channel !== 'root') return false;
+    if (filter === 'chroot' && entry.channel !== 'chroot') return false;
+    if (filter === 'txn' && entry.kind !== 'txn') return false;
+    if (query && !formatAuditEntry(entry).toLowerCase().includes(query.toLowerCase())) return false;
     return true;
   }
 
@@ -2093,6 +2705,7 @@ echo "enabled=${value}"
     if (entry.status === 'invalid') return '无效任务';
     if (entry.reason === 'timeout') return '超时';
     if (entry.reason === 'output_limit') return '输出超限';
+    if (entry.reason === 'cancelled') return '已取消';
     if (entry.reason === 'root_not_ready') return 'root 探活失败';
     return '失败';
   }
@@ -2137,7 +2750,8 @@ echo "enabled=${value}"
     const pre = $('auditPre');
     const meta = $('auditMeta');
     if (!pre || !meta) return;
-    const visible = auditEntries.filter((entry) => auditMatches(entry, auditFilter));
+    const query = auditSearch.trim();
+    const visible = auditEntries.filter((entry) => auditMatches(entry, auditFilter, auditAllSearch ? '' : query));
     if (visible.length) {
       currentAuditText = visible.map(formatAuditEntry).join('\n');
       pre.textContent = currentAuditText;
@@ -2149,16 +2763,32 @@ echo "enabled=${value}"
     const maxKb = data.audit_max_kb || lastStatusAuditMax || '1024';
     const rotations = data.audit_rotations || lastStatusAuditRot || '3';
     const full = data.audit_full === '1' ? '开启' : '关闭';
-    meta.textContent = '共 ' + auditEntries.length + ' 条 · 显示 ' + visible.length +
-      ' 条 · 单文件上限 ' + maxKb + ' KB × 轮转 ' + rotations + ' 份 · 完整命令' + full +
-      ' · 更新于 ' + nowLabel();
-    meta.title = '完整内容位于 ' + FULL_AUDIT_PATH + '，页面只显示最后 64 KB';
+    if (query) {
+      const shortQuery = query.length > 16 ? query.slice(0, 16) + '…' : query;
+      meta.textContent = '搜索“' + shortQuery + '” · 命中 ' + auditEntries.length + ' 条' +
+        (auditAllSearch ? '（最多显示最近 200 条）' : '') +
+        ' · 当前筛选显示 ' + visible.length + ' 条 · 完整命令' + full +
+        ' · 更新于 ' + nowLabel();
+      meta.title = auditAllSearch
+        ? '搜索范围：' + FULL_AUDIT_PATH + ' 及所有轮转旧文件'
+        : '搜索范围：页面已加载的最后 64 KB';
+    } else {
+      meta.textContent = '共 ' + auditEntries.length + ' 条 · 显示 ' + visible.length +
+        ' 条 · 单文件上限 ' + maxKb + ' KB × 轮转 ' + rotations + ' 份 · 完整命令' + full +
+        ' · 更新于 ' + nowLabel();
+      meta.title = '完整内容位于 ' + FULL_AUDIT_PATH + ' 及轮转旧文件，页面显示合并后的最后 64 KB';
+    }
     meta.classList.remove('error');
   }
 
   async function loadAudit(manual) {
-    if (auditBusy) return;
+    if (auditBusy) {
+      auditReloadPending = true;
+      return;
+    }
     auditBusy = true;
+    const query = auditSearch.trim();
+    const command = query ? buildAuditSearchCmd(query) : AUDIT_CMD;
     const btn = $('btnLoadAudit');
     const label = btn ? btn.textContent : '';
     if (manual && btn) {
@@ -2168,7 +2798,7 @@ echo "enabled=${value}"
     const pre = $('auditPre');
     const meta = $('auditMeta');
     try {
-      const r = await ksuExec(AUDIT_CMD);
+      const r = await ksuExec(command);
       if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
       const entries = [];
       r.stdout.split(/\r?\n/).forEach((line) => {
@@ -2182,9 +2812,11 @@ echo "enabled=${value}"
         }
       });
       auditEntries = entries;
+      auditAllSearch = !!query;
       renderAudit();
     } catch (err) {
       auditEntries = [];
+      auditAllSearch = false;
       currentAuditText = '';
       pre.textContent = '读取审计日志失败：' + describeError(err);
       meta.textContent = '读取审计日志失败：' + describeError(err);
@@ -2194,6 +2826,10 @@ echo "enabled=${value}"
       if (manual && btn) {
         btn.disabled = false;
         btn.textContent = label || '刷新';
+      }
+      if (auditReloadPending) {
+        auditReloadPending = false;
+        loadAudit(false);
       }
     }
   }
@@ -2272,6 +2908,12 @@ echo "enabled=${value}"
 
     themePreference = readThemePref();
     applyTheme();
+    fontPreference = readFontPref();
+    applyFontPreference();
+    logView = readLogViewPref();
+    applyLogView();
+    settingsView = readSettingsViewPref();
+    applySettingsView();
     const darkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
     if (darkQuery) {
       const onColorSchemeChange = () => {
@@ -2283,8 +2925,11 @@ echo "enabled=${value}"
         darkQuery.addListener(onColorSchemeChange);
       }
     }
-    document.querySelectorAll('.theme-option').forEach((btn) => {
+    document.querySelectorAll('.theme-option[data-theme-choice]').forEach((btn) => {
       btn.addEventListener('click', () => setThemePreference(btn.dataset.themeChoice));
+    });
+    document.querySelectorAll('.font-option').forEach((btn) => {
+      btn.addEventListener('click', () => setFontPreference(btn.dataset.fontChoice));
     });
 
     autoRefreshEnabled = readAutoRefreshPref();
@@ -2441,8 +3086,34 @@ echo "enabled=${value}"
       });
     });
 
+    $('workerLogInput').addEventListener('input', () => {
+      workerLogDirty = true;
+      updateWorkerLogDirtyFlag();
+    });
+    $('workerLogInput').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        saveWorkerLog();
+      } else if (ev.key === 'Escape') {
+        $('workerLogInput').value = lastStatusWorkerLog;
+        workerLogDirty = false;
+        updateWorkerLogDirtyFlag();
+        $('workerLogInput').blur();
+      }
+    });
+    document.querySelectorAll('.chip[data-worker-log]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const input = $('workerLogInput');
+        input.value = btn.dataset.workerLog;
+        workerLogDirty = true;
+        updateWorkerLogDirtyFlag();
+        input.focus();
+      });
+    });
+
     $('btnRefresh').addEventListener('click', () => refreshStatus(true));
     $('btnRestart').addEventListener('click', restartWorker);
+    $('btnCancelJob').addEventListener('click', cancelRunningJob);
     $('btnTest').addEventListener('click', testChannel);
     $('btnCopyTestResult').addEventListener('click', copyTestResult);
     $('btnCopyDiag').addEventListener('click', copyDiagnostics);
@@ -2452,6 +3123,7 @@ echo "enabled=${value}"
     $('btnSaveDoneMax').addEventListener('click', saveDoneMax);
     $('btnSaveAuditMax').addEventListener('click', saveAuditMax);
     $('btnSaveAuditRot').addEventListener('click', saveAuditRot);
+    $('btnSaveWorkerLog').addEventListener('click', saveWorkerLog);
     $('accelToggle').addEventListener('change', onAccelToggle);
     $('auditFullToggle').addEventListener('change', onAuditFullToggle);
     $('logToggle').addEventListener('change', onLogToggle);
@@ -2464,6 +3136,31 @@ echo "enabled=${value}"
     document.querySelectorAll('.chip[data-audit-filter]').forEach((btn) => {
       btn.addEventListener('click', () => setAuditFilter(btn.dataset.auditFilter));
     });
+    document.querySelectorAll('.chip[data-log-view]').forEach((btn) => {
+      btn.addEventListener('click', () => setLogView(btn.dataset.logView));
+    });
+    document.querySelectorAll('.chip[data-settings-view]').forEach((btn) => {
+      btn.addEventListener('click', () => setSettingsView(btn.dataset.settingsView));
+    });
+    $('auditSearch').addEventListener('input', () => {
+      auditSearch = $('auditSearch').value;
+      renderAudit();
+      if (auditSearchTimer) clearTimeout(auditSearchTimer);
+      auditSearchTimer = setTimeout(() => {
+        auditSearchTimer = null;
+        loadAudit(false);
+      }, 300);
+    });
+    $('btnClearAuditSearch').addEventListener('click', () => {
+      if (auditSearchTimer) {
+        clearTimeout(auditSearchTimer);
+        auditSearchTimer = null;
+      }
+      $('auditSearch').value = '';
+      auditSearch = '';
+      renderAudit();
+      loadAudit(false);
+    });
     $('btnLoadOverlay').addEventListener('click', () => loadOverlay(true));
     $('overlayList').addEventListener('click', onOverlayListClick);
     $('btnLoadTxn').addEventListener('click', () => loadTransactions(true));
@@ -2471,6 +3168,8 @@ echo "enabled=${value}"
     $('txnList').addEventListener('click', onTxnListClick);
     $('btnLoadDone').addEventListener('click', () => loadDone(true));
     $('btnCleanDone').addEventListener('click', cleanDone);
+    $('btnLoadBootGuard').addEventListener('click', () => loadBootGuard(true));
+    $('btnCleanBootGuard').addEventListener('click', cleanBootGuard);
     $('btnOpenHome').addEventListener('click', () => {
       if (!openExternalUrl(REPO_URL)) toast('无法打开项目主页');
     });
@@ -2480,6 +3179,10 @@ echo "enabled=${value}"
     $('btnCheckUpdate').addEventListener('click', checkUpdate);
     $('btnDonateAlipay').addEventListener('click', () => openDonate('alipay'));
     $('btnDonateWechat').addEventListener('click', () => openDonate('wechat'));
+    $('btnJoinQQGroup').addEventListener('click', openQQGroup);
+    $('btnStarGithub').addEventListener('click', () => {
+      if (!openExternalUrl(REPO_URL)) toast('无法打开 GitHub 项目页');
+    });
     $('btnCloseDonate').addEventListener('click', closeDonate);
     $('donateBackdrop').addEventListener('click', closeDonate);
     document.querySelectorAll('.donate-tab').forEach((btn) => {
@@ -2492,6 +3195,10 @@ echo "enabled=${value}"
     document.querySelectorAll('.tab-btn').forEach((btn) => {
       btn.addEventListener('click', () => activateTab(btn.dataset.tab));
     });
+    window.addEventListener('resize', updateTabIndicator);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(updateTabIndicator);
+    }
 
     document.addEventListener('visibilitychange', () => {
       syncAutoRefresh();

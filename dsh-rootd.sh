@@ -30,6 +30,7 @@ ACCEL_MARKER="$CHAN/accel"
 TXN_BIN="$MODDIR/bin/dsh-txn"
 DONE_CLEAN="$MODDIR/bin/dsh-done-clean"
 LOG="$STATEDIR/worker.log"
+WORKER_LOG_CFG="$STATEDIR/config/worker-log-kb"
 AUDIT_LOG="$STATEDIR/audit.log"
 PROBE_APP_REASON="$STATEDIR/chroot-probe-app.reason"
 PROBE_ROOT_REASON="$STATEDIR/chroot-probe-root.reason"
@@ -53,12 +54,49 @@ else
   }
 fi
 
+load_worker_log_limit() {
+  wl_kb=1024
+  if [ -r "$WORKER_LOG_CFG" ]; then
+    wl_raw=""
+    IFS= read -r wl_raw < "$WORKER_LOG_CFG" 2>/dev/null || true
+    case "$wl_raw" in
+      ''|*[!0-9]*) ;;
+      *)
+        if [ "$wl_raw" -ge 64 ] && [ "$wl_raw" -le 16384 ]; then
+          wl_kb=$wl_raw
+        fi
+        ;;
+    esac
+  fi
+  WORKER_LOG_MAX_BYTES=$((wl_kb * 1024))
+}
+
 mkdir -p "$STATEDIR" 2>/dev/null
 chmod 0700 "$STATEDIR" 2>/dev/null
+load_worker_log_limit
+if [ -f "$LOG" ]; then
+  wl_size=$(stat -c %s "$LOG" 2>/dev/null)
+  case "$wl_size" in ''|*[!0-9]*) wl_size=0 ;; esac
+  if [ "$wl_size" -ge "$WORKER_LOG_MAX_BYTES" ]; then
+    mv -f "$LOG" "$LOG.1" 2>/dev/null
+  fi
+fi
 exec >> "$LOG" 2>&1
 
 log_msg() {
   printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
+}
+
+rotate_worker_log() {
+  [ -f "$LOG" ] || return 0
+  load_worker_log_limit
+  rwl_size=$(stat -c %s "$LOG" 2>/dev/null)
+  case "$rwl_size" in ''|*[!0-9]*) rwl_size=0 ;; esac
+  [ "$rwl_size" -ge "$WORKER_LOG_MAX_BYTES" ] || return 0
+  mv -f "$LOG" "$LOG.1" 2>/dev/null || return 0
+  exec >> "$LOG" 2>&1
+  log_msg "worker log rotated limit=${WORKER_LOG_MAX_BYTES} bytes"
+  return 0
 }
 
 error_log_enabled() {
@@ -203,7 +241,7 @@ install_prompt_plugin() {
   chown "$APP_UID:$APP_UID" "$ppp_dir" 2>/dev/null
   chcon_rootfs_paths "$ppp_dir"
   if [ "$ppp_force" = "1" ] || [ ! -f "$ppp_file" ] || \
-     ! grep -F -q 'dsh-root-bridge:v3.9.0:prompt' "$ppp_file" 2>/dev/null; then
+     ! grep -F -q 'dsh-root-bridge:v3.10.0:prompt' "$ppp_file" 2>/dev/null; then
     cp "$ppp_src" "$ppp_file.new.$$" 2>/dev/null &&
       chmod 0644 "$ppp_file.new.$$" &&
       chown "$APP_UID:$APP_UID" "$ppp_file.new.$$" 2>/dev/null &&
@@ -557,6 +595,15 @@ maintain_chroot_ready() {
   return 0
 }
 
+confirm_overlay_boot() {
+  [ -f "$STATEDIR/overlay/pending" ] || return 0
+  [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 0
+  rm -f "$STATEDIR/overlay/pending" "$STATEDIR/overlay/pending.timeout"
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" \
+    "boot confirmed (late); overlays kept" >> "$STATEDIR/overlay/boot.log" 2>/dev/null
+  return 0
+}
+
 cleanup_chroot_owner() {
   cco_job=$1
   cco_marker="$cco_job/owner-marker"
@@ -564,12 +611,17 @@ cleanup_chroot_owner() {
   cco_mode=$(cat "$cco_job/mode" 2>/dev/null)
   [ -n "$ROOTFS_CONTEXT" ] || detect_rootfs_context
   cco_rc=0
-  if [ "$cco_mode" = "root" ]; then
+  if [ "$cco_mode" = "root" ] && [ -n "$ROOTFS_CONTEXT" ]; then
+    # One traversal restores both ownership and SELinux context for root jobs.
+    /system/bin/find "$ROOTFS" -xdev -newercm "$cco_marker" \
+      -exec /system/bin/chown -h "$APP_UID:$APP_GID" {} + \
+      -exec /system/bin/chcon -h "$ROOTFS_CONTEXT" {} + \
+      >>"$cco_job/stderr" 2>&1 || cco_rc=$?
+  elif [ "$cco_mode" = "root" ]; then
     /system/bin/find "$ROOTFS" -xdev -newercm "$cco_marker" \
       -exec /system/bin/chown -h "$APP_UID:$APP_GID" {} + \
       >>"$cco_job/stderr" 2>&1 || cco_rc=$?
-  fi
-  if [ -n "$ROOTFS_CONTEXT" ]; then
+  elif [ -n "$ROOTFS_CONTEXT" ]; then
     /system/bin/find "$ROOTFS" -xdev -newercm "$cco_marker" \
       -exec /system/bin/chcon -h "$ROOTFS_CONTEXT" {} + \
       >>"$cco_job/stderr" 2>&1 || cco_rc=$?
@@ -854,19 +906,29 @@ run_job() {
   timed_out=0
   output_limited=0
   output_truncated=0
+  cancelled=0
+  monitor_tick=0
   while kill -0 "$CURRENT_PGID" 2>/dev/null; do
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-      timed_out=1
+    if [ -f "$jobdir/cancel" ]; then
+      cancelled=1
+      rm -f "$jobdir/cancel" 2>/dev/null
       break
     fi
-    if output_limit_exceeded "$jobdir"; then
-      output_limited=1
-      break
+    if [ $((monitor_tick % 2)) -eq 0 ]; then
+      if [ "$(date +%s)" -ge "$deadline" ]; then
+        timed_out=1
+        break
+      fi
+      if output_limit_exceeded "$jobdir"; then
+        output_limited=1
+        break
+      fi
     fi
-    sleep 0.1
+    monitor_tick=$((monitor_tick + 1))
+    sleep 0.05
   done
 
-  if [ "$timed_out" = "1" ] || [ "$output_limited" = "1" ]; then
+  if [ "$timed_out" = "1" ] || [ "$output_limited" = "1" ] || [ "$cancelled" = "1" ]; then
     terminate_group "$CURRENT_PGID"
   fi
 
@@ -883,6 +945,9 @@ run_job() {
   if [ "$timed_out" = "1" ]; then
     rc=124
     printf '%s\n' "dsh-root: job timed out after $((deadline - job_start))s" >> "$jobdir/stderr"
+  elif [ "$cancelled" = "1" ]; then
+    rc=143
+    printf '%s\n' "dsh-root: job cancelled by request" >> "$jobdir/stderr"
   fi
   if [ "$output_limited" = "1" ]; then
     rc=125
@@ -913,6 +978,9 @@ run_job() {
   elif [ "$output_limited" = "1" ]; then
     audit_status=failed
     audit_reason=output_limit
+  elif [ "$cancelled" = "1" ]; then
+    audit_status=failed
+    audit_reason=cancelled
   elif [ "$rc" -ne 0 ]; then
     audit_status=failed
     audit_reason=exit
@@ -927,6 +995,8 @@ run_job() {
       log_reason=timeout
     elif [ "$output_limited" = "1" ]; then
       log_reason=output_limit
+    elif [ "$cancelled" = "1" ]; then
+      log_reason=cancelled
     elif [ "$output_truncated" = "1" ]; then
       log_reason=output_truncated
     else
@@ -948,6 +1018,7 @@ probe_chroot
 recover_stale
 clean_done_jobs
 log_msg "worker ready uid=$(id -u) channel=$CHAN"
+confirm_overlay_boot
 
 loop_count=0
 jobs_since_done_clean=0
@@ -964,6 +1035,8 @@ while true; do
     if [ -z "$APP_GROUPS" ]; then
       detect_app_groups
     fi
+    confirm_overlay_boot
+    rotate_worker_log
     maintain_chroot_ready
   fi
   if [ $((loop_count % 300)) -eq 0 ]; then
@@ -992,7 +1065,7 @@ while true; do
   done
 
   if [ -z "$next_job" ]; then
-    sleep 0.2
+    sleep 0.1
     continue
   fi
 
