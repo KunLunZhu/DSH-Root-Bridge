@@ -31,6 +31,15 @@ WebUI 的 shell 命令遵守以下规则：
 模块的 root、chroot、txn 任务必须始终由**同一个 worker 串行执行**：
 
 - 只允许一个 `dsh-rootd.sh` 实例运行，由 `worker.lock` 和 watchdog 保证。
+- watchdog 每轮先 `mkdir -p "$STATEDIR"` / `chmod 0700` 再拿 `worker.lock`；状态目录意外丢失时也能重建并拉起 worker（`tests/worker-units.test.js` 覆盖）。
+- **不要从 SukiSU App 的 cgroup 长期运行后台**：WebUI / action 触发的 root shell 在
+  `/apps/uid_*/...` 下，SukiSU 被系统清理时整个 cgroup 会连 watchdog 和 worker 一起带走。
+  `watchdog.sh` 启动时若发现自己在 `/apps/` cgroup，会把 supervisor（`$PPID`）和自己写进
+  `/sys/fs/cgroup/cgroup.procs`，之后 worker 和 helper 继承 root cgroup；`device-live-check.sh`
+  会检查 watchdog/worker 不在 `/apps/`。改动 service/worker 启动路径时别破坏这个迁移。
+- worker 逻辑已拆成 `lib/worker-core.sh`、`lib/worker-sync.sh`、`lib/worker-job.sh`，
+  入口 `dsh-rootd.sh` 只负责初始化和主循环；这些库只定义函数，不允许自行启动第二个
+  worker，打包时三个库必须一起带上（644）。
 - 不得增加第二个 worker，不得让 worker 并发处理两个 job，也不得绕过队列直接执行
   root / chroot / txn 任务。
 - `queue/` 和 `queue-chroot/` 拆开只用于优先级：先取 `queue/`，为空时才取
@@ -75,8 +84,10 @@ WebUI 的 shell 命令遵守以下规则：
   stdin 和文件内容/payload；只有 `config/audit-full-cmd` 为 `1` 时才额外存命令前
   300 字节原文。脱敏覆盖常见 token / password / api-key / Authorization / URL
   凭据等模式，但不能保证覆盖所有敏感参数，文档和界面都要提醒分享前检查。
-- 审计能追溯但不防篡改：模块把 root 权限给了 App UID，拿到 root 桥的人本来就能改
-  日志；提交来源也是自报字段，不能做安全判断。
+- 审计能追溯；可选的防篡改链（`config/audit-chain=1`）让每条记录带 `chain_seq` /
+  `chain_prev` / `chain_hash`，`bin/dsh-audit verify` 可检查改日志、删记录和过期的
+  `audit.chain` 状态锚点。但模块把 root 权限给了 App UID，拿到 root 桥的人也能改
+  `audit.chain`，所以它不是强隔离；提交来源也是自报字段，不能做安全判断。
 - `error.log` 仍是可选的异常详细记录（失败任务、stderr、开关在设置页）；审计日志
   是始终存在的结果摘要，二者不要混用，清空异常日志不影响审计日志。
 - WebUI 的审计页会按时间顺序合并 `audit.log.1…10` 和当前 `audit.log`，再截取最后
@@ -99,7 +110,7 @@ WebUI 的 shell 命令遵守以下规则：
   次数和最近原因；维护页的「启动保护记录」卡片读取历史 + 停用清单（最近 20 份），
   可以手动清理清单和历史，但不重置累计次数。没有新字段时用 `manifest.disabled.*`
   兜底。
-- `dsh-rootd.sh` 的 `confirm_overlay_boot` 在 worker 启动和每 50 轮维护时检查：只要
+- `lib/worker-sync.sh` 的 `confirm_overlay_boot` 在 worker 启动和每 60 秒的轻量维护时检查：只要
   `pending` 还在且 `sys.boot_completed=1`，就清掉 `pending` / `pending.timeout` 并
   在 `boot.log` 记 `boot confirmed (late)`。这解决 `boot-confirm.sh` 超过 600 秒才
   看到启动完成或没跑起来时，下一次开机误停用整批暂存的问题。
@@ -108,10 +119,81 @@ WebUI 的 shell 命令遵守以下规则：
 ## 后台 worker 日志轮转
 
 - 配置文件 `config/worker-log-kb`（64–16384 KB，默认 1024），WebUI 设置页可改。
-- worker 启动时检查一次，主循环每 50 轮（空闲时约 5 秒）检查一次；`worker.log` 达到上限
+- worker 启动时检查一次，主循环每 60 秒的轻量维护里检查一次；`worker.log` 达到上限
   就 `mv` 成 `worker.log.1`（覆盖旧文件），再重新打开 `worker.log` 继续写。只保留
   一份旧日志，非法配置回退到 1 MB。轮转只影响 worker 自身的运行日志，不动任务输出、
   异常日志或审计日志。
+
+## 后台空闲省电（v3.12.0）
+
+- 没有任务时 worker 必须阻塞等待，不能定时轮询。`start_wake_helpers` 用
+  `$STATEDIR/worker.wake` FIFO 和系统自带的 `/system/bin/inotifyd` 监听
+  `queue/`、`queue-chroot/` 的创建 / 移入事件；主循环用
+  `read -r -t "$MAINT_INTERVAL" ... <&3` 等事件或 60 秒超时。不要恢复每 0.1 秒
+  的 `sleep` 轮询，也不要每 5 秒重装加速入口。
+- 60 秒超时只做轻量维护：`run_worker_maintenance` 每次都只做内容不变的 accel 标记
+  刷新（`read` 内建）、启动保护确认、worker 日志轮转（一次 `stat`）和
+  `worker.maint` 标记；完整同步（客户端/prompt、chroot 探活、加速 shim、安全自检）
+  只在 rootfs 或模块文件签名变化、或关键文件缺失时运行。签名由一次 `stat` 取
+  `node`/设备号/inode/大小/mtime 写入 `maintenance.stamp`，平时用内建 `read` 比对。
+  已完成任务记录只在启动和每完成 20 个任务时清理，不再每 30 秒全量 `du`。
+- 加速 shim 安装由 `$STATEDIR/accel-install.stamp` 记下 rootfs 指纹和模块相关文件
+  的大小/mtime；启动、rootfs 变化或模块文件变化时 `ensure_accel_shims` 才运行
+  `accel-install.sh`。chroot 任务执行前如果发现标记过期会先 `maintain_chroot_ready`
+  修复再判断，所以不依赖高频后台探活。
+- 没有 `inotifyd` / `setsid` 或监听 helper 启动失败时，自动退回每秒一次的轮询，
+  队列协议和客户端不需要改。监听 helper 必须在自己的进程组里，启动前关闭 worker /
+  supervisor 锁 fd 和 wake FIFO fd；停止时先按 `worker.wake.pid` 校验命令行里的
+  `dsh-wake-helper` 再终止，避免 PID 复用误杀。
+- 这些约束由 `tests/worker-idle-wake.test.js`、`tests/worker-units.test.js` 回归
+  （唤醒 helper 启停、加速入口条件安装、维护签名快路径、主循环不能出现
+  `sleep 0.1`）。真机验收用 `tests/device-idle-check.sh`（60 秒，默认阈值 0.2%
+  单核；也检查是否退回轮询）。
+
+## 安全模型与威胁边界（v3.13.0）
+
+- **信任来自哪里**：root 桥让 App UID 可以提交任意 root 任务，这是功能前提，不是
+  漏洞边界。通道目录在 app 私有目录、0700，只有 App UID 和 root 可访问；提交来源
+  `source` 是自报字段。
+- **输入校验**：worker 执行前检查 job 文件不是符号链接、类型正确；脚本 ≤ 1 MiB、
+  env ≤ 1 MiB、元数据 ≤ 64 KiB、txn payload ≤ 128 MiB（`DSH_ROOT_*_MAX_BYTES`
+  可调），超限按无效任务拒绝。它防误操作和明显异常输入，不是沙箱。
+- **chroot root 模式**：默认保持原有行为；在 `config/chroot-root-allow` 写入非注释
+  的命令前缀后，root 模式只执行单行、不含分号、管道、后台符号、反引号、
+  `$(`、重定向等 shell 控制符且前缀匹配的脚本。shell 白名单无法覆盖所有绕过方式，
+  只作为可选收紧开关。
+- **rootfs 自检**：`security_self_check` 在启动和完整维护时检查客户端脚本（root:root
+  755）、lib（root:root 644）、加速 shim（App UID 755）、prompt（App UID 644）的
+  属主、权限和上下文，结果写入 `security.state`；只检查模块管理的文件，不遍历整个
+  rootfs。
+- **审计**：默认只记摘要和哈希；可选防篡改链能发现日志内容被改、记录被删或链状态
+  不一致，但拿到 root 的人可以同时重写 `audit.chain`，且旧审计日志可能因轮转消失；
+  它面向个人自用留痕，不是对外审计证据。
+- **其他**：模块脚本不联网；WebUI 通过 SukiSU root shell 执行；Chroot 使用私有挂载
+  命名空间，但不挂宿主 `/proc`、`/sys`；启动保护只覆盖模块能运行的情况，系统起不来
+  仍需救砖。WebUI 的清理、回滚、重启后台、取消任务等破坏性操作保留二次确认；
+  assistant 侧 root 命令仍保持自动执行，避免破坏日常使用流程。
+
+## 界面文案约定（v3.14.0）
+
+- 不要在页面顶部放长说明块（会挤下面卡片、占上下距离）；也不要靠改边距/间距硬塞内容。
+  页面/卡片说明放在标题旁的 `.info-btn`（`data-help="help-xxx"`），点开用 `infoModal`
+  显示；详细内容集中在 `#helpSources` 的隐藏节点里，按钮只占标题行内高度。
+- 设置项只留一行短 `.hint`；完整的「作用 / 影响 / 建议」放进 `#helpSources` 的
+  `help-xxx` 节点，由标题旁的问号打开。改设置前用户要能知道它影响任务、日志还是只影响外观。
+- 新增 `data-help` 时必须同时在 `#helpSources` 建对应 id（带 `data-title`）；`infoModal`
+  由 `openInfoHelp` / `closeInfoHelp` 控制，点击遮罩或关闭按钮收起。
+- 状态项显示名用大白话（命令执行器、自动重启、root 权限、加速（普通/装包）、异常日志、
+  开机保护、命令超时、待生效改动），元素 ID（`stWorker` 等）不要改；帮助里保留
+  原术语对照（如 Chroot app/root、启动保护/暂存修改），方便和老文档对照。
+- 日志/维护/关于页保留影响提示（如「清理事务备份会删掉回滚所需旧备份」「暂存重启后才
+  生效」）；状态页的「看不懂？点这里看状态说明」会跳到关于页并展开帮助。
+- 审计日志页的「校验链」调用 `AUDIT_CHAIN_VERIFY_CMD`，禁用/启用两条分支由
+  `tests/webui-persistent-shell.test.js` 覆盖。
+- 审计/异常日志都按最新在上渲染（`parseAuditEntries` 反转、`renderErrorLog` 反转），
+  加载后滚动到顶部。**状态自动刷新只更新状态，不能在 `refreshStatus` 里重渲染或重读
+  日志**，否则用户上下翻看时会被 5 秒定时器拉回顶部；日志只在点刷新/切换标签时重读。
+  `tests/webui-log-render.test.js` 有对应回归断言。
 
 ## 取消正在运行的任务
 
@@ -133,18 +215,39 @@ WebUI 的 shell 命令遵守以下规则：
 
 ## 回归测试
 
-需要 Node.js 18+：
+需要 Node.js 18+；Android shell 相关检查需要 `mksh` 和 `shellcheck`（Ubuntu：
+`apt-get install -y mksh shellcheck`）：
 
 ```sh
+node scripts/check-version.js
+node tests/shell-syntax.test.js
+node tests/worker-units.test.js
+node tests/version-consistency.test.js
 node tests/webui-persistent-shell.test.js
 node tests/webui-log-render.test.js
 node tests/audit-log.test.js
+node tests/audit-chain.test.js
 node tests/accel-policy.test.js
 node tests/queue-lanes.test.js
 node tests/dsh-run-proot.test.js
 node tests/fake-links-cache.test.js
 node tests/boot-guard.test.js
 node tests/worker-log-rotate.test.js
+node tests/worker-idle-wake.test.js
+```
+
+真机端到端检查（在手机 proot 里运行，使用真实通道）：
+
+```sh
+bash tests/device-live-check.sh
+DSH_DEVICE_TEST_RESTART=1 bash tests/device-live-check.sh   # 包含杀 worker + watchdog 重启恢复
+```
+
+空闲测量脚本在 Android root shell 里跑（可用 `dsh-root` 调用，把脚本路径换成
+rootfs 里的绝对路径）：
+
+```sh
+sh /path/to/tests/device-idle-check.sh 60
 ```
 
 测试会从 `webroot/app.js` 提取实际的 WebUI shell 命令，在**同一个长期存活的
@@ -164,10 +267,17 @@ node tests/worker-log-rotate.test.js
 - 审计日志合并轮转旧文件、全文件搜索命令、状态里的运行中任务字段、启动保护计数/原因字段
 - 启动保护的确认、超时、中断、迟到确认、历史记录、计数、旧停用清单清理（`boot-guard.test.js`）
 - worker.log 阈值、非法配置回退、动态调整和留一份旧日志（`worker-log-rotate.test.js`）
+- 事件唤醒 helper 启停、加速入口按条件安装、主循环不再 0.1 秒轮询（`worker-idle-wake.test.js`）
+- 维护签名快路径、rootfs 指纹、job 输入校验/大小限制、队列优先级、chroot root 白名单（`worker-units.test.js`，mksh）
+- 审计 hash 链、校验命令、篡改或状态锚点不一致检测（`audit-chain.test.js`）
+- 版本号在所有运行时/文档位置一致及 `set-version.js`（`version-consistency.test.js`）
+- mksh/bash 语法与 shellcheck 错误级检查（`shell-syntax.test.js`）
+- watchdog 状态目录自愈（`worker-units.test.js`）、审计链校验按钮的禁用/启用分支（`webui-persistent-shell.test.js`）
 - 状态页取消命令、维护页启动保护详情/清理命令
 
 CI 工作流 `.github/workflows/webui-tests.yml` 会在改动 `webroot/`、`client/`、
-`bin/` 或 `tests/` 时自动运行上述测试。发布涉及 WebUI 的版本前，必须本地跑通。
+`bin/`、`lib/`、`scripts/` 或 `tests/` 时自动安装 mksh/shellcheck 并运行上述测试。
+发布涉及 WebUI 的版本前，必须本地跑通。
 
 命令/子命令的自动调度规则只维护在 `client/accel-policy`；新增命令时改这一张表，
 安装器会按它生成 shim 名单，运行时分类器和 `dsh-run` 也读取同一张表。`python` /
@@ -223,6 +333,15 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] 把任务记录保留条数改小后，旧任务自动清理；维护页「清理旧任务记录」二次确认后立即清理，数量和占用刷新正确
 - [ ] 维护页「清理事务备份」二次确认后立即按当前保留数量清理一次，数量刷新正确
 - [ ] 卸载模块后 `.dsh-root.v3` 通道目录被清理，`transactions/` 仍保留
+- [ ] 空闲时 worker 不再 0.1 秒轮询、CPU 接近 0，提交 root / chroot 任务能立即唤醒；`inotifyd` 退出或不可用时能重启监听或退回每秒轮询
+- [ ] 运行 `tests/device-idle-check.sh 60`：唤醒方式为 `event`，单核占比低于 0.2%，维护没有频繁起子进程
+- [ ] 运行 `tests/device-live-check.sh`（可选加 `DSH_DEVICE_TEST_RESTART=1`），单 worker、超时、取消、chroot/proot、job 输入限制、审计链校验、chroot root 白名单、安全自检、worker/watchdog 不在 App cgroup、重启恢复全部通过
+- [ ] 浅色和深色主题都实际打开看一遍：顶部标题、状态条、底部导航与背景协调，文字/状态色/心跳线清晰
+- [ ] 状态页显示事件唤醒 / 维护间隔 / 上次维护时间 / 安全自检正常；设置页可开关「审计日志防篡改链」，开启后 `dsh-audit verify` 通过，改一行日志会报错
+- [ ] job 输入校验和大小限制生效（符号链接脚本、超大脚本被拒绝并写清原因）；`chroot-root-allow` 配置后不匹配的 root chroot 命令被拒绝
+- [ ] rootfs 自检：受管文件正常时显示正常；人为改坏一个受管文件权限或属主后能显示告警
+- [ ] 状态页、设置项、日志/维护/关于页的说明文案可读；点「看不懂每一项是什么意思？」能跳到帮助；「校验链」按钮的提示和结果正确
+- [ ] 删除状态目录后（测试环境）watchdog 能自动重建目录并拉起 worker
 
 只跑 `dsh-root`、Node 测试或模拟 `ksu` 不算完整验收；必须在真实模块 WebUI
 里确认页面行为。
@@ -231,20 +350,27 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 
 - [ ] 更新版本号：`module.prop`、`update.json`、`README.md`、`customize.sh`、
   `webroot/index.html` 徽标，以及 `app.js` / `style.css` 的 `?v=版本号` 缓存参数
+- [ ] 优先用 `node scripts/set-version.js vX.Y.Z CODE` 统一更新，再跑 `node scripts/check-version.js`
 - [ ] 更新 `CHANGELOG.md`
 - [ ] `node --check webroot/app.js`
+- [ ] `node tests/shell-syntax.test.js`（mksh/bash/shellcheck）
+- [ ] `node tests/worker-units.test.js`
+- [ ] `node tests/version-consistency.test.js`
+- [ ] `node scripts/check-version.js`
 - [ ] `node tests/webui-persistent-shell.test.js`
 - [ ] `node tests/webui-log-render.test.js`
 - [ ] `node tests/audit-log.test.js`
+- [ ] `node tests/audit-chain.test.js`
 - [ ] `node tests/accel-policy.test.js`
 - [ ] `node tests/queue-lanes.test.js`
 - [ ] `node tests/dsh-run-proot.test.js`
 - [ ] `node tests/fake-links-cache.test.js`
 - [ ] `node tests/boot-guard.test.js`
 - [ ] `node tests/worker-log-rotate.test.js`
-- [ ] `sh -n dsh-rootd.sh uninstall.sh customize.sh fix-fake-links.sh post-fs-data.sh boot-confirm.sh bin/dsh-done-clean bin/dsh-txn bin/dsh-audit`
+- [ ] `node tests/worker-idle-wake.test.js`
+- [ ] `mksh -n` / `bash -n` 全部脚本（`tests/shell-syntax.test.js` 会自动做）
 - [ ] 按上一版相同的文件列表打包 zip，校验 zip 完整性
-- [ ] 新增的 `chroot-run.sh`、`accel-install.sh`、`fix-fake-links.sh`、`bin/dsh-done-clean`、`bin/dsh-audit` 和 `client/` 下新文件已包含在 zip 中
+- [ ] 新增的 `lib/worker-core.sh`、`lib/worker-sync.sh`、`lib/worker-job.sh`（644）和 `chroot-run.sh`、`accel-install.sh`、`fix-fake-links.sh`、`bin/`、`client/` 文件都已包含在 zip 中
 - [ ] 发布前安装到手机完成真机验收
 - [ ] 提交、打 tag、推送，创建 GitHub Release 并上传 zip
 - [ ] 验证 Release 资产 SHA-256、远端 `update.json` 和 purge 工作流

@@ -1,0 +1,588 @@
+# shellcheck shell=sh
+# worker-sync.sh — channel sync, chroot probes, accel shims and periodic maintenance.
+# Sourced by dsh-rootd.sh. Defines functions only; never starts a worker.
+# DESIGN RED LINE: chroot probes and shim installation stay serial in the worker.
+
+install_clients() {
+  ic_force=${1:-0}
+  [ -d "$ROOTFS/usr/local/bin" ] || return 0
+  [ -d "$ROOTFS/usr/local/lib/dshroot" ] || mkdir -p "$ROOTFS/usr/local/lib/dshroot" 2>/dev/null || return 0
+  chcon_rootfs_paths "$ROOTFS/usr/local/lib/dshroot"
+
+  for name in dsh-root dsh-apply dsh-chroot dsh-run; do
+    src="$MODDIR/client/$name"
+    dst="$ROOTFS/usr/local/bin/$name"
+    [ -f "$src" ] || continue
+    if [ "$ic_force" = "1" ] || [ ! -x "$dst" ]; then
+      cp "$src" "$dst.new.$$" 2>/dev/null &&
+        chmod 0755 "$dst.new.$$" &&
+        mv "$dst.new.$$" "$dst" 2>/dev/null
+      chcon_rootfs_paths "$dst"
+    fi
+  done
+
+  for name in lib.sh accel.sh accel-policy; do
+    src="$MODDIR/client/$name"
+    dst="$ROOTFS/usr/local/lib/dshroot/$name"
+    if [ -f "$src" ] && { [ "$ic_force" = "1" ] || [ ! -f "$dst" ]; }; then
+      cp "$src" "$dst.new.$$" 2>/dev/null &&
+        chmod 0644 "$dst.new.$$" &&
+        mv "$dst.new.$$" "$dst" 2>/dev/null
+      chcon_rootfs_paths "$dst"
+    fi
+  done
+
+  [ -d "$ROOTFS/usr/local/lib/dsh-accel" ] || \
+    mkdir -p "$ROOTFS/usr/local/lib/dsh-accel" 2>/dev/null
+  src="$MODDIR/client/dsh-accel-shim"
+  dst="$ROOTFS/usr/local/lib/dsh-accel/shim"
+  if [ -f "$src" ] && { [ "$ic_force" = "1" ] || [ ! -f "$dst" ]; }; then
+    cp "$src" "$dst.new.$$" 2>/dev/null &&
+      chmod 0755 "$dst.new.$$" &&
+      chown "$APP_UID:$APP_GID" "$dst.new.$$" 2>/dev/null &&
+      mv "$dst.new.$$" "$dst" 2>/dev/null
+    chcon_rootfs_paths "$dst"
+  fi
+}
+
+install_prompt_plugin() {
+  ppp_force=${1:-0}
+  [ -d "$ROOTFS/root/.dsh" ] || return 0
+  ppp_src="$MODDIR/share/root-bridge-prompt.js"
+  [ -f "$ppp_src" ] || return 0
+
+  ppp_dir="$ROOTFS/root/.dsh/root-bridge-prompt"
+  ppp_file="$ppp_dir/index.js"
+  mkdir -p "$ppp_dir" 2>/dev/null || return 0
+  chown "$APP_UID:$APP_UID" "$ppp_dir" 2>/dev/null
+  chcon_rootfs_paths "$ppp_dir"
+  if [ "$ppp_force" = "1" ] || [ ! -f "$ppp_file" ] || \
+     ! grep -F -q 'dsh-root-bridge:v3.14.0:prompt' "$ppp_file" 2>/dev/null; then
+    cp "$ppp_src" "$ppp_file.new.$$" 2>/dev/null &&
+      chmod 0644 "$ppp_file.new.$$" &&
+      chown "$APP_UID:$APP_UID" "$ppp_file.new.$$" 2>/dev/null &&
+      mv -f "$ppp_file.new.$$" "$ppp_file" 2>/dev/null
+    chcon_rootfs_paths "$ppp_file"
+  fi
+  [ -f "$ppp_file" ] || return 0
+
+  ppp_patch="$ROOTFS/root/.dsh/profiles/web/cordis.patch.yml"
+  [ -f "$ppp_patch" ] || return 0
+  if grep -F -q 'dsh-root-bridge-prompt' "$ppp_patch" 2>/dev/null; then
+    return 0
+  fi
+
+  mkdir -p "$STATEDIR/backups" 2>/dev/null
+  cp -p "$ppp_patch" "$STATEDIR/backups/cordis.patch.yml.before-root-bridge" 2>/dev/null
+  ppp_tmp="$ppp_patch.dsh-new.$$"
+  cp -p "$ppp_patch" "$ppp_tmp" 2>/dev/null || cp "$ppp_patch" "$ppp_tmp" 2>/dev/null || return 0
+  printf '\n# dsh-root-bridge:v3.6:begin\n- insert:\n    - id: dsh-root-bridge-prompt\n      name: /root/.dsh/root-bridge-prompt/index.js\n# dsh-root-bridge:v3.6:end\n' >> "$ppp_tmp" 2>/dev/null || {
+    rm -f "$ppp_tmp"
+    return 0
+  }
+  chown "$APP_UID:$APP_UID" "$ppp_tmp" 2>/dev/null
+  chmod 0644 "$ppp_tmp" 2>/dev/null
+  mv -f "$ppp_tmp" "$ppp_patch" 2>/dev/null || {
+    rm -f "$ppp_tmp"
+    return 0
+  }
+  chcon_rootfs_paths "$ppp_patch"
+  log_msg "prompt plugin installed"
+  return 0
+}
+
+remove_agents_note() {
+  rag_file="$ROOTFS/root/.agents/AGENTS.md"
+  [ -f "$rag_file" ] || return 0
+  grep -F -q '<!-- dsh-root-bridge:v3.1:start -->' "$rag_file" 2>/dev/null || return 0
+  rag_tmp="$rag_file.dsh-remove.$$"
+  sed '/<!-- dsh-root-bridge:v3.1:start -->/,/<!-- dsh-root-bridge:v3.1:end -->/d' \
+    "$rag_file" > "$rag_tmp" 2>/dev/null || {
+    rm -f "$rag_tmp"
+    return 0
+  }
+  chown "$APP_UID:$APP_UID" "$rag_tmp" 2>/dev/null
+  chmod 0644 "$rag_tmp" 2>/dev/null
+  mv -f "$rag_tmp" "$rag_file" 2>/dev/null || {
+    rm -f "$rag_tmp"
+    return 0
+  }
+  if [ ! -s "$rag_file" ]; then
+    rm -f "$rag_file" 2>/dev/null
+  fi
+  rmdir "$ROOTFS/root/.agents" 2>/dev/null
+  log_msg "legacy agents note removed"
+  return 0
+}
+
+setup_channel() {
+  while [ ! -d "$APPDIR" ]; do
+    sleep 2
+  done
+
+  APP_UID=$(stat -c %u "$APPDIR" 2>/dev/null)
+  case "$APP_UID" in
+    ''|*[!0-9]*) APP_UID=10337 ;;
+  esac
+  APP_GID=$(stat -c %g "$APPDIR" 2>/dev/null)
+  case "$APP_GID" in
+    ''|*[!0-9]*) APP_GID=$APP_UID ;;
+  esac
+  detect_app_groups
+  detect_rootfs_context
+
+  mkdir -p "$CHAN" "$QUEUE_ROOT" "$QUEUE_CHROOT" "$RUNNING" "$DONE" 2>/dev/null
+  chown "$APP_UID:$APP_GID" "$CHAN" "$QUEUE_ROOT" "$QUEUE_CHROOT" 2>/dev/null
+  chmod 0700 "$CHAN" "$QUEUE_ROOT" "$QUEUE_CHROOT" 2>/dev/null
+  chown 0:0 "$RUNNING" "$DONE" 2>/dev/null
+  chmod 0755 "$RUNNING" "$DONE" 2>/dev/null
+  refresh_accel_channel
+}
+
+detect_rootfs_context() {
+  ROOTFS_CONTEXT=""
+  [ -d "$ROOTFS/usr/local/bin" ] || return 0
+  drc_line=$(/system/bin/ls -Zd "$ROOTFS/usr/local/bin" 2>/dev/null)
+  ROOTFS_CONTEXT=${drc_line%% *}
+  case "$ROOTFS_CONTEXT" in
+    u:object_r:*) ;;
+    *) ROOTFS_CONTEXT="" ;;
+  esac
+  return 0
+}
+
+chcon_rootfs_paths() {
+  [ -n "$ROOTFS_CONTEXT" ] || detect_rootfs_context
+  [ -n "$ROOTFS_CONTEXT" ] || return 0
+  /system/bin/chcon -h "$ROOTFS_CONTEXT" "$@" 2>/dev/null
+  return 0
+}
+
+accel_auto_enabled() {
+  [ -r "$STATEDIR/config/accel" ] || return 0
+  aae_value=""
+  IFS= read -r aae_value < "$STATEDIR/config/accel" 2>/dev/null || true
+  [ "$aae_value" = "0" ] && return 1
+  return 0
+}
+
+refresh_accel_channel() {
+  [ -d "$CHAN" ] || return 0
+  if accel_auto_enabled; then
+    rac_value=1
+  else
+    rac_value=0
+  fi
+  rac_cur=""
+  [ -r "$ACCEL_MARKER" ] && IFS= read -r rac_cur < "$ACCEL_MARKER" 2>/dev/null || true
+  [ "$rac_cur" = "$rac_value" ] && return 0
+  rac_tmp="$CHAN/.accel.$$"
+  if printf '%s\n' "$rac_value" > "$rac_tmp" 2>/dev/null &&
+     chmod 0644 "$rac_tmp" 2>/dev/null &&
+     mv -f "$rac_tmp" "$ACCEL_MARKER" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$rac_tmp" 2>/dev/null
+  return 0
+}
+
+detect_app_groups() {
+  APP_GROUPS=""
+  [ -x "$BB" ] || return 0
+  [ -n "$APP_UID" ] || return 0
+  APP_GROUPS=$("$BB" awk -v uid="$APP_UID" '
+    /^Uid:/ { mine = ($2 == uid) }
+    mine && /^Groups:/ {
+      s = ""
+      for (i = 2; i <= NF; i++) s = s (i > 2 ? "," : "") $i
+      if (s != "") { print s; exit }
+    }
+  ' /proc/[0-9]*/status 2>/dev/null | head -n 1)
+  case "$APP_GROUPS" in
+    ''|*[!0-9,]*) APP_GROUPS="" ;;
+  esac
+}
+
+install_chroot_layout() {
+  [ -d "$ROOTFS" ] || return 1
+  [ -f "$MODDIR/accel-install.sh" ] || return 1
+  /system/bin/sh "$MODDIR/accel-install.sh" --layout-only "$ROOTFS" "$APP_UID" "$APP_GID" >/dev/null 2>&1
+}
+
+install_accel_shims() {
+  [ -f "$CHROOT_READY" ] || return 0
+  [ -f "$MODDIR/accel-install.sh" ] || return 0
+  if /system/bin/sh "$MODDIR/accel-install.sh" "$ROOTFS" "$APP_UID" "$APP_GID" >>"$LOG" 2>&1; then
+    ias_tmp="$ACCEL_STAMP.tmp.$$"
+    if accel_stamp_value > "$ias_tmp" 2>/dev/null &&
+       mv -f "$ias_tmp" "$ACCEL_STAMP" 2>/dev/null; then
+      chmod 0600 "$ACCEL_STAMP" 2>/dev/null
+    else
+      rm -f "$ias_tmp" 2>/dev/null
+    fi
+    return 0
+  fi
+  return 1
+}
+
+accel_stamp_value() {
+  asv_rootfs=$(rootfs_stamp)
+  asv_files=""
+  for asv_file in "$MODDIR/accel-install.sh" "$MODDIR/client/accel-policy" \
+      "$MODDIR/client/dsh-accel-shim"; do
+    [ -f "$asv_file" ] || continue
+    asv_meta=$(stat -c '%s:%Y' "$asv_file" 2>/dev/null)
+    asv_files="$asv_files $asv_file=$asv_meta"
+  done
+  printf '%s%s\n' "$asv_rootfs" "$asv_files"
+}
+
+ensure_accel_shims() {
+  [ -f "$CHROOT_READY" ] || return 0
+  [ -f "$MODDIR/accel-install.sh" ] || return 0
+  eas_want=$(accel_stamp_value 2>/dev/null)
+  eas_have=""
+  [ -r "$ACCEL_STAMP" ] && IFS= read -r eas_have < "$ACCEL_STAMP" 2>/dev/null || true
+  if [ -n "$eas_want" ] && [ "$eas_want" = "$eas_have" ] && \
+     [ -x "$ROOTFS/usr/local/lib/dsh-accel/shim" ]; then
+    return 0
+  fi
+  install_accel_shims
+}
+
+fix_rootfs_fake_links() {
+  [ -d "$ROOTFS" ] || return 0
+  [ -f "$MODDIR/fix-fake-links.sh" ] || return 0
+  /system/bin/sh "$MODDIR/fix-fake-links.sh" "$ROOTFS" "$APP_UID" "$APP_GID" \
+    "$STATEDIR/fake-links.marker" >>"$LOG" 2>&1
+}
+
+rootfs_stamp() {
+  rfs_out=$(stat -c '%d %i' "$ROOTFS" "$ROOTFS/usr/bin/dpkg" 2>/dev/null)
+  rfs_root=${rfs_out%%"$NL"*}
+  rfs_dpkg_line=""
+  case "$rfs_out" in
+    *"$NL"*) rfs_dpkg_line=${rfs_out#*"$NL"} ;;
+  esac
+  rfs_dpkg_line=${rfs_dpkg_line%%"$NL"*}
+  rfs_dev=${rfs_root%% *}
+  rfs_ino=${rfs_root##* }
+  case "$rfs_dev" in ''|*[!0-9]*) rfs_dev=0 ;; esac
+  case "$rfs_ino" in ''|*[!0-9]*) rfs_ino=0 ;; esac
+  rfs_dpkg=0
+  if [ -n "$rfs_dpkg_line" ]; then
+    rfs_dpkg=${rfs_dpkg_line##* }
+    case "$rfs_dpkg" in ''|*[!0-9]*) rfs_dpkg=0 ;; esac
+  fi
+  printf '%s:%s:%s\n' "$rfs_dev" "$rfs_ino" "$rfs_dpkg"
+}
+
+chroot_marker_ok() {
+  cmo_file=$1
+  cmo_value=""
+  [ -r "$cmo_file" ] && IFS= read -r cmo_value < "$cmo_file" 2>/dev/null || true
+  [ -n "$cmo_value" ] && [ "$cmo_value" = "1 $(rootfs_stamp)" ]
+}
+
+write_chroot_marker() {
+  wcm_file=$1
+  wcm_stamp=$2
+  wcm_tmp="$CHAN/.chroot-marker.$$"
+  if printf '1 %s\n' "$wcm_stamp" > "$wcm_tmp" 2>/dev/null &&
+     chmod 0644 "$wcm_tmp" 2>/dev/null &&
+     mv -f "$wcm_tmp" "$wcm_file" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$wcm_tmp" 2>/dev/null
+  return 1
+}
+
+probe_prune_log() {
+  ppl_file="$STATEDIR/chroot-probe.log"
+  ppl_size=$(stat -c %s "$ppl_file" 2>/dev/null)
+  case "$ppl_size" in
+    ''|*[!0-9]*) ppl_size=0 ;;
+  esac
+  if [ "$ppl_size" -gt 16384 ]; then
+    ppl_tmp="$STATEDIR/.chroot-probe-log.$$"
+    tail -c 8192 "$ppl_file" > "$ppl_tmp" 2>/dev/null &&
+      mv -f "$ppl_tmp" "$ppl_file" 2>/dev/null
+    rm -f "$ppl_tmp" 2>/dev/null
+  fi
+  chmod 0600 "$ppl_file" 2>/dev/null
+}
+
+probe_log_line() {
+  pll_text=$1
+  {
+    printf '=== %s ===\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    printf '%s\n' "$pll_text"
+  } >> "$STATEDIR/chroot-probe.log" 2>/dev/null
+  probe_prune_log
+}
+
+probe_failure_reason() {
+  pfr_file=$1
+  pfr_line=$(grep -E 'dsh-(root-)?probe:' "$pfr_file" 2>/dev/null | tail -n 1)
+  [ -n "$pfr_line" ] || pfr_line=$(tail -n 3 "$pfr_file" 2>/dev/null | tr '\n' ' ')
+  pfr_line=$(printf '%s' "$pfr_line" | tr '\n\r\t' '   ' | cut -c1-240)
+  [ -n "$pfr_line" ] || pfr_line="probe failed without output"
+  printf '%s\n' "$pfr_line"
+}
+
+probe_chroot_prepare() {
+  [ -d "$ROOTFS" ] || {
+    probe_log_line "layout failed: rootfs missing: $ROOTFS"
+    return 1
+  }
+  [ -f "$MODDIR/chroot-run.sh" ] || {
+    probe_log_line "layout failed: chroot-run.sh missing"
+    return 1
+  }
+  if ! install_chroot_layout; then
+    probe_log_line "layout failed: accel-install.sh --layout-only failed"
+    return 1
+  fi
+  fix_rootfs_fake_links
+  return 0
+}
+
+probe_chroot_app() {
+  pca_stamp=$(rootfs_stamp)
+  pca_out="$STATEDIR/.chroot-probe.$$"
+  if [ ! -d "$ROOTFS" ]; then
+    pca_rc=126
+    printf 'dsh-probe: rootfs missing: %s\n' "$ROOTFS" > "$pca_out"
+  elif [ ! -f "$MODDIR/chroot-run.sh" ]; then
+    pca_rc=126
+    printf 'dsh-probe: chroot-run.sh missing\n' > "$pca_out"
+  elif /system/bin/sh "$MODDIR/chroot-run.sh" --probe "$ROOTFS" "$APP_UID" "$APP_GID" "$APP_GROUPS" \
+      >"$pca_out" 2>&1; then
+    pca_rc=0
+  else
+    pca_rc=$?
+  fi
+  pca_out_text=$(cat "$pca_out" 2>/dev/null)
+  probe_log_line "app probe rc=$pca_rc ${pca_out_text}"
+  if [ "$pca_rc" -eq 0 ] && write_chroot_marker "$CHROOT_READY" "$pca_stamp"; then
+    rm -f "$pca_out" "$PROBE_APP_REASON" 2>/dev/null
+    PROBE_APP_FAIL_LOGGED=0
+    log_msg "chroot ready app uid=$APP_UID groups=$APP_GROUPS"
+    install_accel_shims
+    return 0
+  fi
+  if [ "$pca_rc" -eq 0 ]; then
+    pca_reason="cannot write chroot-ready marker"
+  else
+    pca_reason=$(probe_failure_reason "$pca_out")
+  fi
+  rm -f "$CHROOT_READY" "$pca_out" 2>/dev/null
+  printf '%s\n' "$pca_reason" > "$PROBE_APP_REASON" 2>/dev/null
+  chmod 0600 "$PROBE_APP_REASON" 2>/dev/null
+  if [ "$PROBE_APP_FAIL_LOGGED" != 1 ]; then
+    PROBE_APP_FAIL_LOGGED=1
+    log_msg "chroot app probe failed: $pca_reason"
+  fi
+  return 1
+}
+
+probe_chroot_root() {
+  pcr_stamp=$(rootfs_stamp)
+  pcr_out="$STATEDIR/.chroot-probe-root.$$"
+  if [ ! -d "$ROOTFS" ]; then
+    pcr_rc=126
+    printf 'dsh-root-probe: rootfs missing: %s\n' "$ROOTFS" > "$pcr_out"
+  elif [ ! -f "$MODDIR/chroot-run.sh" ]; then
+    pcr_rc=126
+    printf 'dsh-root-probe: chroot-run.sh missing\n' > "$pcr_out"
+  elif /system/bin/sh "$MODDIR/chroot-run.sh" --probe-root "$ROOTFS" \
+      >"$pcr_out" 2>&1; then
+    pcr_rc=0
+  else
+    pcr_rc=$?
+  fi
+  pcr_out_text=$(cat "$pcr_out" 2>/dev/null)
+  probe_log_line "root probe rc=$pcr_rc ${pcr_out_text}"
+  if [ "$pcr_rc" -eq 0 ] && write_chroot_marker "$CHROOT_ROOT_READY" "$pcr_stamp"; then
+    rm -f "$pcr_out" "$PROBE_ROOT_REASON" 2>/dev/null
+    PROBE_ROOT_FAIL_LOGGED=0
+    log_msg "chroot ready root (restricted uid=0)"
+    return 0
+  fi
+  if [ "$pcr_rc" -eq 0 ]; then
+    pcr_reason="cannot write chroot-root-ready marker"
+  else
+    pcr_reason=$(probe_failure_reason "$pcr_out")
+  fi
+  rm -f "$CHROOT_ROOT_READY" "$pcr_out" 2>/dev/null
+  printf '%s\n' "$pcr_reason" > "$PROBE_ROOT_REASON" 2>/dev/null
+  chmod 0600 "$PROBE_ROOT_REASON" 2>/dev/null
+  if [ "$PROBE_ROOT_FAIL_LOGGED" != 1 ]; then
+    PROBE_ROOT_FAIL_LOGGED=1
+    log_msg "chroot root probe failed: $pcr_reason"
+  fi
+  return 1
+}
+
+probe_fail_both() {
+  pfb_reason=$1
+  rm -f "$CHROOT_READY" "$CHROOT_ROOT_READY" 2>/dev/null
+  printf '%s\n' "$pfb_reason" > "$PROBE_APP_REASON" 2>/dev/null
+  printf '%s\n' "$pfb_reason" > "$PROBE_ROOT_REASON" 2>/dev/null
+  chmod 0600 "$PROBE_APP_REASON" "$PROBE_ROOT_REASON" 2>/dev/null
+  if [ "$PROBE_APP_FAIL_LOGGED" != 1 ] || [ "$PROBE_ROOT_FAIL_LOGGED" != 1 ]; then
+    PROBE_APP_FAIL_LOGGED=1
+    PROBE_ROOT_FAIL_LOGGED=1
+    log_msg "chroot probe failed: $pfb_reason"
+  fi
+}
+
+probe_chroot() {
+  if ! probe_chroot_prepare; then
+    probe_fail_both "chroot layout preparation failed; see $STATEDIR/chroot-probe.log"
+    return 1
+  fi
+  probe_chroot_app
+  probe_chroot_root
+  return 0
+}
+
+maintain_chroot_ready() {
+  mcr_need_app=0
+  mcr_need_root=0
+  chroot_marker_ok "$CHROOT_READY" || mcr_need_app=1
+  chroot_marker_ok "$CHROOT_ROOT_READY" || mcr_need_root=1
+  if [ "$mcr_need_app" = 0 ] && [ "$mcr_need_root" = 0 ]; then
+    return 0
+  fi
+  if ! probe_chroot_prepare; then
+    probe_fail_both "chroot layout preparation failed; see $STATEDIR/chroot-probe.log"
+    return 1
+  fi
+  [ "$mcr_need_app" = 1 ] && probe_chroot_app
+  [ "$mcr_need_root" = 1 ] && probe_chroot_root
+  return 0
+}
+
+maintenance_signature() {
+  ms_out=$(stat -c '%n %d %i %s %Y' \
+    "$ROOTFS" "$ROOTFS/usr/bin/dpkg" \
+    "$MODDIR/module.prop" "$MODDIR/dsh-rootd.sh" \
+    "$MODDIR/lib/worker-core.sh" "$MODDIR/lib/worker-sync.sh" "$MODDIR/lib/worker-job.sh" \
+    "$MODDIR/share/root-bridge-prompt.js" \
+    "$MODDIR/client/lib.sh" "$MODDIR/client/accel.sh" "$MODDIR/client/accel-policy" \
+    "$MODDIR/client/dsh-accel-shim" "$MODDIR/client/dsh-root" "$MODDIR/client/dsh-apply" \
+    "$MODDIR/client/dsh-chroot" "$MODDIR/client/dsh-run" \
+    "$MODDIR/accel-install.sh" "$MODDIR/chroot-run.sh" "$MODDIR/fix-fake-links.sh" \
+    "$MODDIR/bin/dsh-txn" "$MODDIR/bin/dsh-done-clean" "$MODDIR/bin/dsh-audit" \
+    2>/dev/null)
+  printf '%s\n' "$ms_out"
+}
+
+write_maintenance_stamp() {
+  wms_sig=$(maintenance_signature)
+  [ -n "$wms_sig" ] || return 1
+  wms_tmp="$MAINT_STAMP.tmp.$$"
+  if printf '%s\n' "$wms_sig" > "$wms_tmp" 2>/dev/null &&
+     chmod 0600 "$wms_tmp" 2>/dev/null &&
+     mv -f "$wms_tmp" "$MAINT_STAMP" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$wms_tmp" 2>/dev/null
+  return 1
+}
+
+maintenance_stamp_matches() {
+  [ -f "$MAINT_STAMP" ] || return 1
+  msm_want=$(maintenance_signature)
+  [ -n "$msm_want" ] || return 1
+  msm_have=""
+  while IFS= read -r msm_line; do
+    msm_have="$msm_have$msm_line$NL"
+  done < "$MAINT_STAMP"
+  [ "$msm_want$NL" = "$msm_have" ]
+}
+
+security_check_one() {
+  sco_file=$1
+  sco_want=$2
+  [ -f "$sco_file" ] || return 1
+  if [ -n "$ROOTFS_CONTEXT" ]; then
+    sco_meta=$(stat -c '%u:%g %a %C' "$sco_file" 2>/dev/null)
+    [ "$sco_meta" = "$sco_want $ROOTFS_CONTEXT" ]
+  else
+    sco_meta=$(stat -c '%u:%g %a' "$sco_file" 2>/dev/null)
+    [ "$sco_meta" = "$sco_want" ]
+  fi
+}
+
+security_self_check() {
+  [ -n "$ROOTFS_CONTEXT" ] || detect_rootfs_context
+  ssc_bad=""
+  for ssc_name in dsh-root dsh-apply dsh-chroot dsh-run; do
+    security_check_one "$ROOTFS/usr/local/bin/$ssc_name" "0:0 755" || \
+      ssc_bad="$ssc_bad bin/$ssc_name"
+  done
+  for ssc_name in lib.sh accel.sh accel-policy; do
+    security_check_one "$ROOTFS/usr/local/lib/dshroot/$ssc_name" "0:0 644" || \
+      ssc_bad="$ssc_bad lib/$ssc_name"
+  done
+  security_check_one "$ROOTFS/usr/local/lib/dsh-accel/shim" "$APP_UID:$APP_GID 755" || \
+    ssc_bad="$ssc_bad accel-shim"
+  security_check_one "$ROOTFS/root/.dsh/root-bridge-prompt/index.js" "$APP_UID:$APP_UID 644" || \
+    ssc_bad="$ssc_bad prompt"
+  if [ -z "$ssc_bad" ]; then
+    ssc_state="ok=1"
+  else
+    ssc_state="ok=0"
+    log_msg "security self-check failed:$ssc_bad"
+  fi
+  ssc_tmp="$SECURITY_STATE.tmp.$$"
+  if printf '%s\nissues=%s\n' "$ssc_state" "$ssc_bad" > "$ssc_tmp" 2>/dev/null &&
+     chmod 0600 "$ssc_tmp" 2>/dev/null &&
+     mv -f "$ssc_tmp" "$SECURITY_STATE" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$ssc_tmp" 2>/dev/null
+  return 0
+}
+
+run_worker_maintenance() {
+  # Cheap builtin checks run every interval; heavier repair only when the
+  # rootfs/module signature changed or a critical file is missing.
+  refresh_accel_channel
+  confirm_overlay_boot
+  rotate_worker_log
+  : > "$WORKER_MAINT_MARK" 2>/dev/null
+
+  mrm_fast=1
+  maintenance_stamp_matches || mrm_fast=0
+  if [ "$mrm_fast" = 1 ]; then
+    [ -f "$CHROOT_READY" ] && [ -f "$CHROOT_ROOT_READY" ] && \
+      [ -x "$ROOTFS/usr/local/lib/dsh-accel/shim" ] && \
+      [ -f "$ROOTFS/root/.dsh/root-bridge-prompt/index.js" ] && \
+      [ -x "$ROOTFS/usr/local/bin/dsh-root" ] || mrm_fast=0
+  fi
+  [ "$mrm_fast" = 1 ] && return 0
+
+  install_clients 1
+  install_prompt_plugin 1
+  remove_agents_note
+  if [ -z "$APP_GROUPS" ]; then
+    detect_app_groups
+  fi
+  maintain_chroot_ready
+  ensure_accel_shims
+  security_self_check
+  [ -f "$CHROOT_READY" ] && write_maintenance_stamp
+  return 0
+}
+
+confirm_overlay_boot() {
+  [ -f "$STATEDIR/overlay/pending" ] || return 0
+  [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 0
+  rm -f "$STATEDIR/overlay/pending" "$STATEDIR/overlay/pending.timeout"
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" \
+    "boot confirmed (late); overlays kept" >> "$STATEDIR/overlay/boot.log" 2>/dev/null
+  return 0
+}

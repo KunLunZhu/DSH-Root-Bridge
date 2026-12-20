@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+'use strict';
+
+// Unit checks for the split worker libraries. Runs under mksh when available
+// (the Android /system/bin/sh shell), so POSIX/mksh behavior is exercised.
+
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const repoRoot = path.resolve(__dirname, '..');
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-worker-units-'));
+const shell = spawnSync('mksh', ['-c', 'echo ok'], { encoding: 'utf8' }).status === 0 ? 'mksh' : 'sh';
+
+const sourceFiles = [
+  'dsh-rootd.sh',
+  'lib/worker-core.sh',
+  'lib/worker-sync.sh',
+  'lib/worker-job.sh',
+].map((file) => fs.readFileSync(path.join(repoRoot, file), 'utf8')).join('\n');
+
+function fn(name) {
+  const match = sourceFiles.match(new RegExp(name + '\\(\\) \\{[\\s\\S]*?\\n\\}'));
+  assert.ok(match, name + ' missing from worker sources');
+  return match[0];
+}
+
+function runFile(file) {
+  const result = spawnSync(shell, [file], { encoding: 'utf8' });
+  assert.equal(result.status, 0, (result.stderr || '') + (result.stdout || ''));
+  return result.stdout;
+}
+
+try {
+  // 1) rootfs_stamp / chroot_marker_ok / maintenance fast path / security check.
+  {
+    const root = path.join(tmpRoot, 'maint');
+    const mod = path.join(root, 'mod');
+    const rootfs = path.join(root, 'rootfs');
+    const state = path.join(root, 'state');
+    for (const dir of [
+      path.join(mod, 'lib'), path.join(mod, 'share'), path.join(mod, 'client'),
+      path.join(mod, 'bin'), path.join(rootfs, 'usr', 'bin'),
+      path.join(rootfs, 'usr', 'local', 'bin'),
+      path.join(rootfs, 'usr', 'local', 'lib', 'dshroot'),
+      path.join(rootfs, 'usr', 'local', 'lib', 'dsh-accel'),
+      path.join(rootfs, 'root', '.dsh', 'root-bridge-prompt'),
+      state,
+    ]) fs.mkdirSync(dir, { recursive: true });
+
+    const modFiles = [
+      'module.prop', 'dsh-rootd.sh', 'lib/worker-core.sh', 'lib/worker-sync.sh',
+      'lib/worker-job.sh', 'share/root-bridge-prompt.js', 'client/lib.sh',
+      'client/accel.sh', 'client/accel-policy', 'client/dsh-accel-shim',
+      'client/dsh-root', 'client/dsh-apply', 'client/dsh-chroot', 'client/dsh-run',
+      'accel-install.sh', 'chroot-run.sh', 'fix-fake-links.sh', 'bin/dsh-txn',
+      'bin/dsh-done-clean', 'bin/dsh-audit',
+    ];
+    for (const file of modFiles) fs.writeFileSync(path.join(mod, file), file + '\n');
+    fs.writeFileSync(path.join(rootfs, 'usr', 'bin', 'dpkg'), 'dpkg\n');
+    for (const name of ['dsh-root', 'dsh-apply', 'dsh-chroot', 'dsh-run']) {
+      fs.writeFileSync(path.join(rootfs, 'usr', 'local', 'bin', name), 'x\n', { mode: 0o755 });
+      fs.chmodSync(path.join(rootfs, 'usr', 'local', 'bin', name), 0o755);
+    }
+    for (const name of ['lib.sh', 'accel.sh', 'accel-policy']) {
+      fs.writeFileSync(path.join(rootfs, 'usr', 'local', 'lib', 'dshroot', name), 'x\n', { mode: 0o644 });
+      fs.chmodSync(path.join(rootfs, 'usr', 'local', 'lib', 'dshroot', name), 0o644);
+    }
+    fs.writeFileSync(path.join(rootfs, 'usr', 'local', 'lib', 'dsh-accel', 'shim'), 'x\n', { mode: 0o755 });
+    fs.chmodSync(path.join(rootfs, 'usr', 'local', 'lib', 'dsh-accel', 'shim'), 0o755);
+    fs.writeFileSync(path.join(rootfs, 'root', '.dsh', 'root-bridge-prompt', 'index.js'), 'x\n', { mode: 0o644 });
+    fs.chmodSync(path.join(rootfs, 'root', '.dsh', 'root-bridge-prompt', 'index.js'), 0o644);
+    const cready = path.join(state, 'chroot-ready');
+    const crready = path.join(state, 'chroot-root-ready');
+    fs.writeFileSync(cready, 'old\n');
+    fs.writeFileSync(crready, 'old\n');
+
+    const count = path.join(root, 'calls');
+    fs.writeFileSync(count, '');
+    const script = path.join(root, 'harness.sh');
+    fs.writeFileSync(script, [
+      'NL=\'',
+      '\'',
+      `ROOTFS=${JSON.stringify(rootfs)}`,
+      `MODDIR=${JSON.stringify(mod)}`,
+      `STATEDIR=${JSON.stringify(state)}`,
+      `MAINT_STAMP=${JSON.stringify(path.join(state, 'maintenance.stamp'))}`,
+      `WORKER_MAINT_MARK=${JSON.stringify(path.join(state, 'worker.maint'))}`,
+      `SECURITY_STATE=${JSON.stringify(path.join(state, 'security.state'))}`,
+      `CHROOT_READY=${JSON.stringify(cready)}`,
+      `CHROOT_ROOT_READY=${JSON.stringify(crready)}`,
+      `APP_UID=0`,
+      `APP_GID=0`,
+      `APP_GROUPS=0`,
+      'ROOTFS_CONTEXT=""',
+      'detect_rootfs_context() { ROOTFS_CONTEXT=""; }',
+      `CALLS=${JSON.stringify(count)}`,
+      'refresh_accel_channel() { echo refresh >> "$CALLS"; }',
+      'confirm_overlay_boot() { echo boot >> "$CALLS"; }',
+      'rotate_worker_log() { echo rotate >> "$CALLS"; }',
+      'install_clients() { echo install_clients >> "$CALLS"; }',
+      'install_prompt_plugin() { echo install_prompt >> "$CALLS"; }',
+      'remove_agents_note() { echo remove_agents >> "$CALLS"; }',
+      'detect_app_groups() { :; }',
+      'maintain_chroot_ready() { echo maintain >> "$CALLS"; }',
+      'ensure_accel_shims() { echo shims >> "$CALLS"; }',
+      fn('rootfs_stamp'),
+      fn('chroot_marker_ok'),
+      fn('maintenance_signature'),
+      fn('write_maintenance_stamp'),
+      fn('maintenance_stamp_matches'),
+      fn('security_check_one'),
+      fn('security_self_check'),
+      fn('run_worker_maintenance'),
+      'stamp=$(rootfs_stamp)',
+      'echo "stamp=$stamp"',
+      'expected=$(stat -c "%d %i" "$ROOTFS" | tr " " ":")',
+      'dpkgino=$(stat -c %i "$ROOTFS/usr/bin/dpkg")',
+      'echo "expected=$expected:$dpkgino"',
+      'printf "1 %s\\n" "$stamp" > "$CHROOT_READY"',
+      'printf "1 stale\\n" > "$CHROOT_ROOT_READY"',
+      'chroot_marker_ok "$CHROOT_READY" && echo "marker_ok=yes" || echo "marker_ok=no"',
+      'chroot_marker_ok "$CHROOT_ROOT_READY" && echo "stale_ok=yes" || echo "stale_ok=no"',
+      'printf "1 %s\\n" "$stamp" > "$CHROOT_ROOT_READY"',
+      'write_maintenance_stamp || exit 21',
+      'maintenance_stamp_matches && echo "match=yes" || echo "match=no"',
+      ': > "$CALLS"',
+      'run_worker_maintenance',
+      'echo "fast_calls=$(tr "\\n" "," < "$CALLS")"',
+      '[ -f "$WORKER_MAINT_MARK" ] && echo "maint_mark=yes" || echo "maint_mark=no"',
+      'printf "changed\\n" >> "$MODDIR/module.prop"',
+      ': > "$CALLS"',
+      'run_worker_maintenance',
+      'echo "full_calls=$(tr "\\n" "," < "$CALLS")"',
+      'grep -q "^ok=1$" "$SECURITY_STATE" && echo "security_ok=yes" || echo "security_ok=no"',
+      'rm -f "$ROOTFS/usr/local/bin/dsh-root"',
+      'security_self_check',
+      'grep -q "^ok=0$" "$SECURITY_STATE" && echo "security_bad=yes" || echo "security_bad=no"',
+      'rm -f "$ROOTFS/usr/bin/dpkg"',
+      'case "$(rootfs_stamp)" in *:0) echo "missing_dpkg=yes" ;; *) echo "missing_dpkg=no" ;; esac',
+      '',
+    ].join('\n'));
+    const out = runFile(script);
+    assert.match(out, /^stamp=\d+:\d+:\d+$/m);
+    assert.match(out, /^marker_ok=yes$/m);
+    assert.match(out, /^stale_ok=no$/m);
+    assert.match(out, /^match=yes$/m);
+    assert.match(out, /^fast_calls=refresh,boot,rotate,$/m, 'fast maintenance must skip heavy sync work');
+    assert.match(out, /^maint_mark=yes$/m);
+    assert.match(out, /^full_calls=.*install_clients.*install_prompt.*maintain.*shims.*$/m);
+    assert.match(out, /^security_ok=yes$/m);
+    assert.match(out, /^security_bad=yes$/m);
+    assert.match(out, /^missing_dpkg=yes$/m);
+  }
+
+  // 2) pick_next_job priority, job input validation and optional chroot-root allowlist.
+  {
+    const root = path.join(tmpRoot, 'jobs');
+    const state = path.join(root, 'state');
+    const qRoot = path.join(root, 'queue');
+    const qChroot = path.join(root, 'queue-chroot');
+    for (const dir of [state, qRoot, qChroot, path.join(state, 'config')]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.mkdirSync(path.join(qRoot, 'root-job'));
+    fs.mkdirSync(path.join(qChroot, 'chroot-job'));
+    fs.mkdirSync(path.join(qRoot, 'bad:id'));
+    const okJob = path.join(root, 'ok-job');
+    fs.mkdirSync(okJob);
+    fs.writeFileSync(path.join(okJob, 'kind'), 'shell\n');
+    fs.writeFileSync(path.join(okJob, 'script'), 'echo ok\n');
+    const symJob = path.join(root, 'sym-job');
+    fs.mkdirSync(symJob);
+    fs.writeFileSync(path.join(symJob, 'kind'), 'shell\n');
+    fs.symlinkSync(path.join(okJob, 'script'), path.join(symJob, 'script'));
+    const brokenSymJob = path.join(root, 'broken-sym-job');
+    fs.mkdirSync(brokenSymJob);
+    fs.writeFileSync(path.join(brokenSymJob, 'kind'), 'shell\n');
+    fs.symlinkSync(path.join(root, 'does-not-exist'), path.join(brokenSymJob, 'script'));
+    const bigJob = path.join(root, 'big-job');
+    fs.mkdirSync(bigJob);
+    fs.writeFileSync(path.join(bigJob, 'kind'), 'shell\n');
+    fs.writeFileSync(path.join(bigJob, 'script'), 'x'.repeat(200));
+    const badKind = path.join(root, 'bad-kind');
+    fs.mkdirSync(badKind);
+    fs.writeFileSync(path.join(badKind, 'kind'), 'unknown\n');
+    const croot = path.join(root, 'croot-job');
+    fs.mkdirSync(croot);
+    fs.writeFileSync(path.join(croot, 'kind'), 'chroot\n');
+    fs.writeFileSync(path.join(croot, 'script'), 'apt-get update\n');
+    const semicolonJob = path.join(root, 'semicolon-job');
+    fs.mkdirSync(semicolonJob);
+    fs.writeFileSync(path.join(semicolonJob, 'script'), 'apt-get update; rm -rf /\n');
+    const otherJob = path.join(root, 'other-job');
+    fs.mkdirSync(otherJob);
+    fs.writeFileSync(path.join(otherJob, 'script'), 'echo hi\n');
+
+    const script = path.join(root, 'harness.sh');
+    fs.writeFileSync(script, [
+      'NL=\'',
+      '\'',
+      `STATEDIR=${JSON.stringify(state)}`,
+      `QUEUE_ROOT=${JSON.stringify(qRoot)}`,
+      `QUEUE_CHROOT=${JSON.stringify(qChroot)}`,
+      'JOB_SCRIPT_MAX_BYTES=100',
+      'JOB_ENV_MAX_BYTES=100',
+      'JOB_META_MAX_BYTES=1024',
+      'JOB_PAYLOAD_MAX_BYTES=100',
+      'log_msg() { :; }',
+      'rm() { command rm "$@"; }',
+      fn('pick_next_job'),
+      fn('validate_job_file'),
+      fn('validate_job_inputs'),
+      fn('chroot_root_allowed'),
+      'pick_next_job; echo "picked1=${PICKED_JOB##*/}"',
+      `rm -rf ${JSON.stringify(path.join(qRoot, 'root-job'))}`,
+      'pick_next_job; echo "picked2=${PICKED_JOB##*/}"',
+      `validate_job_inputs ${JSON.stringify(okJob)} && echo "ok_valid=yes" || echo "ok_valid=no"`,
+      `validate_job_inputs ${JSON.stringify(symJob)} && echo "sym_valid=yes" || echo "sym_valid=no"`,
+      `validate_job_inputs ${JSON.stringify(brokenSymJob)} && echo "broken_valid=yes" || echo "broken_valid=no err=$VJI_ERROR"`,
+      `validate_job_inputs ${JSON.stringify(bigJob)} && echo "big_valid=yes" || echo "big_valid=no err=$VJI_ERROR"`,
+      `validate_job_inputs ${JSON.stringify(badKind)} && echo "badkind=yes" || echo "badkind=no"`,
+      'chroot_root_allowed ' + JSON.stringify(croot) + ' && echo "allow_default=yes"',
+      'printf "apt-get \\n" > "$STATEDIR/config/chroot-root-allow"',
+      'chroot_root_allowed ' + JSON.stringify(croot) + ' && echo "allow_prefix=yes" || echo "allow_prefix=no"',
+      'chroot_root_allowed ' + JSON.stringify(semicolonJob) + ' && echo "semicolon=yes" || echo "semicolon=no"',
+      'chroot_root_allowed ' + JSON.stringify(otherJob) + ' && echo "other=yes" || echo "other=no"',
+      'printf "# only a comment\\n" > "$STATEDIR/config/chroot-root-allow"',
+      'chroot_root_allowed ' + JSON.stringify(otherJob) + ' && echo "empty_allow=yes" || echo "empty_allow=no"',
+      '',
+    ].join('\n'));
+    const out = runFile(script);
+    assert.match(out, /^picked1=root-job$/m);
+    assert.match(out, /^picked2=chroot-job$/m);
+    assert.match(out, /^ok_valid=yes$/m);
+    assert.match(out, /^sym_valid=no$/m);
+    assert.match(out, /^broken_valid=no err=script must not be a symlink$/m);
+    assert.match(out, /^big_valid=no err=script is larger than 100 bytes$/m);
+    assert.match(out, /^badkind=no$/m);
+    assert.match(out, /^allow_default=yes$/m);
+    assert.match(out, /^allow_prefix=yes$/m);
+    assert.match(out, /^semicolon=no$/m);
+    assert.match(out, /^other=no$/m);
+    assert.match(out, /^empty_allow=yes$/m);
+  }
+
+  // 3) watchdog recreates a vanished state directory and starts the worker again.
+  {
+    const root = path.join(tmpRoot, 'watchdog');
+    const mod = path.join(root, 'mod');
+    const bin = path.join(root, 'bin');
+    const state = path.join(root, 'state');
+    for (const dir of [mod, bin]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(mod, 'watchdog.sh'), fs.readFileSync(path.join(repoRoot, 'watchdog.sh')));
+    fs.writeFileSync(path.join(mod, 'dsh-rootd.sh'), [
+      '#!/bin/sh',
+      'printf "worker\\n" >> "$DSH_ROOT_STATEDIR/fake-worker.log"',
+      'exit 0',
+      '',
+    ].join('\n'));
+    fs.writeFileSync(path.join(bin, 'busybox'), [
+      '#!/bin/sh',
+      'shift 3',
+      'exec "$@"',
+      '',
+    ].join('\n'));
+    fs.chmodSync(path.join(bin, 'busybox'), 0o755);
+    const script = path.join(root, 'run.sh');
+    fs.writeFileSync(script, [
+      '#!/bin/sh',
+      `export DSH_ROOT_STATEDIR=${JSON.stringify(state)}`,
+      `export DSH_ROOT_BUSYBOX=${JSON.stringify(path.join(bin, 'busybox'))}`,
+      'export DSH_ROOT_SH=/bin/sh',
+      'export DSH_ROOT_WATCHDOG_SLEEP=0.2',
+      `sh ${JSON.stringify(path.join(mod, 'watchdog.sh'))} >/dev/null 2>&1 &`,
+      'wpid=$!',
+      'sleep 0.6',
+      '[ -f "$DSH_ROOT_STATEDIR/fake-worker.log" ] && echo "first_run=yes" || echo "first_run=no"',
+      'rm -rf "$DSH_ROOT_STATEDIR"',
+      'sleep 0.9',
+      '[ -d "$DSH_ROOT_STATEDIR" ] && echo "dir_recreated=yes" || echo "dir_recreated=no"',
+      '[ "$(wc -l < "$DSH_ROOT_STATEDIR/fake-worker.log" 2>/dev/null || echo 0)" -ge 2 ] && echo "second_run=yes" || echo "second_run=no"',
+      'kill "$wpid" 2>/dev/null',
+      'sleep 0.1',
+      '',
+    ].join('\n'));
+    const out = runFile(script);
+    assert.match(out, /^first_run=yes$/m);
+    assert.match(out, /^dir_recreated=yes$/m);
+    assert.match(out, /^second_run=yes$/m);
+  }
+
+  console.log('passed worker unit checks (' + shell + ')');
+} finally {
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+}

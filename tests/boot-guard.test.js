@@ -58,9 +58,14 @@ function readGuard() {
 }
 
 function runLateConfirm(extraEnv) {
-  const workerSource = fs.readFileSync(path.join(repoRoot, 'dsh-rootd.sh'), 'utf8');
+  const workerSource = [
+    path.join(repoRoot, 'dsh-rootd.sh'),
+    path.join(repoRoot, 'lib', 'worker-core.sh'),
+    path.join(repoRoot, 'lib', 'worker-sync.sh'),
+    path.join(repoRoot, 'lib', 'worker-job.sh'),
+  ].map((file) => fs.readFileSync(file, 'utf8')).join('\n');
   const match = workerSource.match(/confirm_overlay_boot\(\) \{[\s\S]*?\n\}/);
-  assert.ok(match, 'confirm_overlay_boot function missing from dsh-rootd.sh');
+  assert.ok(match, 'confirm_overlay_boot function missing from worker sources');
   const script = path.join(tmpRoot, 'late-confirm.sh');
   fs.writeFileSync(script, [
     'STATEDIR="$1"',

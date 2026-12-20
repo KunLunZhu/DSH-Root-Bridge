@@ -8,6 +8,8 @@ on:
       - 'webroot/**'
       - 'client/**'
       - 'bin/**'
+      - 'lib/**'
+      - 'scripts/**'
       - 'tests/**'
       - 'chroot-run.sh'
       - 'dsh-rootd.sh'
@@ -17,6 +19,8 @@ on:
       - 'webroot/**'
       - 'client/**'
       - 'bin/**'
+      - 'lib/**'
+      - 'scripts/**'
       - 'tests/**'
       - 'chroot-run.sh'
       - 'dsh-rootd.sh'
@@ -34,12 +38,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+      - name: Install shell test tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mksh shellcheck
+      - name: Run shell syntax and lint test
+        run: node tests/shell-syntax.test.js
+      - name: Run worker unit test (mksh)
+        run: node tests/worker-units.test.js
+      - name: Run version consistency test
+        run: node tests/version-consistency.test.js
       - name: Run WebUI persistent-shell regression test
         run: node tests/webui-persistent-shell.test.js
       - name: Run terminal log viewer test
         run: node tests/webui-log-render.test.js
       - name: Run audit log test
         run: node tests/audit-log.test.js
+      - name: Run audit chain test
+        run: node tests/audit-chain.test.js
       - name: Run accelerator policy test
         run: node tests/accel-policy.test.js
       - name: Run queue lane test
@@ -52,3 +66,5 @@ jobs:
         run: node tests/boot-guard.test.js
       - name: Run worker log rotation test
         run: node tests/worker-log-rotate.test.js
+      - name: Run worker idle wake test
+        run: node tests/worker-idle-wake.test.js

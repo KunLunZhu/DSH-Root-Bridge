@@ -30,6 +30,7 @@
   let logBusy = false;
   let auditBusy = false;
   let auditFullBusy = false;
+  let auditChainBusy = false;
   let overlayBusy = false;
   let txnBusy = false;
   let doneBusy = false;
@@ -341,6 +342,24 @@
     document.body.classList.remove('modal-open');
   }
 
+  function openInfoHelp(sourceId) {
+    const source = $(sourceId);
+    const modal = $('infoModal');
+    const body = $('infoBody');
+    if (!source || !modal || !body) return;
+    const title = $('infoTitle');
+    if (title) title.textContent = source.dataset.title || '说明';
+    body.innerHTML = source.innerHTML;
+    modal.hidden = false;
+    document.body.classList.add('modal-open');
+  }
+
+  function closeInfoHelp() {
+    const modal = $('infoModal');
+    if (modal) modal.hidden = true;
+    document.body.classList.remove('modal-open');
+  }
+
   const TAB_NAMES = ['status', 'settings', 'logs', 'maintenance', 'about'];
 
   function readTabPref() {
@@ -548,6 +567,7 @@
     output_limit: '输出超过上限',
     cancelled: '已取消',
     root_not_ready: 'root 通道未就绪',
+    not_allowed: '不在允许列表',
     worker_restart_running: '后台重启中断',
     worker_restart_queued: '后台重启，未执行',
     expired_before_start: '排队过期，未执行',
@@ -849,7 +869,8 @@
   function renderErrorLog(text) {
     const entries = parseErrorLog(text);
     if (!entries.length) return renderTermEmpty('暂无异常日志');
-    return entries.map(renderErrorEntry).join('');
+    // Newest first: the newest record is at the end of the log file.
+    return entries.slice().reverse().map(renderErrorEntry).join('');
   }
 
   function updateTimeoutDirtyFlag() {
@@ -1111,6 +1132,47 @@ echo "audit_rotations=$AR"
 AF=0
 [ -f "$STATE/config/audit-full-cmd" ] && [ "$(cat "$STATE/config/audit-full-cmd" 2>/dev/null)" = "1" ] && AF=1
 echo "audit_full=$AF"
+AC=0
+[ -f "$STATE/config/audit-chain" ] && [ "$(cat "$STATE/config/audit-chain" 2>/dev/null)" = "1" ] && AC=1
+echo "audit_chain=$AC"
+WMODE=""
+WINT=60
+if [ -f "$STATE/worker.state" ]; then
+  while IFS='=' read -r WK WV; do
+    case "$WK" in
+      mode) WMODE="$WV" ;;
+      interval) WINT="$WV" ;;
+    esac
+  done < "$STATE/worker.state"
+fi
+case "$WINT" in ''|*[!0-9]*) WINT=60 ;; esac
+echo "wake_mode=$WMODE"
+echo "maint_interval=$WINT"
+MAINT_AGE=""
+if [ -f "$STATE/worker.maint" ]; then
+  MM=$(stat -c %Y "$STATE/worker.maint" 2>/dev/null)
+  NOWM=$(date +%s)
+  case "$MM" in
+    ''|*[!0-9]*) ;;
+    *)
+      MAINT_AGE=$((NOWM - MM))
+      [ "$MAINT_AGE" -ge 0 ] || MAINT_AGE=0
+      ;;
+  esac
+fi
+echo "maint_age=$MAINT_AGE"
+SEC_OK=""
+SEC_ISSUES=""
+if [ -f "$STATE/security.state" ]; then
+  while IFS='=' read -r SK SV; do
+    case "$SK" in
+      ok) SEC_OK="$SV" ;;
+      issues) SEC_ISSUES="$SV" ;;
+    esac
+  done < "$STATE/security.state"
+fi
+echo "security_ok=$SEC_OK"
+echo "security_issues=$SEC_ISSUES"
 AS=0
 AUDIT_FILES=0
 for af in "$STATE/audit.log" "$STATE"/audit.log.*; do
@@ -1128,6 +1190,23 @@ for af in "$STATE/audit.log" "$STATE"/audit.log.*; do
 done
 echo "audit_size=$AS"
 echo "audit_files=$AUDIT_FILES"
+`;
+
+  const AUDIT_CHAIN_VERIFY_CMD = `
+(
+STATE='${STATE}'
+MODDIR='${MODDIR}'
+if [ ! -f "$STATE/config/audit-chain" ] || [ "$(cat "$STATE/config/audit-chain" 2>/dev/null)" != "1" ]; then
+  echo 'enabled=0'
+  exit 1
+fi
+echo 'enabled=1'
+if [ ! -f "$MODDIR/bin/dsh-audit" ]; then
+  echo 'audit-chain: missing helper'
+  exit 1
+fi
+DSH_ROOT_STATEDIR="$STATE" /system/bin/sh "$MODDIR/bin/dsh-audit" verify 2>&1
+)
 `;
 
   const TEST_CMD = `
@@ -1628,6 +1707,20 @@ echo "enabled=${value}"
 `;
   }
 
+  function buildAuditChainCmd(enabled) {
+    const value = enabled ? '1' : '0';
+    return `
+(
+STATE='${STATE}'
+mkdir -p "$STATE/config" 2>/dev/null || { echo '无法创建配置目录' >&2; exit 1; }
+chmod 0700 "$STATE/config" 2>/dev/null
+printf '%s\\n' '${value}' > "$STATE/config/audit-chain" 2>/dev/null || { echo '写入开关失败' >&2; exit 1; }
+chmod 0600 "$STATE/config/audit-chain" 2>/dev/null
+echo "enabled=${value}"
+)
+`;
+  }
+
   function buildLogToggleCmd(enabled) {
     const value = enabled ? '1' : '0';
     return `
@@ -1834,6 +1927,8 @@ echo "enabled=${value}"
     }
     const auditFullToggle = $('auditFullToggle');
     if (auditFullToggle && !auditFullToggle.disabled) auditFullToggle.checked = on('audit_full');
+    const auditChainToggle = $('auditChainToggle');
+    if (auditChainToggle && !auditChainToggle.disabled) auditChainToggle.checked = on('audit_chain');
     const workerLog = /^\d+$/.test(data.worker_log_kb || '') ? data.worker_log_kb : '1024';
     lastStatusWorkerLog = workerLog;
     const workerLogInput = $('workerLogInput');
@@ -1852,12 +1947,36 @@ echo "enabled=${value}"
     const meta = $('stMeta');
     const coreOk = on('worker') && on('supervisor') && on('ready');
     meta.textContent = coreOk
-      ? '后台服务运行正常，可以放心使用'
-      : '后台服务未完全就绪，可点右上角「重启后台」';
+      ? '后台服务正常，日常不用管'
+      : '后台服务未完全就绪，先点右上角「重启后台」';
     meta.classList.remove('error');
     meta.classList.toggle('warn', !coreOk);
     $('stCounts').textContent = '队列 ' + (data.queue || '0') +
       ' · 运行中 ' + (data.running || '0') + ' · 已完成 ' + (data.done || '0');
+    const runtimeLine = $('stRuntime');
+    if (runtimeLine) {
+      const bits = [];
+      if (data.wake_mode === 'event') bits.push('事件唤醒');
+      else if (data.wake_mode === 'poll') bits.push('轮询唤醒');
+      else bits.push('唤醒方式未知');
+      const maintInterval = /^\d+$/.test(data.maint_interval || '') ? data.maint_interval : '';
+      if (maintInterval) bits.push('维护 ' + maintInterval + ' 秒');
+      if (/^\d+$/.test(data.maint_age || '')) bits.push('上次维护 ' + data.maint_age + ' 秒前');
+      if (data.security_ok === '1') bits.push('自检正常');
+      else if (data.security_ok === '0') bits.push('自检告警');
+      if (data.audit_chain === '1') bits.push('审计链开启');
+      runtimeLine.textContent = bits.join(' · ');
+    }
+    const securityDetail = $('stSecurityDetail');
+    if (securityDetail) {
+      if (data.security_ok === '0') {
+        securityDetail.hidden = false;
+        securityDetail.textContent = '安全自检异常：' + (data.security_issues || '请查看 worker.log');
+      } else {
+        securityDetail.hidden = true;
+        securityDetail.textContent = '';
+      }
+    }
     const runningLine = $('stRunning');
     if (runningLine) {
       if (data.run_job) {
@@ -1878,7 +1997,6 @@ echo "enabled=${value}"
     }
     lastStatusAt = nowLabel();
     $('stUpdated').textContent = '最后更新 ' + lastStatusAt;
-    if (auditEntries.length) renderAudit();
   }
 
   async function refreshStatus(manual) {
@@ -1901,6 +2019,13 @@ echo "enabled=${value}"
       meta.classList.add('error');
       meta.classList.remove('warn');
       $('stCounts').textContent = '';
+      const runtimeLine = $('stRuntime');
+      if (runtimeLine) runtimeLine.textContent = '';
+      const securityDetail = $('stSecurityDetail');
+      if (securityDetail) {
+        securityDetail.hidden = true;
+        securityDetail.textContent = '';
+      }
       $('stUpdated').textContent = lastStatusAt ? '上次成功更新 ' + lastStatusAt : '尚未成功读取';
     } finally {
       statusBusy = false;
@@ -2572,7 +2697,13 @@ echo "enabled=${value}"
         ' · service.log ' + (data.servicelogsize || '0') + ' B');
       lines.push('审计日志: ' + (data.audit_size || '0') + ' B · 单文件上限 ' +
         (data.audit_max_kb || '1024') + ' KB × 轮转 ' + (data.audit_rotations || '3') +
-        ' 份 · 完整命令' + (data.audit_full === '1' ? '开启' : '关闭'));
+        ' 份 · 完整命令' + (data.audit_full === '1' ? '开启' : '关闭') +
+        ' · 防篡改链' + (data.audit_chain === '1' ? '开启' : '关闭'));
+      lines.push('空闲: ' + (data.wake_mode === 'event' ? '事件唤醒' : (data.wake_mode === 'poll' ? '轮询' : '未知')) +
+        ' · 维护间隔 ' + (data.maint_interval || '?') + ' 秒' +
+        (data.maint_age !== '' && data.maint_age !== undefined ? ' · 上次维护 ' + data.maint_age + ' 秒前' : ''));
+      lines.push('安全自检: ' + (data.security_ok === '1' ? '正常' :
+        (data.security_ok === '0' ? '告警 ' + (data.security_issues || '') : '未知')));
       const ok = await copyText(lines.join('\n'));
       toast(ok ? '诊断摘要已复制' : '复制失败，请手动截图');
     } catch (err) {
@@ -2873,6 +3004,27 @@ echo "enabled=${value}"
     }
   }
 
+  async function onAuditChainToggle() {
+    const box = $('auditChainToggle');
+    if (auditChainBusy) return;
+    auditChainBusy = true;
+    const want = box.checked;
+    box.disabled = true;
+    try {
+      const r = await ksuExec(buildAuditChainCmd(want));
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      toast(want ? '审计防篡改链已开启（可用 dsh-audit verify 校验）' : '审计防篡改链已关闭');
+      await refreshStatus(false);
+      renderAudit();
+    } catch (err) {
+      box.checked = !want;
+      toast('设置失败：' + describeError(err));
+    } finally {
+      auditChainBusy = false;
+      box.disabled = false;
+    }
+  }
+
   async function onLogToggle() {
     const box = $('logToggle');
     const want = box.checked;
@@ -2926,8 +3078,9 @@ echo "enabled=${value}"
       currentLogText = text;
       if (text) {
         pre.innerHTML = renderErrorLog(text);
+        pre.scrollTop = 0;
         const lineCount = text.split(/\r?\n/).length;
-        meta.textContent = '共 ' + lineCount + ' 行 · 仅显示最后 8 KB · 更新于 ' + nowLabel();
+        meta.textContent = '共 ' + lineCount + ' 行 · 最新在上 · 仅显示最后 8 KB · 更新于 ' + nowLabel();
         meta.title = '完整内容位于 ' + FULL_LOG_PATH;
       } else {
         pre.innerHTML = renderTermEmpty('暂无异常日志');
@@ -3049,6 +3202,22 @@ echo "enabled=${value}"
     return line;
   }
 
+  function parseAuditEntries(text) {
+    const entries = [];
+    String(text || '').split(/\r?\n/).forEach((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      try {
+        const entry = JSON.parse(trimmed);
+        if (entry && typeof entry === 'object') entries.push(entry);
+      } catch (e) {
+        /* tail may start in the middle of a line */
+      }
+    });
+    // Newest first: audit.log appends records, so reverse for display/filter/copy.
+    return entries.reverse();
+  }
+
   function renderAudit() {
     const pre = $('auditPre');
     const meta = $('auditMeta');
@@ -3058,6 +3227,7 @@ echo "enabled=${value}"
     if (visible.length) {
       currentAuditText = visible.map(formatAuditEntry).join('\n');
       pre.innerHTML = visible.map(renderAuditEntry).join('');
+      pre.scrollTop = 0;
     } else {
       currentAuditText = '';
       pre.innerHTML = renderTermEmpty(
@@ -3071,14 +3241,14 @@ echo "enabled=${value}"
       const shortQuery = query.length > 16 ? query.slice(0, 16) + '…' : query;
       meta.textContent = '搜索“' + shortQuery + '” · 命中 ' + auditEntries.length + ' 条' +
         (auditAllSearch ? '（最多显示最近 200 条）' : '') +
-        ' · 当前筛选显示 ' + visible.length + ' 条 · 完整命令' + full +
+        ' · 当前筛选显示 ' + visible.length + ' 条 · 最新在上 · 完整命令' + full +
         ' · 更新于 ' + nowLabel();
       meta.title = auditAllSearch
         ? '搜索范围：' + FULL_AUDIT_PATH + ' 及所有轮转旧文件'
         : '搜索范围：页面已加载的最后 64 KB';
     } else {
       meta.textContent = '共 ' + auditEntries.length + ' 条 · 显示 ' + visible.length +
-        ' 条 · 单文件上限 ' + maxKb + ' KB × 轮转 ' + rotations + ' 份 · 完整命令' + full +
+        ' 条 · 最新在上 · 单文件上限 ' + maxKb + ' KB × 轮转 ' + rotations + ' 份 · 完整命令' + full +
         ' · 更新于 ' + nowLabel();
       meta.title = '完整内容位于 ' + FULL_AUDIT_PATH + ' 及轮转旧文件，页面显示合并后的最后 64 KB';
     }
@@ -3104,18 +3274,7 @@ echo "enabled=${value}"
     try {
       const r = await ksuExec(command);
       if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
-      const entries = [];
-      r.stdout.split(/\r?\n/).forEach((line) => {
-        const trimmed = line.trim();
-        if (!trimmed) return;
-        try {
-          const entry = JSON.parse(trimmed);
-          if (entry && typeof entry === 'object') entries.push(entry);
-        } catch (e) {
-          /* tail may start in the middle of a line */
-        }
-      });
-      auditEntries = entries;
+      auditEntries = parseAuditEntries(r.stdout);
       auditAllSearch = !!query;
       renderAudit();
     } catch (err) {
@@ -3195,6 +3354,62 @@ echo "enabled=${value}"
     }
     const ok = await copyText(currentAuditText);
     toast(ok ? '审计日志已复制' : '复制失败，请长按日志手动复制');
+  }
+
+  async function verifyAuditChain() {
+    const btn = $('btnVerifyAuditChain');
+    const box = $('auditChainMeta');
+    if (!btn || btn.disabled) return;
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '校验中…';
+    if (box) {
+      box.className = 'meta';
+      box.textContent = '正在校验审计防篡改链…';
+    }
+    try {
+      const r = await ksuExec(AUDIT_CHAIN_VERIFY_CMD);
+      const out = (r.stdout || '').trim();
+      const lines = out.split(/\r?\n/).filter(Boolean);
+      const enabled = lines.includes('enabled=1');
+      const chainLine = lines.find((line) => line.startsWith('audit-chain:')) || '';
+      if (!enabled) {
+        if (box) {
+          box.className = 'meta warn';
+          box.textContent = '防篡改链还没开启。请先到「设置 → 日志与保留」打开「审计日志防篡改链」，再回来校验。';
+        }
+        return;
+      }
+      if (r.errno === 0 && /^audit-chain: ok/.test(chainLine)) {
+        if (box) {
+          box.className = 'meta ok';
+          box.textContent = '校验通过：' + chainLine.replace(/^audit-chain:\s*/, '');
+        }
+      } else {
+        if (box) {
+          box.className = 'meta error';
+          box.textContent = '校验未通过：' + (chainLine || out || ('exit ' + r.errno));
+        }
+      }
+    } catch (err) {
+      if (box) {
+        box.className = 'meta error';
+        box.textContent = '校验失败：' + describeError(err);
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label || '校验链';
+    }
+  }
+
+  function showStatusHelp() {
+    activateTab('about');
+    const fold = $('helpFold');
+    if (!fold) return;
+    fold.open = true;
+    if (typeof fold.scrollIntoView === 'function') {
+      setTimeout(() => fold.scrollIntoView({ block: 'start' }), 0);
+    }
   }
 
   function init() {
@@ -3417,6 +3632,7 @@ echo "enabled=${value}"
 
     $('btnRefresh').addEventListener('click', () => refreshStatus(true));
     $('btnRestart').addEventListener('click', restartWorker);
+    $('btnStatusHelp').addEventListener('click', showStatusHelp);
     $('btnCancelJob').addEventListener('click', cancelRunningJob);
     $('btnTest').addEventListener('click', testChannel);
     $('btnCopyTestResult').addEventListener('click', copyTestResult);
@@ -3430,11 +3646,13 @@ echo "enabled=${value}"
     $('btnSaveWorkerLog').addEventListener('click', saveWorkerLog);
     $('accelToggle').addEventListener('change', onAccelToggle);
     $('auditFullToggle').addEventListener('change', onAuditFullToggle);
+    $('auditChainToggle').addEventListener('change', onAuditChainToggle);
     $('logToggle').addEventListener('change', onLogToggle);
     $('btnLoadLog').addEventListener('click', () => loadLog(true));
     $('btnCopyLog').addEventListener('click', copyLog);
     $('btnClearLog').addEventListener('click', clearLog);
     $('btnLoadAudit').addEventListener('click', () => loadAudit(true));
+    $('btnVerifyAuditChain').addEventListener('click', verifyAuditChain);
     $('btnCopyAudit').addEventListener('click', copyAudit);
     $('btnClearAudit').addEventListener('click', clearAudit);
     document.querySelectorAll('.chip[data-audit-filter]').forEach((btn) => {
@@ -3489,11 +3707,21 @@ echo "enabled=${value}"
     });
     $('btnCloseDonate').addEventListener('click', closeDonate);
     $('donateBackdrop').addEventListener('click', closeDonate);
+    $('btnCloseInfo').addEventListener('click', closeInfoHelp);
+    $('infoBackdrop').addEventListener('click', closeInfoHelp);
+    document.addEventListener('click', (ev) => {
+      const target = ev.target && ev.target.closest ? ev.target.closest('[data-help]') : null;
+      if (!target) return;
+      ev.preventDefault();
+      openInfoHelp(target.dataset.help);
+    });
     document.querySelectorAll('.donate-tab').forEach((btn) => {
       btn.addEventListener('click', () => setDonateMethod(btn.dataset.donateMethod));
     });
     document.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && $('donateModal') && !$('donateModal').hidden) closeDonate();
+      if (ev.key !== 'Escape') return;
+      if ($('infoModal') && !$('infoModal').hidden) closeInfoHelp();
+      else if ($('donateModal') && !$('donateModal').hidden) closeDonate();
     });
     setDonateMethod('alipay');
     document.querySelectorAll('.tab-btn').forEach((btn) => {
@@ -3518,6 +3746,7 @@ echo "enabled=${value}"
   if (typeof module !== 'undefined' && module.exports && typeof document === 'undefined') {
     module.exports = {
       parseErrorLog,
+      parseAuditEntries,
       renderErrorLog,
       renderAuditEntry,
       renderTermEmpty,

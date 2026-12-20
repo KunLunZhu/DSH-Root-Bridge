@@ -1,0 +1,540 @@
+# shellcheck shell=sh
+# worker-job.sh — job recovery, validation, execution and output limiting.
+# Sourced by dsh-rootd.sh. Defines functions only; never starts a worker.
+# DESIGN RED LINE: one job at a time; queue/ and queue-chroot/ only set priority.
+
+pick_next_job() {
+  PICKED_JOB=""
+  for pnj_queue in "$QUEUE_ROOT" "$QUEUE_CHROOT"; do
+    for pnj_job in "$pnj_queue"/*; do
+      [ -d "$pnj_job" ] || continue
+      [ -L "$pnj_job" ] && continue
+      pnj_id=${pnj_job##*/}
+      case "$pnj_id" in
+        ''|*[!A-Za-z0-9._-]*)
+          log_msg "discarding invalid job id"
+          rm -rf "$pnj_job" 2>/dev/null
+          continue
+          ;;
+      esac
+      PICKED_JOB=$pnj_job
+      break
+    done
+    [ -n "$PICKED_JOB" ] && break
+  done
+  return 0
+}
+
+validate_job_file() {
+  vjf_file=$1
+  vjf_max=$2
+  vjf_label=$3
+  if [ -L "$vjf_file" ]; then
+    VJI_ERROR="$vjf_label must not be a symlink"
+    return 1
+  fi
+  [ -e "$vjf_file" ] || return 0
+  if [ ! -f "$vjf_file" ]; then
+    VJI_ERROR="$vjf_label is not a regular file"
+    return 1
+  fi
+  if [ -n "$vjf_max" ]; then
+    vjf_size=$(stat -c %s "$vjf_file" 2>/dev/null)
+    case "$vjf_size" in
+      ''|*[!0-9]*)
+        VJI_ERROR="$vjf_label has an invalid size"
+        return 1
+        ;;
+    esac
+    if [ "$vjf_size" -gt "$vjf_max" ]; then
+      VJI_ERROR="$vjf_label is larger than $vjf_max bytes"
+      return 1
+    fi
+  fi
+  return 0
+}
+
+validate_job_inputs() {
+  vji_dir=$1
+  VJI_ERROR=""
+  VJI_KIND=""
+  for vji_name in kind timeout deadline mode cwd op target txid allow_empty source \
+      started ended rc stdout stderr pgid owner-marker cancel; do
+    validate_job_file "$vji_dir/$vji_name" "${JOB_META_MAX_BYTES:-65536}" "$vji_name" || return 1
+  done
+  if [ ! -r "$vji_dir/kind" ]; then
+    VJI_ERROR="missing job kind"
+    return 1
+  fi
+  IFS= read -r VJI_KIND < "$vji_dir/kind" 2>/dev/null || true
+  case "$VJI_KIND" in
+    shell|txn|chroot) ;;
+    *)
+      VJI_ERROR="invalid job kind"
+      return 1
+      ;;
+  esac
+  validate_job_file "$vji_dir/script" "$JOB_SCRIPT_MAX_BYTES" "script" || return 1
+  validate_job_file "$vji_dir/env" "$JOB_ENV_MAX_BYTES" "env" || return 1
+  if [ "$VJI_KIND" = "txn" ]; then
+    validate_job_file "$vji_dir/payload" "${JOB_PAYLOAD_MAX_BYTES:-134217728}" "payload" || return 1
+  fi
+  return 0
+}
+
+chroot_root_allowed() {
+  cra_job=$1
+  cra_cfg="$STATEDIR/config/chroot-root-allow"
+  [ -f "$cra_cfg" ] || return 0
+  cra_script=$(head -c 4097 "$cra_job/script" 2>/dev/null)
+  case "$cra_script" in
+    *"$NL"*|*';'*|*'|'*|*'&'*|*'`'*|*'$('*|*'>'*|*'<'*)
+      return 1
+      ;;
+  esac
+  cra_has=0
+  cra_ok=0
+  while IFS= read -r cra_line; do
+    case "$cra_line" in
+      ''|'#'*) continue ;;
+    esac
+    cra_line=${cra_line%%#*}
+    case "$cra_line" in
+      ''|*[![:print:]]*) continue ;;
+    esac
+    cra_has=1
+    case "$cra_script" in
+      *"$cra_line"*)
+        case "$cra_script" in
+          "$cra_line"*) cra_ok=1; break ;;
+        esac
+        ;;
+    esac
+  done < "$cra_cfg"
+  [ "$cra_has" -eq 0 ] && return 0
+  [ "$cra_ok" -eq 1 ]
+}
+
+cleanup_chroot_owner() {
+  cco_job=$1
+  cco_marker="$cco_job/owner-marker"
+  [ -f "$cco_marker" ] || return 0
+  cco_mode=$(cat "$cco_job/mode" 2>/dev/null)
+  [ -n "$ROOTFS_CONTEXT" ] || detect_rootfs_context
+  cco_rc=0
+  if [ "$cco_mode" = "root" ] && [ -n "$ROOTFS_CONTEXT" ]; then
+    # One traversal restores both ownership and SELinux context for root jobs.
+    /system/bin/find "$ROOTFS" -xdev -newercm "$cco_marker" \
+      -exec /system/bin/chown -h "$APP_UID:$APP_GID" {} + \
+      -exec /system/bin/chcon -h "$ROOTFS_CONTEXT" {} + \
+      >>"$cco_job/stderr" 2>&1 || cco_rc=$?
+  elif [ "$cco_mode" = "root" ]; then
+    /system/bin/find "$ROOTFS" -xdev -newercm "$cco_marker" \
+      -exec /system/bin/chown -h "$APP_UID:$APP_GID" {} + \
+      >>"$cco_job/stderr" 2>&1 || cco_rc=$?
+  elif [ -n "$ROOTFS_CONTEXT" ]; then
+    /system/bin/find "$ROOTFS" -xdev -newercm "$cco_marker" \
+      -exec /system/bin/chcon -h "$ROOTFS_CONTEXT" {} + \
+      >>"$cco_job/stderr" 2>&1 || cco_rc=$?
+  fi
+  rm -f "$cco_marker" 2>/dev/null
+  if [ "$cco_rc" -ne 0 ]; then
+    printf '%s\n' "dsh-chroot: warning: 恢复文件归属或安全上下文失败" >> "$cco_job/stderr"
+  fi
+  return 0
+}
+
+cleanup_chroot_tmp() {
+  cct_id=${1##*/}
+  case "$cct_id" in
+    ''|*[!A-Za-z0-9._-]*) return 0 ;;
+  esac
+  rm -f "$ROOTFS/tmp/.dsh-chroot-$cct_id.sh" "$ROOTFS/tmp/.dsh-chroot-$cct_id.env" 2>/dev/null
+  return 0
+}
+
+move_to_done() {
+  mv_done_src=$1
+  mv_done_id=${mv_done_src##*/}
+  if [ -d "$DONE/$mv_done_id" ]; then
+    log_msg "duplicate done id $mv_done_id; discarding stale job"
+    audit_job "$mv_done_src" 126 "not_executed" "duplicate_job" 0 0 0 0 1
+    rm -rf "$mv_done_src" 2>/dev/null
+    return 1
+  fi
+  mv "$mv_done_src" "$DONE/$mv_done_id" 2>/dev/null
+}
+
+recover_stale() {
+  for queue_dir in "$QUEUE_ROOT" "$QUEUE_CHROOT"; do
+    for job in "$queue_dir"/*; do
+      [ -d "$job" ] || continue
+      [ -L "$job" ] && continue
+      id=${job##*/}
+      case "$id" in
+        ''|*[!A-Za-z0-9._-]*) rm -rf "$job"; continue ;;
+      esac
+      printf '%s\n' "126" > "$job/rc"
+      printf '%s\n' "dsh-root: worker restarted before execution; job was not run" >> "$job/stderr"
+      audit_job "$job" 126 "not_executed" "worker_restart_queued" 0 0 0 1 1
+      append_error_log "worker_restart_queued" "$job" "126"
+      move_to_done "$job"
+    done
+  done
+
+  for job in "$RUNNING"/*; do
+    [ -d "$job" ] || continue
+    [ -L "$job" ] && continue
+    id=${job##*/}
+    pgid=$(cat "$job/pgid" 2>/dev/null)
+    case "$pgid" in
+      ''|*[!0-9]*) ;;
+      *)
+        if kill -0 -- "-$pgid" 2>/dev/null; then
+          kill -TERM -- "-$pgid" 2>/dev/null
+          sleep 0.2
+          kill -KILL -- "-$pgid" 2>/dev/null
+        fi
+        ;;
+    esac
+    if [ "$(head -n 1 "$job/kind" 2>/dev/null)" = "chroot" ]; then
+      cleanup_chroot_tmp "$job"
+      cleanup_chroot_owner "$job"
+    fi
+    printf '%s\n' "125" > "$job/rc"
+    printf '%s\n' "dsh-root: worker restarted while this job was running; state is unknown" >> "$job/stderr"
+    audit_job "$job" 125 "unknown" "worker_restart_running" 0 0 0 1 0
+    append_error_log "worker_restart_running" "$job" "125"
+    move_to_done "$job"
+  done
+}
+
+clean_done_jobs() {
+  [ -f "$DONE_CLEAN" ] || return 0
+  DSH_ROOT_STATEDIR="$STATEDIR" /system/bin/sh "$DONE_CLEAN" --clean "$CHAN" >/dev/null 2>&1
+}
+
+finish_bad_job() {
+  bad_job=$1
+  bad_rc=$2
+  bad_msg=$3
+  bad_status=${4:-invalid}
+  bad_reason=${5:-invalid_job}
+  printf '%s\n' "$bad_rc" > "$bad_job/rc"
+  printf '%s\n' "$bad_msg" >> "$bad_job/stderr"
+  audit_job "$bad_job" "$bad_rc" "$bad_status" "$bad_reason" 0 0 0 0 0
+  append_error_log "invalid_job" "$bad_job" "$bad_rc"
+  mv "$bad_job" "$DONE/${bad_job##*/}" 2>/dev/null || rm -rf "$bad_job"
+}
+
+wait_group_gone() {
+  wg_pgid=$1
+  wg_i=0
+  while kill -0 -- "-$wg_pgid" 2>/dev/null && [ "$wg_i" -lt 30 ]; do
+    sleep 0.1
+    wg_i=$((wg_i + 1))
+  done
+}
+
+terminate_group() {
+  tg_pgid=$1
+  [ -n "$tg_pgid" ] || return 0
+  kill -TERM -- "-$tg_pgid" 2>/dev/null
+  tg_i=0
+  while kill -0 -- "-$tg_pgid" 2>/dev/null && [ "$tg_i" -lt 20 ]; do
+    sleep 0.1
+    tg_i=$((tg_i + 1))
+  done
+  if kill -0 -- "-$tg_pgid" 2>/dev/null; then
+    kill -KILL -- "-$tg_pgid" 2>/dev/null
+    wait_group_gone "$tg_pgid"
+  fi
+}
+
+output_limit_exceeded() {
+  ole_job=$1
+  for ole_file in "$ole_job/stdout" "$ole_job/stderr"; do
+    [ -f "$ole_file" ] || continue
+    ole_size=$(stat -c %s "$ole_file" 2>/dev/null)
+    case "$ole_size" in
+      ''|*[!0-9]*) continue ;;
+    esac
+    [ "$ole_size" -gt "$MAX_OUTPUT_BYTES" ] && return 0
+  done
+  return 1
+}
+
+trim_output_file() {
+  tof_file=$1
+  [ -f "$tof_file" ] || return 0
+  tof_size=$(stat -c %s "$tof_file" 2>/dev/null)
+  case "$tof_size" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  if [ "$tof_size" -gt "$MAX_OUTPUT_BYTES" ]; then
+    head -c "$MAX_OUTPUT_BYTES" "$tof_file" > "$tof_file.cut" 2>/dev/null &&
+      mv -f "$tof_file.cut" "$tof_file" 2>/dev/null ||
+      rm -f "$tof_file.cut" 2>/dev/null
+  fi
+}
+
+run_job() {
+  jobdir=$1
+  id=${jobdir##*/}
+  if ! validate_job_inputs "$jobdir"; then
+    for vrf_name in rc stderr stdout started ended pgid owner-marker cancel; do
+      [ -L "$jobdir/$vrf_name" ] && rm -f "$jobdir/$vrf_name" 2>/dev/null
+    done
+    finish_bad_job "$jobdir" 2 "dsh-root: $VJI_ERROR" invalid invalid_job
+    return
+  fi
+  kind=$VJI_KIND
+  deadline=$(cat "$jobdir/deadline" 2>/dev/null)
+  job_timeout=$(cat "$jobdir/timeout" 2>/dev/null)
+  now=$(date +%s)
+
+  case "$deadline" in
+    ''|*[!0-9]*)
+      if [ -z "$job_timeout" ]; then
+        finish_bad_job "$jobdir" 2 "dsh-root: invalid job deadline"
+        return
+      fi
+      case "$job_timeout" in
+        ''|*[!0-9]*)
+          finish_bad_job "$jobdir" 2 "dsh-root: invalid job timeout"
+          return
+          ;;
+      esac
+      if [ "$job_timeout" -lt 1 ] || [ "$job_timeout" -gt 86400 ]; then
+        finish_bad_job "$jobdir" 2 "dsh-root: job timeout out of range"
+        return
+      fi
+      # dsh-root / dsh-apply use timeout-from-start, so waiting behind a long
+      # chroot job does not consume the root command's own execution timeout.
+      deadline=$((now + job_timeout))
+      ;;
+  esac
+
+  if [ "$deadline" -le "$now" ]; then
+    printf '%s\n' "124" > "$jobdir/rc"
+    printf '%s\n' "dsh-root: deadline passed while queued; job was not executed" >> "$jobdir/stderr"
+    audit_job "$jobdir" 124 "not_executed" "expired_before_start" 0 0 0 0 1
+    append_error_log "expired_before_start" "$jobdir" "124"
+    move_to_done "$jobdir"
+    return
+  fi
+  remaining=$((deadline - now))
+
+  chroot_mode=""
+  chroot_cwd=""
+  case "$kind" in
+    shell)
+      if [ ! -f "$jobdir/script" ]; then
+        finish_bad_job "$jobdir" 2 "dsh-root: missing script"
+        return
+      fi
+      ;;
+    txn)
+      if [ ! -f "$jobdir/op" ] || [ ! -f "$TXN_BIN" ]; then
+        finish_bad_job "$jobdir" 2 "dsh-root: missing transaction helper or op"
+        return
+      fi
+      ;;
+    chroot)
+      if [ ! -f "$jobdir/script" ]; then
+        finish_bad_job "$jobdir" 2 "dsh-chroot: missing script"
+        return
+      fi
+      chroot_mode=$(cat "$jobdir/mode" 2>/dev/null)
+      case "$chroot_mode" in
+        app|root) ;;
+        *)
+          finish_bad_job "$jobdir" 2 "dsh-chroot: invalid mode"
+          return
+          ;;
+      esac
+      chroot_cwd=$(cat "$jobdir/cwd" 2>/dev/null)
+      case "$chroot_cwd" in
+        /*) ;;
+        *)
+          finish_bad_job "$jobdir" 2 "dsh-chroot: cwd must be absolute"
+          return
+          ;;
+      esac
+      case "$chroot_cwd" in
+        *"$NL"*)
+          finish_bad_job "$jobdir" 2 "dsh-chroot: cwd must not contain a newline"
+          return
+          ;;
+      esac
+      if ! chroot_marker_ok "$CHROOT_READY" || \
+         { [ "$chroot_mode" = "root" ] && ! chroot_marker_ok "$CHROOT_ROOT_READY"; }; then
+        # rootfs may have been replaced while the worker was idle; repair the
+        # markers before deciding whether this job can run.
+        maintain_chroot_ready
+        ensure_accel_shims
+      fi
+      if [ "$chroot_mode" = "root" ] && ! chroot_marker_ok "$CHROOT_ROOT_READY"; then
+        finish_bad_job "$jobdir" 126 \
+          "dsh-chroot: root 模式探活未通过，拒绝执行 root chroot 任务（查看模块 WebUI 或 /data/adb/dsh-ksu-bridge/chroot-probe.log）" \
+          failed root_not_ready
+        return
+      fi
+      if [ "$chroot_mode" = "root" ] && ! chroot_root_allowed "$jobdir"; then
+        finish_bad_job "$jobdir" 126 \
+          "dsh-chroot: root 模式命令不在允许列表内（检查 /data/adb/dsh-ksu-bridge/config/chroot-root-allow）" \
+          failed not_allowed
+        return
+      fi
+      ;;
+    *)
+      finish_bad_job "$jobdir" 2 "dsh-root: invalid job kind"
+      return
+      ;;
+  esac
+
+  if [ "$kind" = "chroot" ]; then
+    fix_rootfs_fake_links
+    : > "$jobdir/owner-marker" || {
+      finish_bad_job "$jobdir" 2 "dsh-chroot: cannot create ownership marker"
+      return
+    }
+    if ! touch -d "@$((now - 1))" "$jobdir/owner-marker" 2>/dev/null; then
+      sleep 1
+    fi
+  fi
+
+  export PATH=/data/adb/ksu/bin:/system/bin:/system/xbin:/vendor/bin
+  export HOME=/data/local/tmp
+  export TMPDIR=/data/local/tmp
+  export LANG=C
+  export LC_ALL=C
+  export DSH_JOB_DIR="$jobdir"
+  umask 022
+  cd / 2>/dev/null
+
+  log_msg "start job=$id kind=$kind remaining=${remaining}s"
+  job_start=$now
+  printf '%s\n' "$now" > "$jobdir/started"
+
+  (
+    # Lock descriptors are owned by the flock parents. Do not let a job shell
+    # keep the worker or supervisor lock alive after the worker is killed.
+    close_lock_fds all
+    exec 3>&- 2>/dev/null
+    ulimit -f "$JOB_FILE_LIMIT_KB" 2>/dev/null
+    if [ "$kind" = "txn" ]; then
+      exec /system/bin/setsid /system/bin/sh "$TXN_BIN" "$jobdir"
+    elif [ "$kind" = "chroot" ]; then
+      exec /system/bin/setsid /system/bin/sh "$MODDIR/chroot-run.sh" \
+        "$jobdir" "$ROOTFS" "$APP_UID" "$APP_GID" "$APP_GROUPS"
+    else
+      exec /system/bin/setsid /system/bin/sh "$jobdir/script"
+    fi
+  ) >"$jobdir/stdout" 2>"$jobdir/stderr" </dev/null &
+  CURRENT_PGID=$!
+  printf '%s\n' "$CURRENT_PGID" > "$jobdir/pgid"
+
+  timed_out=0
+  output_limited=0
+  output_truncated=0
+  cancelled=0
+  monitor_tick=0
+  while kill -0 "$CURRENT_PGID" 2>/dev/null; do
+    if [ -f "$jobdir/cancel" ]; then
+      cancelled=1
+      rm -f "$jobdir/cancel" 2>/dev/null
+      break
+    fi
+    if [ $((monitor_tick % 2)) -eq 0 ]; then
+      if [ "$(date +%s)" -ge "$deadline" ]; then
+        timed_out=1
+        break
+      fi
+      if output_limit_exceeded "$jobdir"; then
+        output_limited=1
+        break
+      fi
+    fi
+    monitor_tick=$((monitor_tick + 1))
+    sleep 0.05
+  done
+
+  if [ "$timed_out" = "1" ] || [ "$output_limited" = "1" ] || [ "$cancelled" = "1" ]; then
+    terminate_group "$CURRENT_PGID"
+  fi
+
+  wait "$CURRENT_PGID"
+  rc=$?
+  pgid=$CURRENT_PGID
+  CURRENT_PGID=""
+
+  if kill -0 -- "-$pgid" 2>/dev/null; then
+    terminate_group "$pgid"
+    printf '%s\n' "dsh-root: terminated leftover processes in the job group" >> "$jobdir/stderr"
+  fi
+
+  if [ "$timed_out" = "1" ]; then
+    rc=124
+    printf '%s\n' "dsh-root: job timed out after $((deadline - job_start))s" >> "$jobdir/stderr"
+  elif [ "$cancelled" = "1" ]; then
+    rc=143
+    printf '%s\n' "dsh-root: job cancelled by request" >> "$jobdir/stderr"
+  fi
+  if [ "$output_limited" = "1" ]; then
+    rc=125
+    trim_output_file "$jobdir/stdout"
+    trim_output_file "$jobdir/stderr"
+    printf '%s\n' "dsh-root: output exceeded ${MAX_OUTPUT_BYTES} bytes; job group terminated" >> "$jobdir/stderr"
+  elif output_limit_exceeded "$jobdir"; then
+    output_truncated=1
+    trim_output_file "$jobdir/stdout"
+    trim_output_file "$jobdir/stderr"
+    printf '%s\n' "dsh-root: output exceeded ${MAX_OUTPUT_BYTES} bytes; output truncated, exit status preserved" >> "$jobdir/stderr"
+  else
+    output_truncated=0
+  fi
+
+  if [ "$kind" = "chroot" ]; then
+    cleanup_chroot_tmp "$jobdir"
+    cleanup_chroot_owner "$jobdir"
+  fi
+
+  printf '%s\n' "$(date +%s)" > "$jobdir/ended"
+  printf '%s\n' "$rc" > "$jobdir/rc"
+  audit_status=ok
+  audit_reason=""
+  if [ "$timed_out" = "1" ]; then
+    audit_status=failed
+    audit_reason=timeout
+  elif [ "$output_limited" = "1" ]; then
+    audit_status=failed
+    audit_reason=output_limit
+  elif [ "$cancelled" = "1" ]; then
+    audit_status=failed
+    audit_reason=cancelled
+  elif [ "$rc" -ne 0 ]; then
+    audit_status=failed
+    audit_reason=exit
+  elif [ "$output_truncated" = "1" ]; then
+    audit_reason=output_truncated
+  fi
+  audit_job "$jobdir" "$rc" "$audit_status" "$audit_reason" \
+    "$timed_out" "$output_limited" "$output_truncated" 0 0
+  log_msg "end job=$id rc=$rc"
+  if [ "$rc" -ne 0 ] || [ "$output_limited" = "1" ] || [ "$output_truncated" = "1" ]; then
+    if [ "$timed_out" = "1" ]; then
+      log_reason=timeout
+    elif [ "$output_limited" = "1" ]; then
+      log_reason=output_limit
+    elif [ "$cancelled" = "1" ]; then
+      log_reason=cancelled
+    elif [ "$output_truncated" = "1" ]; then
+      log_reason=output_truncated
+    else
+      log_reason=failed
+    fi
+    append_error_log "$log_reason" "$jobdir" "$rc"
+  fi
+  move_to_done "$jobdir"
+}

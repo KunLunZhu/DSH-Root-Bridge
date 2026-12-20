@@ -56,6 +56,141 @@ audit_full_cmd_enabled() {
   [ "$AUDIT_FULL_VALUE" = "1" ]
 }
 
+audit_chain_enabled() {
+  [ -r "$STATEDIR/config/audit-chain" ] || return 1
+  AUDIT_CHAIN_VALUE=""
+  IFS= read -r AUDIT_CHAIN_VALUE < "$STATEDIR/config/audit-chain" 2>/dev/null || true
+  [ "$AUDIT_CHAIN_VALUE" = "1" ]
+}
+
+audit_append_chained() {
+  aac_body=$1
+  aac_chain=${AUDIT_CHAIN:-$STATEDIR/audit.chain}
+  aac_seq=0
+  aac_prev="-"
+  if [ -r "$aac_chain" ]; then
+    aac_state=""
+    IFS= read -r aac_state < "$aac_chain" 2>/dev/null || true
+    case "$aac_state" in
+      *' '*)
+        aac_seq=${aac_state%% *}
+        aac_prev=${aac_state##* }
+        ;;
+    esac
+    case "$aac_seq" in ''|*[!0-9]*) aac_seq=0; aac_prev="-" ;; esac
+    case "$aac_prev" in ''|*[!0-9a-f]*) aac_seq=0; aac_prev="-" ;; esac
+  fi
+  aac_seq=$((aac_seq + 1))
+  aac_base=$(printf '%s,"chain_seq":%s,"chain_prev":"%s"' "$aac_body" "$aac_seq" "$aac_prev")
+  aac_hash_line=$(printf '%s' "$aac_base" | audit_sha256sum 2>/dev/null)
+  aac_hash=${aac_hash_line%% *}
+  case "$aac_hash" in
+    ''|*[!0-9a-f]*) return 1 ;;
+  esac
+  printf '%s,"chain_hash":"%s"}\n' "$aac_base" "$aac_hash" >> "$AUDIT_LOG" 2>/dev/null || return 1
+  aac_tmp="$aac_chain.tmp.$$"
+  if printf '%s %s\n' "$aac_seq" "$aac_hash" > "$aac_tmp" 2>/dev/null &&
+     chmod 0600 "$aac_tmp" 2>/dev/null &&
+     mv -f "$aac_tmp" "$aac_chain" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$aac_tmp" 2>/dev/null
+  return 0
+}
+
+audit_verify_chain() {
+  avc_chain=${AUDIT_CHAIN:-$STATEDIR/audit.chain}
+  avc_state_seq=""
+  avc_state_hash=""
+  if [ -r "$avc_chain" ]; then
+    avc_state=""
+    IFS= read -r avc_state < "$avc_chain" 2>/dev/null || true
+    case "$avc_state" in
+      *' '*)
+        avc_state_seq=${avc_state%% *}
+        avc_state_hash=${avc_state##* }
+        ;;
+    esac
+  fi
+  avc_expected_seq=""
+  avc_expected_hash=""
+  avc_seen=0
+  avc_bad=0
+  avc_last_seq=""
+  avc_last_hash=""
+  for avc_i in 20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0; do
+    if [ "$avc_i" -eq 0 ]; then
+      avc_file=$AUDIT_LOG
+    else
+      avc_file="$AUDIT_LOG.$avc_i"
+    fi
+    [ -f "$avc_file" ] || continue
+    while IFS= read -r avc_rec; do
+      case "$avc_rec" in
+        *',"chain_hash":"'*) ;;
+        *) continue ;;
+      esac
+      avc_marker=',"chain_hash":"'
+      avc_base=${avc_rec%"$avc_marker"*}
+      avc_tail=${avc_rec#"$avc_base$avc_marker"}
+      avc_hash=${avc_tail%??}
+      if [ "${#avc_hash}" -ne 64 ]; then
+        echo "audit-chain: bad hash length in $avc_file"
+        avc_bad=1
+        continue
+      fi
+      case "$avc_hash" in
+        *[!0-9a-f]*)
+          echo "audit-chain: non-hex hash in $avc_file"
+          avc_bad=1
+          continue
+          ;;
+      esac
+      avc_calc_line=$(printf '%s' "$avc_base" | audit_sha256sum 2>/dev/null)
+      avc_calc=${avc_calc_line%% *}
+      if [ "$avc_calc" != "$avc_hash" ]; then
+        echo "audit-chain: hash mismatch in $avc_file"
+        avc_bad=1
+      fi
+      avc_seq_part=${avc_base##*'"chain_seq":'}
+      avc_seq=${avc_seq_part%%,*}
+      avc_prev_part=${avc_base##*'"chain_prev":"'}
+      avc_prev=${avc_prev_part%%\"*}
+      case "$avc_seq" in
+        ''|*[!0-9]*)
+          echo "audit-chain: bad sequence in $avc_file"
+          avc_bad=1
+          ;;
+        *)
+          if [ -n "$avc_expected_seq" ]; then
+            if [ "$avc_seq" -ne $((avc_expected_seq + 1)) ] || [ "$avc_prev" != "$avc_expected_hash" ]; then
+              echo "audit-chain: broken link at seq=$avc_seq in $avc_file"
+              avc_bad=1
+            fi
+          fi
+          avc_expected_seq=$avc_seq
+          avc_expected_hash=$avc_hash
+          avc_last_seq=$avc_seq
+          avc_last_hash=$avc_hash
+          ;;
+      esac
+      avc_seen=$((avc_seen + 1))
+    done < "$avc_file"
+  done
+  if [ -n "$avc_state_seq$avc_state_hash" ]; then
+    if [ "$avc_seen" -eq 0 ] || [ "$avc_last_seq" != "$avc_state_seq" ] || [ "$avc_last_hash" != "$avc_state_hash" ]; then
+      echo "audit-chain: state anchor does not match the newest chained record"
+      avc_bad=1
+    fi
+  fi
+  if [ "$avc_bad" -ne 0 ]; then
+    echo "audit-chain: FAILED"
+    return 1
+  fi
+  echo "audit-chain: ok records=$avc_seen"
+  return 0
+}
+
 audit_escape() {
   LC_ALL=C audit_sed -E -e 's/[[:space:]]+$//' -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
@@ -277,7 +412,7 @@ audit_job() {
   case "$aud_notexec" in 1) aud_notexec_json=true ;; *) aud_notexec_json=false ;; esac
 
   audit_prepare_log
-  {
+  aud_record_body=$(
     printf '{"v":1,"time":"%s","epoch":%s,"job":"%s","channel":"%s","kind":"%s","mode":"%s","status":"%s","reason":"%s","rc":%s,"duration":%s,"source":"%s","cmd_hash":"%s","cmd_summary":"%s"' \
       "$aud_time" "$aud_now" "$aud_job" "$aud_channel" "$aud_kind" "$aud_mode" \
       "$aud_status" "$aud_reason" "$aud_rc" "$aud_duration" "$aud_source" \
@@ -289,10 +424,31 @@ audit_job() {
     if [ -n "$aud_cmd_full" ]; then
       printf ',"cmd_full":"%s"' "$aud_cmd_full"
     fi
-    printf ',"timeout":%s,"output_limit":%s,"output_truncated":%s,"worker_restart":%s,"not_executed":%s}\n' \
+    printf ',"timeout":%s,"output_limit":%s,"output_truncated":%s,"worker_restart":%s,"not_executed":%s' \
       "$aud_timeout_json" "$aud_outlimit_json" "$aud_trunc_json" \
       "$aud_restart_json" "$aud_notexec_json"
-  } >> "$AUDIT_LOG" 2>/dev/null
+  )
+  if audit_chain_enabled; then
+    audit_append_chained "$aud_record_body" || printf '%s}\n' "$aud_record_body" >> "$AUDIT_LOG" 2>/dev/null
+  else
+    printf '%s}\n' "$aud_record_body" >> "$AUDIT_LOG" 2>/dev/null
+  fi
   chmod 0600 "$AUDIT_LOG" 2>/dev/null
   return 0
 }
+
+if [ "${0##*/}" = "dsh-audit" ]; then
+  STATEDIR=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
+  AUDIT_LOG="$STATEDIR/audit.log"
+  AUDIT_CHAIN="$STATEDIR/audit.chain"
+  case "${1:-}" in
+    verify)
+      audit_verify_chain
+      exit $?
+      ;;
+    *)
+      echo "usage: dsh-audit verify" >&2
+      exit 2
+      ;;
+  esac
+fi

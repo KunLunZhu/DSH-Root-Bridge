@@ -9,9 +9,9 @@
 
 **🌐 English readers: [Read this page in English](README_EN.md)**
 
-作者：渣男 · 当前版本：v3.11.0
+作者：渣男 · 当前版本：v3.14.0
 
-> **v3.11.0 更新：** 日志页换成终端风格：每条记录先显示时间、状态和类型，命令单独一行带 `$` 提示符，错误输出单独高亮，任务号、指纹、来源都收进「详情」；网页整体换成外星飞船控制台布局：切角面板、深色仪表状态条、发光状态点，每条状态框还有一条带流动亮点的心跳曲线（心电图）。
+> **v3.14.0 更新：** watchdog 自愈（状态目录丢失会自动重建并拉起后台）；审计日志页新增「校验链」按钮；WebUI 每个页面加用途说明，每个设置写明「作用 / 影响 / 建议」，状态项换成更好懂的叫法；真机测试脚本补上输入限制、白名单、审计链和自检检查。
 
 ## 它强在哪
 
@@ -52,7 +52,7 @@
 
 ## 一眼看懂这次升级
 
-| 体验 | 以前 | 现在 v3.11.0 |
+| 体验 | 以前 | 现在 v3.14.0 |
 | --- | --- | --- |
 | 重命令 | 不管多重都在 proot 里绕路 | 装包、构建、测试，含 `python -m pip`，自动进 **Chroot 快车道** |
 | 轻命令 / 终端 | 只能自己选路 | 自动留在 proot，交互和输出不憋着 |
@@ -65,6 +65,11 @@
 | 正在运行 | 只看到一个数字 | 状态页显示当前任务、类型、模式和已运行时间，也能取消 |
 | 启动保护 | 触发过几次不知道 | 状态页显示次数、状态和原因，维护页能看最近 20 份停用清单 |
 | 看日志 | 状态、命令和哈希挤成一大段 | 终端样式分行显示，状态 / 命令 / 错误输出一眼分清，次要信息收进「详情」 |
+| 后台待机 | 没任务也每 0.1 秒醒一次，一直占 CPU | 没任务就睡着，来任务才醒；空闲 CPU 从约单核 30% 降到接近 0 |
+| 浅色配色 | 浅色主题里状态条、导航栏和标题也是深色块 | 都改成贴近背景的浅色玻璃面板，保留切角、状态色和心跳线 |
+| 空闲维护 | 每分钟仍起二十多个子进程 | 只在变化时做完整同步，平时只读签名和日志大小，维护开销再降一截 |
+| 安全边界 | 输入没有大小限制，审计没有防改链 | job 输入校验和大小上限、可用审计哈希链、rootfs 自检和 chroot root 命令前缀白名单 |
+| 看得懂 | 状态、设置和按钮都是术语 | 每页有用途说明，每个设置写明作用、影响和建议，状态项用大白话 |
 
 DSH Go 的 Ubuntu 环境像一间舒服的小屋，平时却碰不到手机真正的系统。这个模块在门口搭了一座桥：助手可以把需要 root 的活交给它，它会排队、限时、留好退路；Ubuntu 里真正费劲的重活，还会被自动送进 chroot 快车道。
 
@@ -158,7 +163,17 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 - **启动保护看得见**：状态页显示启动保护状态、累计触发次数、最近一次原因和停用文件数；维护页能看最近 20 份停用清单并手动清理；慢启动最终成功时 worker 会补确认，不误判；次数不会因清理丢失。
 - **长任务能取消**：状态页显示正在跑的任务，也能二次确认后取消当前任务组；取消会记进审计。
 - **后台日志有上限**：`worker.log` 超过设置的 KB 数自动轮转成 `worker.log.1`；默认 1 MB，可在设置里改。
+- **后台空闲省电**：没有任务时 worker 不再定时轮询，用系统 `inotifyd` 盯着队列目录，任务一进来就唤醒处理；加速入口在启动、rootfs 变化或模块更新时才重装，空闲时不再反复扫描和重装。
+- **空闲维护不重跑**：平时只核对 rootfs 和模块文件的签名，文件没变就不重装客户端、不重写配置、不重新探活；状态页会显示当前唤醒方式、维护间隔和上次维护时间。
+- **任务输入有边界**：worker 执行前检查 job 文件不是符号链接、类型正确，脚本、环境变量、元数据和事务 payload 都有大小上限；超限会拒绝并写清楚原因。
+- **安全自检**：启动和配置变化时检查客户端脚本、加速 shim 的属主、权限和 SELinux 上下文，异常会显示在状态页。
+- **可选审计防篡改链**：设置里可以开启，开启后每条审计记录带序号和哈希链，可用 `dsh-audit verify` 校验；能发现日志被改或删，但拿到 root 的人仍可同时改链状态。
+- **可选 root chroot 白名单**：在 `config/chroot-root-allow` 里写允许的命令前缀后，chroot root 模式只执行单行、无 shell 控制符且前缀匹配的命令。
 - **特权任务有长期审计**：成功、失败、超时、输出超限、排队过期、worker 重启中断等都会写进 `audit.log`；日志页会合并轮转旧文件，并可在全部审计文件里搜索关键词；默认只存命令哈希和脱敏摘要，不记录环境变量、标准输入和文件内容。
+- **后台诊断看得见**：状态页显示唤醒方式、维护间隔、上次维护时间和安全自检结果；复制诊断也会带这些字段。
+- **从 WebUI 启动也不会被连带清理**：watchdog 会把自己和 supervisor 移出 SukiSU App 的 cgroup，管理器退后台或被系统清理时后台仍能继续运行。
+- **新手也能看懂**：标题旁的小问号点开就是用途和「作用 / 影响 / 建议」说明（不占页面高度）；设置项只留一行短提示；状态项改成更好懂的叫法（如「加速（普通）/ 加速（装包）」）；「帮助与说明」有第一次用先看这里的入口。
+- **日志最新在上**：审计日志和异常日志都按从新到旧显示，打开就能看到最新记录；刷新后会回到最上面，停留阅读时不会被自动刷新打断。
 - **自带网页控制台**：状态页、设置页、日志页、维护页、关于页，一条条看得明白；界面是外星飞船控制台风格，带切角面板、深色状态条和心跳曲线流光。
 - **新对话会自己开窍**：自动告诉助手“这台手机有 root 桥”，不用每次从零解释。
 - **本机运行，不偷偷升级**：模块脚本不联网；更新由你在 SukiSU 里确认。
@@ -179,7 +194,7 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 
 ## 安装
 
-1. 在 KernelSU / SukiSU 里刷入 `DSH-Root-Bridge-v3.11.0.zip`
+1. 在 KernelSU / SukiSU 里刷入 `DSH-Root-Bridge-v3.14.0.zip`
 2. 重启手机
 3. 启动（或重启）DSH Go
 4. 在 SukiSU 的模块列表里点 DSH Root Bridge → WebUI → 点「测试 Root 通道」
@@ -258,7 +273,7 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 底部导航从左到右是「状态 / 设置 / 日志 / 维护 / 关于」。
 
 - **状态**：一条条长条显示后台执行器、自动守护、root 通道、Chroot（app）、Chroot（root）、异常记录、启动保护、命令超时和暂存修改。状态行和间距更紧凑，9 条状态尽量一屏看完；运行中会显示当前任务、类型、模式和已运行时间，并出现「取消任务」按钮；启动保护触发过会显示次数、最近原因和停用文件数。可以「测试 Root 通道」「重启后台」「复制诊断」；探活失败时会在状态条下面显示原因摘要。
-- **设置**：分成「常用 / 外观 / 日志与保留」三个切换标签；命令超时、自动加速、出错任务记录、自动刷新在常用里；外观里可以切换主题和字体风格（现代 / 书卷）；事务备份、任务记录、审计日志、后台 worker 日志和完整命令开关在日志与保留里。
+- **设置**：分成「常用 / 外观 / 日志与保留」三个切换标签；命令超时、自动加速、出错任务记录、自动刷新在常用里；外观里可以切换主题和字体风格（现代 / 书卷）；事务备份、任务记录、审计日志、后台 worker 日志、完整命令和审计防篡改链开关在日志与保留里。状态页的运行信息里会显示事件唤醒 / 轮询、维护间隔、上次维护时间和安全自检结果。
 - **日志**：顶部用「审计日志 / 异常日志」切换，默认记住上次选择。页面是深色终端样式，每条记录先显示时间、状态、类型、耗时，再显示带 `$` 提示符的命令；错误输出单独标出并高亮，任务号、命令指纹、来源、事务号收在每条「详情」里。审计日志不搜索时按时间合并轮转旧文件和当前文件显示最后 64 KB，搜索时会在全部审计文件里找（最多显示最近 200 条），可按成功 / 失败 / root / chroot / 事务筛选，支持刷新、复制和清空（清空要二次确认）；异常日志只记失败、超时等异常，开关在设置里，可能包含命令输出。清空异常日志不会影响审计日志。
 - **维护**：有暂存到 Overlay 的文件时才显示 Overlay 卡片，可以逐项撤销；「启动保护记录」卡片列出最近 20 份停用清单，可以查看路径和手动清理；最近 5 条修改记录折叠展示，已提交的可以回滚；「清理事务备份」可以立即按当前保留数量清理一次；「任务记录」卡片显示已完成任务数量和占用，并可按当前设置清理旧任务记录。
 - **关于**：版本、作者、项目主页、更新日志、检查更新、打赏作者、加入反馈 QQ 群（524244143，加群答案：root极限玩家）、GitHub 点 Star 和帮助说明。
@@ -270,7 +285,8 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 - 任务里启动的后台进程，会在任务结束时被清理；重启后没跑完的任务不会自动重跑。
 - Overlay 的启动保护只有在模块已经正常跑起来时才生效；如果改到连系统都起不来，仍然需要救砖。
 - 异常日志可能记录命令摘要和错误输出；审计日志默认包含脱敏后的命令摘要和事务目标路径，打开“审计记录完整命令”后还会保存命令前 300 字节原文，可能包含 token、密码或私钥路径。分享前自己先看一眼。
-- 审计日志能追溯但不防篡改：App UID 本身就能通过 root 桥执行 root 操作；提交来源是自报字段，只作参考，不能拿来做安全判断。
+- 审计日志能追溯；可选的防篡改链能发现直接改日志、删记录或旧链状态不一致，但 App UID 本身就能通过 root 桥执行 root 操作，也能改链状态，所以它不是强隔离。提交来源是自报字段，只作参考，不能拿来做安全判断。
+- job 输入校验（非符号链接、类型和大小限制）、rootfs 受管文件自检和可选的 `chroot-root-allow` 白名单是防误操作和减少攻击面，不是沙箱；能执行 root 命令的调用方仍然拥有很大权限。详见 `DEVELOPMENT.md` 的「安全模型与威胁边界」。
 - 只支持 KernelSU / SukiSU 和默认包名的 DSH Go；改了包名或 profile 路径需要自行适配。
 - 自动加速不是魔法：快慢取决于命令本身和手机环境。普通命令、交互终端和拿不准的操作会留在 proot。
 
@@ -313,6 +329,10 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 | `DSH_ROOT_MAX_OUTPUT_BYTES` | `8388608` | 标准输出 / 错误输出各自的大小上限（8 MiB） |
 | `DSH_ROOT_FILE_LIMIT_KB` | `524288` | 普通任务写入单文件的大小上限（约 256 MiB） |
 | `DSH_ROOT_ERROR_LOG_BYTES` | `262144` | 异常日志轮转阈值（约 256 KiB） |
+| `DSH_ROOT_SCRIPT_MAX_BYTES` | `1048576` | root/chroot 任务脚本的大小上限（1 MiB），超过直接拒绝 |
+| `DSH_ROOT_ENV_MAX_BYTES` | `1048576` | chroot 任务 env 文件的大小上限（1 MiB） |
+| `DSH_ROOT_META_MAX_BYTES` | `65536` | job 元数据文件（kind、target、cwd 等）的大小上限（64 KiB） |
+| `DSH_ROOT_PAYLOAD_MAX_BYTES` | `134217728` | 事务 payload 大小上限（128 MiB），与 dsh-txn 保持一致 |
 | `DSH_ROOT_SOURCE` | `cli` | 提交任务时自报的来源（如 `cli`、`assistant`），只写进审计记录，仅作参考 |
 | `DSH_ROOT_STATEDIR` | `/data/adb/dsh-ksu-bridge` | 状态、事务、Overlay、日志目录 |
 | `DSH_ROOT_CHANNEL_NAME` | `.dsh-root.v3` | app 私有目录下的队列通道名 |
@@ -327,6 +347,7 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 - 审计日志单文件上限：`/data/adb/dsh-ksu-bridge/config/audit-max-kb`（64–16384 KB，默认 1024）
 - 审计日志轮转份数：`/data/adb/dsh-ksu-bridge/config/audit-rotations`（1–10，默认 3）
 - 审计完整命令开关：`/data/adb/dsh-ksu-bridge/config/audit-full-cmd`（`1` 开启，默认关闭）
+- 审计防篡改链开关：`/data/adb/dsh-ksu-bridge/config/audit-chain`（`1` 开启，默认关闭）；链状态在 `audit.chain`
 - 事务备份：`/data/adb/dsh-ksu-bridge/transactions/<txid>/`
 - 备份保留数量：`/data/adb/dsh-ksu-bridge/config/txn-keep`（1–500，默认 20）
 - 任务记录保留条数：`/data/adb/dsh-ksu-bridge/config/done-keep`（20–2000，默认 100）
@@ -337,6 +358,8 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 - 启动保护计数：`/data/adb/dsh-ksu-bridge/overlay/boot-guard.count`；最近一次信息：`last-guard`；历史记录：`boot-guard.history`；停用清单：`manifest.disabled.*`（保留最近 20 份）
 - 客户端：`/usr/local/bin/dsh-root`、`/usr/local/bin/dsh-apply`、`/usr/local/bin/dsh-run`、`/usr/local/bin/dsh-chroot`
 - 加速配置：`/data/adb/dsh-ksu-bridge/config/accel`（`0` 关闭自动加速，缺省或 `1` 开启）
+- chroot root 命令前缀白名单（可选）：`/data/adb/dsh-ksu-bridge/config/chroot-root-allow`（一行一个前缀，空文件或只有注释时不限制）
+- 空闲诊断状态：`/data/adb/dsh-ksu-bridge/worker.state`（唤醒方式/维护间隔）、`worker.maint`（上次维护时间）、`security.state`（安全自检）
 - Chroot 探测日志：`/data/adb/dsh-ksu-bridge/chroot-probe.log`
 - Chroot 探活失败原因：`/data/adb/dsh-ksu-bridge/chroot-probe-app.reason`、`/data/adb/dsh-ksu-bridge/chroot-probe-root.reason`
 - Chroot 就绪标记：通道目录下的 `chroot-ready`（app）和 `chroot-root-ready`（root）
@@ -377,4 +400,12 @@ dsh-chroot --root 'apt-get install -y hello'  # 手动真 root（受限）
 - `node tests/fake-links-cache.test.js`：检查伪硬链接扫描缓存会跳过重复扫描，也会在 tawcroot 变化或超时后重扫
 - `node tests/boot-guard.test.js`：检查 Overlay 启动保护的确认、超时、中断、计数和旧清单清理
 - `node tests/worker-log-rotate.test.js`：检查 worker.log 的阈值、非法配置回退、动态调整和留一份旧日志
+- `node tests/worker-idle-wake.test.js`：检查事件唤醒的启动/停止，以及加速入口只在 rootfs 或模块变化时重装
+- `node tests/worker-units.test.js`：在 mksh 下检查 watchdog 状态目录自愈、维护签名快路径、rootfs 指纹、job 输入校验、队列优先级和 chroot root 白名单
+- `node tests/audit-chain.test.js`：检查审计哈希链、校验命令和篡改/状态锚点检测
+- `node tests/version-consistency.test.js`：检查版本号在所有运行时和文档位置一致，并验证 `scripts/set-version.js`
+- `node tests/shell-syntax.test.js`：用 mksh / bash 检查所有 shell 脚本语法，并在有 shellcheck 时跑错误级静态检查
+- `node scripts/check-version.js`：单独校验版本一致性
+- `tests/device-idle-check.sh`：真机空闲测量脚本（在 Android root shell 里跑，默认 60 秒，阈值 0.2% 单核）
+- `tests/device-live-check.sh`：真机端到端检查单 worker、超时、取消、chroot/proot 通道、job 输入限制、审计链校验、chroot root 白名单、安全自检和可选重启恢复
 - 更详细的约束、真机验收清单和发布检查见 [DEVELOPMENT.md](DEVELOPMENT.md)

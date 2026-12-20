@@ -37,6 +37,8 @@ fs.mkdirSync(moddir, { recursive: true });
 const doneHelper = path.join(moddir, 'bin', 'dsh-done-clean');
 fs.mkdirSync(path.dirname(doneHelper), { recursive: true });
 fs.copyFileSync(path.join(repoRoot, 'bin', 'dsh-done-clean'), doneHelper);
+const auditHelper = path.join(moddir, 'bin', 'dsh-audit');
+fs.copyFileSync(path.join(repoRoot, 'bin', 'dsh-audit'), auditHelper);
 fs.mkdirSync(sleepDir, { recursive: true });
 fs.writeFileSync(path.join(sleepDir, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 fs.writeFileSync(path.join(sleepDir, 'curl'), '#!/bin/sh\nprintf \'{"tag_name":"v9.9.9"}\\n\'\n', { mode: 0o755 });
@@ -332,6 +334,27 @@ async function main() {
       assert.equal(fs.readFileSync(path.join(state, 'config', 'audit-full-cmd'), 'utf8'), '1\n');
       out = await runExpect(shell, 'audit full off', fullFn(false), 0);
       assert.match(out, /^enabled=0$/m);
+    });
+
+    await check('audit chain toggle writes config', async () => {
+      const fn = evalCommandFunction('buildAuditChainCmd');
+      let out = await runExpect(shell, 'audit chain on', fn(true), 0);
+      assert.match(out, /^enabled=1$/m);
+      assert.equal(fs.readFileSync(path.join(state, 'config', 'audit-chain'), 'utf8'), '1\n');
+      out = await runExpect(shell, 'audit chain off', fn(false), 0);
+      assert.match(out, /^enabled=0$/m);
+    });
+
+    await check('audit chain verify command', async () => {
+      const cmd = evalTemplate('AUDIT_CHAIN_VERIFY_CMD');
+      fs.rmSync(path.join(state, 'config', 'audit-chain'), { force: true });
+      let out = await runExpect(shell, 'audit chain verify disabled', cmd, 1);
+      assert.match(out, /^enabled=0$/m);
+      fs.writeFileSync(path.join(state, 'config', 'audit-chain'), '1\n');
+      out = await runExpect(shell, 'audit chain verify enabled', cmd, 0);
+      assert.match(out, /^enabled=1$/m);
+      assert.match(out, /^audit-chain: ok/m);
+      fs.rmSync(path.join(state, 'config', 'audit-chain'), { force: true });
     });
 
     await check('save worker log retention setting', async () => {

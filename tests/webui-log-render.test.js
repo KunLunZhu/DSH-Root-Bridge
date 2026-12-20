@@ -119,6 +119,10 @@ assert.ok(errorHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), 'stderr H
 assert.ok(!errorHtml.includes('<script>alert(1)</script>'), 'raw stderr HTML must not be injected');
 assert.match(errorHtml, /任务号/);
 assert.ok(errorHtml.includes('1797739821615651974-7441'), 'job id stays available in details');
+const newestErrorAt = errorHtml.indexOf('2026-12-20 14:33:11');
+const oldestErrorAt = errorHtml.indexOf('2026-12-20 12:10:29');
+assert.ok(newestErrorAt >= 0 && oldestErrorAt > newestErrorAt,
+  'error log renders newest entry first');
 
 // --- audit entries ---
 const okHtml = ui.renderAuditEntry(auditSuccess);
@@ -160,6 +164,14 @@ const unknownHtml = ui.renderAuditEntry({
 assert.match(unknownHtml, /\? 状态未知（后台重启中断）/);
 assert.match(unknownHtml, /退出码 125/);
 
+const parsedAudit = ui.parseAuditEntries([auditSuccess, auditTimeout, auditTxn]
+  .map((entry) => JSON.stringify(entry)).join('\n'));
+assert.deepEqual(parsedAudit.map((entry) => entry.time), [
+  '2026-12-20 15:05:00',
+  '2026-12-20 15:01:02',
+  '2026-12-20 14:44:59',
+], 'audit entries are reversed so the newest is first');
+
 const multilineHtml = ui.renderAuditEntry({
   ...auditSuccess,
   cmd_summary: 'echo "a;b"; f() { echo x; }; echo end',
@@ -186,5 +198,8 @@ assert.ok(!index.includes('<pre id="auditPre"'), 'audit log no longer uses a pla
 assert.match(css, /\.term-bar/);
 assert.match(css, /\.term-out/);
 assert.match(css, /\.term-more/);
+const appSource = fs.readFileSync(path.join(repoRoot, 'webroot', 'app.js'), 'utf8');
+assert.ok(!appSource.includes('if (auditEntries.length) renderAudit();'),
+  'status auto-refresh must not re-render audit logs and reset scroll position');
 
 console.log('passed terminal log viewer checks');

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// Regression test for worker.log size-based rotation helpers in dsh-rootd.sh.
+// Regression test for worker.log size-based rotation helpers in the worker libs.
 
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
@@ -10,12 +10,17 @@ const os = require('node:os');
 const path = require('node:path');
 
 const repoRoot = path.resolve(__dirname, '..');
-const workerSource = fs.readFileSync(path.join(repoRoot, 'dsh-rootd.sh'), 'utf8');
+const workerSource = [
+  path.join(repoRoot, 'dsh-rootd.sh'),
+  path.join(repoRoot, 'lib', 'worker-core.sh'),
+  path.join(repoRoot, 'lib', 'worker-sync.sh'),
+  path.join(repoRoot, 'lib', 'worker-job.sh'),
+].map((file) => fs.readFileSync(file, 'utf8')).join('\n');
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-worker-log-test-'));
 
 function extractFunction(name) {
   const match = workerSource.match(new RegExp(name + '\\(\\) \\{[\\s\\S]*?\\n\\}'));
-  assert.ok(match, name + ' missing from dsh-rootd.sh');
+  assert.ok(match, name + ' missing from worker sources');
   return match[0];
 }
 

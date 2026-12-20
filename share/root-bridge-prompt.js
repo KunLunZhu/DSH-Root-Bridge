@@ -1,4 +1,4 @@
-// dsh-root-bridge:v3.11.0:prompt
+// dsh-root-bridge:v3.14.0:prompt
 export const name = 'dsh-root-bridge-prompt'
 export const inject = ['systemPrompt']
 

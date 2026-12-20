@@ -7,9 +7,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
 
-Author: KunLunZhu (渣男) · Current version: v3.11.0
+Author: KunLunZhu (渣男) · Current version: v3.14.0
 
-> **v3.11.0 update:** The Logs page is now terminal-style: each record shows time, status, and type first, the command gets its own line with a `$` prompt, error output is highlighted separately, and job ids, fingerprints, and sources fold into a Details section — much easier to scan when troubleshooting. The whole WebUI now uses an alien spaceship console layout: chamfered panels, dark instrument-style status strips, glowing status dots, and a glowing heartbeat trace with a bright pulse running along it on every status row.
+> **v3.14.0 update:** The watchdog now recreates a missing state directory and brings the worker back automatically; the audit log page has a Verify chain button; every WebUI page has a purpose note and every setting explains its job, impact, and recommendation in plain language; the device test script now covers job limits, the chroot-root allowlist, the audit chain, and the security self-check.
 
 ## Why it stands out
 
@@ -50,7 +50,7 @@ With this module, the assistant in DSH can:
 
 ## At a glance
 
-| What you get | Before | Now in v3.11.0 |
+| What you get | Before | Now in v3.14.0 |
 | --- | --- | --- |
 | Heavy commands | Everything took the slower proot route | Package installs, builds, tests, and `python -m pip` automatically take the **Chroot fast lane** |
 | Light commands / terminal | You had to pick a route yourself | Automatically stay on proot; interactive I/O keeps working normally |
@@ -63,6 +63,11 @@ With this module, the assistant in DSH can:
 | Running now | Only a number | The status page shows the current job, type, mode, and elapsed time, and can cancel it |
 | Boot guard | No idea how often it triggered | The status page shows count, state, and reason; the Maintenance page lists the newest 20 disabled manifests |
 | Reading logs | Status, command, and hashes jammed into one block | Terminal-style rows with status / command / error output separated and secondary details folded away |
+| Idle background | Woke every 0.1 s even with no jobs, keeping the CPU busy | Sleeps until a job arrives; idle CPU drops from about 30% of one core to nearly zero |
+| Light palette | Status rows, navigation, and header were still dark blocks in light mode | All use light glass panels close to the background while keeping chamfers, status colors, and heartbeat lines |
+| Idle maintenance | Still spawned more than twenty child processes every minute | Full sync only runs on change; otherwise it checks a signature and log size, cutting idle maintenance further |
+| Security boundaries | No input size limits or audit chain | Job input validation and limits, optional audit hash chain, rootfs self-check, and optional chroot-root command prefix allowlist |
+| Understandability | Status, settings, and buttons were all jargon | Each page has a purpose note, every setting lists job / impact / recommendation, and status rows use plain names |
 
 The Ubuntu environment inside DSH Go is a comfortable room, but normally it cannot touch the real Android system. This module builds a bridge: your assistant can hand root-required work to it, and the module queues it, limits its runtime, and keeps a way back. Heavy Ubuntu work is automatically placed on the chroot fast lane.
 
@@ -154,12 +159,22 @@ A plain root shell can also run commands. What this module adds is discipline ar
 - **Visible boot guard**: the status page shows boot-guard state, total trigger count, latest reason, and disabled file count; the Maintenance page lists the newest 20 disabled manifests with paths and can clear them; the worker also confirms a late successful boot, so slow boots are not misclassified; the total count does not get lost when old manifests are pruned.
 - **Cancel long jobs**: while a job is running, the status page offers a two-step Cancel button; the same worker terminates the job group and records `cancelled` in the audit log.
 - **Bounded worker log**: `worker.log` rotates to `worker.log.1` when it exceeds the configured KB limit (default 1 MB, adjustable in Settings).
+- **Idle power saving**: when there are no jobs the worker no longer polls on a timer; it watches the queue directories with the system `inotifyd` and wakes as soon as a job arrives. Acceleration entry points are only reinstalled on startup, rootfs changes, or module updates.
+- **No unnecessary idle maintenance**: the worker only compares a rootfs/module signature; when nothing changed it skips re-installing clients, rewriting config, or re-probing chroot. The status page shows wake mode, maintenance interval, and last maintenance time.
+- **Bounded job inputs**: before running a job the worker rejects symlinks, wrong file types, and scripts, env files, metadata, or transaction payloads over their limits, with a clear error message.
+- **Security self-check**: on startup and configuration changes it checks ownership, permissions, and SELinux context of managed client/shim files and reports problems on the status page.
+- **Optional audit hash chain**: enable it in Settings; each audit record then carries a sequence number and hash chain that can be checked with `dsh-audit verify`. It detects edits or deletions, though someone with root can also rewrite the chain state.
+- **Optional chroot-root allowlist**: configure command prefixes in `config/chroot-root-allow` and chroot root mode will only run matching single-line commands without shell control operators.
 - **A way back for system edits**: `dsh-apply` backs up files before changing them and supports rollback.
 - **Try read-only partition changes safely**: files on `/system` and similar partitions can be staged for the next boot; startup protection disables a bad batch.
 - **Transaction backup cleanup**: keep the latest 20 by default, clean old transaction backups automatically, and clean manually at any time.
 - **Task record cleanup**: keep the latest 100 and at most 200 MB by default, clean automatically, and clean manually from the Maintenance page; removed jobs can no longer be queried with `--status`.
 - **Long-term privileged-task audit**: successful, failed, timed-out, output-limited, expired-while-queued, and worker-restart-interrupted jobs all get a record in `audit.log`; the Logs page merges rotated files and can search across all rotated audit files; by default only a command hash and redacted summary are stored, without environment variables, stdin, or file contents.
-- **A built-in WebUI**: Status, Settings, Logs, Maintenance, and About pages, all explained in plain language; the interface uses an alien spaceship console style with chamfered panels, dark status strips, and flowing light.
+- **A built-in WebUI**: Status, Settings, Logs, Maintenance, and About pages, all explained in plain language; the interface uses an alien spaceship console style with chamfered panels, light/dark palettes, and flowing light.
+- **Visible background diagnostics**: the status page shows wake mode, maintenance interval, last maintenance time, and security self-check result; copied diagnostics include the same fields.
+- **Safe after WebUI restarts**: the watchdog moves the supervisor and itself out of the SukiSU app cgroup, so the worker keeps running when the manager goes to background or is cleaned up.
+- **Friendly to new users**: the small ? button next to a section or setting opens a modal with the purpose and job / impact / recommendation details without taking page height; settings keep one short hint; status rows use plain names such as “Acceleration (normal)” and “Acceleration (package install)”; the Help section starts with a first-time guide.
+- **Newest log entries first**: both the audit log and the error log render newest to oldest, so the latest record is visible as soon as the page opens; refreshing scrolls back to the top, and auto-refresh no longer interrupts reading position.
 - **New conversations know the rules**: the assistant is told how the root bridge works without repeating the explanation.
 - **Local-first**: module scripts do not access the network; updates are confirmed by you in SukiSU.
 
@@ -179,7 +194,7 @@ A plain root shell can also run commands. What this module adds is discipline ar
 
 ## Installation
 
-1. Flash `DSH-Root-Bridge-v3.11.0.zip` in KernelSU / SukiSU.
+1. Flash `DSH-Root-Bridge-v3.14.0.zip` in KernelSU / SukiSU.
 2. Reboot the phone.
 3. Start (or restart) DSH Go.
 4. In SukiSU, open DSH Root Bridge → WebUI → tap **Test Root**.
@@ -270,7 +285,8 @@ Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance 
 - Background processes started by a job are cleaned up when the job ends; unfinished jobs are not automatically re-run after a reboot.
 - Boot protection for staged changes only works if the module starts normally. If Android cannot boot at all, you still need recovery.
 - Error logs may contain command summaries and error output. The audit log stores redacted command summaries and transaction target paths by default; enabling “record full command” adds the first 300 bytes of the raw command, which may contain tokens, passwords, or private-key paths. Review before sharing.
-- The audit log supports traceability, not tamper prevention: the app UID can already run root operations through the bridge, and the submission source is self-reported and only informational.
+- The audit log supports traceability. The optional hash chain detects direct log edits, deleted records, or a mismatching old chain state, but the app UID can already run root operations through the bridge and can also rewrite the chain state; it is not a strong isolation boundary. The submission source is self-reported and informational only.
+- Job input validation (symlink/type/size checks), the managed-file self-check, and the optional `chroot-root-allow` allowlist reduce accidental mistakes and attack surface; they are not a sandbox. Callers that can run root commands still have broad power. See “Security model and threat boundaries” in `DEVELOPMENT.md`.
 - Only KernelSU / SukiSU and the default DSH Go package are supported; other package names or profile paths need adaptation.
 - Auto-acceleration is not magic: speed depends on the command and device. Ordinary commands, interactive terminals, and uncertain operations stay on proot.
 
@@ -313,6 +329,10 @@ Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance 
 | `DSH_ROOT_MAX_OUTPUT_BYTES` | `8388608` | Per-stream output cap (8 MiB) |
 | `DSH_ROOT_FILE_LIMIT_KB` | `524288` | Per-file write limit for ordinary jobs (about 256 MiB) |
 | `DSH_ROOT_ERROR_LOG_BYTES` | `262144` | Error-log rotation threshold (about 256 KiB) |
+| `DSH_ROOT_SCRIPT_MAX_BYTES` | `1048576` | Maximum script size for root/chroot jobs (1 MiB); larger jobs are rejected |
+| `DSH_ROOT_ENV_MAX_BYTES` | `1048576` | Maximum chroot env file size (1 MiB) |
+| `DSH_ROOT_META_MAX_BYTES` | `65536` | Maximum size of job metadata files such as kind, target, cwd (64 KiB) |
+| `DSH_ROOT_PAYLOAD_MAX_BYTES` | `134217728` | Transaction payload limit (128 MiB), matching dsh-txn |
 | `DSH_ROOT_SOURCE` | `cli` | Self-reported submission source (for example `cli` or `assistant`), written to the audit record for information only |
 | `DSH_ROOT_STATEDIR` | `/data/adb/dsh-ksu-bridge` | State, transactions, staged files, and logs |
 | `DSH_ROOT_CHANNEL_NAME` | `.dsh-root.v3` | Queue channel name inside the app-private directory |
@@ -327,6 +347,7 @@ Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance 
 - Audit-log file size: `/data/adb/dsh-ksu-bridge/config/audit-max-kb` (64–16384 KB, default 1024)
 - Audit-log rotations: `/data/adb/dsh-ksu-bridge/config/audit-rotations` (1–10, default 3)
 - Audit full-command toggle: `/data/adb/dsh-ksu-bridge/config/audit-full-cmd` (`1` on, off by default)
+- Audit hash-chain toggle: `/data/adb/dsh-ksu-bridge/config/audit-chain` (`1` on, off by default); chain state in `audit.chain`
 - Transaction backups: `/data/adb/dsh-ksu-bridge/transactions/<txid>/`
 - Backup retention: `/data/adb/dsh-ksu-bridge/config/txn-keep` (1–500, default 20)
 - Task record count limit: `/data/adb/dsh-ksu-bridge/config/done-keep` (20–2000, default 100)
@@ -337,6 +358,8 @@ Bottom navigation, from left to right: **Status / Settings / Logs / Maintenance 
 - Boot-guard counter: `/data/adb/dsh-ksu-bridge/overlay/boot-guard.count`; latest info: `last-guard`; history: `boot-guard.history`; disabled manifests: `manifest.disabled.*` (newest 20 kept)
 - Clients: `/usr/local/bin/dsh-root`, `/usr/local/bin/dsh-apply`, `/usr/local/bin/dsh-run`, `/usr/local/bin/dsh-chroot`
 - Acceleration config: `/data/adb/dsh-ksu-bridge/config/accel` (`0` disables auto-acceleration; missing or `1` enables it)
+- Optional chroot-root command prefix allowlist: `/data/adb/dsh-ksu-bridge/config/chroot-root-allow` (one prefix per line; an empty file or comments only leaves it unrestricted)
+- Idle diagnostics state: `/data/adb/dsh-ksu-bridge/worker.state` (wake mode / maintenance interval), `worker.maint` (last maintenance time), `security.state` (self-check)
 - chroot probe log: `/data/adb/dsh-ksu-bridge/chroot-probe.log`
 - chroot probe failure reasons: `/data/adb/dsh-ksu-bridge/chroot-probe-app.reason` and `/data/adb/dsh-ksu-bridge/chroot-probe-root.reason`
 - chroot ready markers: `chroot-ready` (app) and `chroot-root-ready` (root) in the channel directory
@@ -377,4 +400,12 @@ If this module saves you some trouble, you can support the author by scanning th
 - `node tests/fake-links-cache.test.js`: checks that the fake-link scan cache skips unchanged scans and refreshes after a tawcroot change or TTL expiry
 - `node tests/boot-guard.test.js`: checks Overlay boot-guard confirmation, timeout, interruption, counting, and pruning of old manifests
 - `node tests/worker-log-rotate.test.js`: checks worker.log thresholds, invalid-config fallback, dynamic changes, and keeping one old file
+- `node tests/worker-idle-wake.test.js`: checks event-driven wake start/stop and that acceleration entry points are only reinstalled when the rootfs or module changes
+- `node tests/worker-units.test.js`: checks watchdog state-directory self-healing, the maintenance signature fast path, rootfs stamp, job input validation, queue priority, and chroot-root allowlist under mksh
+- `node tests/audit-chain.test.js`: checks the audit hash chain, verify command, and tamper/state-anchor detection
+- `node tests/version-consistency.test.js`: checks version consistency across runtime and doc files and exercises `scripts/set-version.js`
+- `node tests/shell-syntax.test.js`: checks all shell scripts with mksh / bash and runs error-level shellcheck when installed
+- `node scripts/check-version.js`: standalone version consistency check
+- `tests/device-idle-check.sh`: on-device idle measurement (run in an Android root shell; 60 seconds by default, 0.2% single-core budget)
+- `tests/device-live-check.sh`: end-to-end device check for single worker, timeout, cancel, chroot/proot paths, job limits, audit chain verification, chroot-root allowlist, security self-check, and optional restart recovery
 - See [DEVELOPMENT.md](DEVELOPMENT.md) for constraints, the device test checklist, and release checks
