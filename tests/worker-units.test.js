@@ -97,6 +97,16 @@ try {
       'ROOTFS_CONTEXT=""',
       'detect_rootfs_context() { ROOTFS_CONTEXT=""; }',
       `CALLS=${JSON.stringify(count)}`,
+      // CI runners are not root and cannot own files as 0:0. Pretend the
+      // ownership columns are root:root while keeping real mode checks.
+      'stat() {',
+      '  if [ "$1" = "-c" ] && [ "$2" = "%u:%g %a" ]; then',
+      '    sco_mode=$(/usr/bin/stat -c "%a" "$3" 2>/dev/null) || return 1',
+      '    printf "0:0 %s\\n" "$sco_mode"',
+      '    return 0',
+      '  fi',
+      '  /usr/bin/stat "$@"',
+      '}',
       'refresh_accel_channel() { echo refresh >> "$CALLS"; }',
       'confirm_overlay_boot() { echo boot >> "$CALLS"; }',
       'rotate_worker_log() { echo rotate >> "$CALLS"; }',
