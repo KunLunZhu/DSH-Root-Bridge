@@ -1205,7 +1205,7 @@ if [ ! -f "$MODDIR/bin/dsh-audit" ]; then
   echo 'audit-chain: missing helper'
   exit 1
 fi
-DSH_ROOT_STATEDIR="$STATE" /system/bin/sh "$MODDIR/bin/dsh-audit" verify 2>&1
+DSH_ROOT_STATEDIR="$STATE" sh "$MODDIR/bin/dsh-audit" verify 2>&1
 )
 `;
 
