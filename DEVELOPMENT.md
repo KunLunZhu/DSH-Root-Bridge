@@ -155,6 +155,11 @@ WebUI 的 shell 命令遵守以下规则：
 - **信任来自哪里**：root 桥让 App UID 可以提交任意 root 任务，这是功能前提，不是
   漏洞边界。通道目录在 app 私有目录、0700，只有 App UID 和 root 可访问；提交来源
   `source` 是自报字段。
+- **自动探测只认身份**：`lib/paths.sh` 自动探测只接受 `DSH_TRUSTED_APP_PACKAGES`
+  里的 DSH Go 包名；同时有 `rootfs` 和 `dev-view` 只是必要条件，不是身份证明。
+  其他应用在自己的 `files/runtime` 下伪造这两个目录会被忽略，worker 不会把通道
+  chown 给未受信任的 UID。改包名的版本必须显式配置 `config/app-package` 或
+  `config/app-data-dir`。
 - **输入校验**：worker 执行前检查 job 文件不是符号链接、类型正确；脚本 ≤ 1 MiB、
   env ≤ 1 MiB、元数据 ≤ 64 KiB、txn payload ≤ 128 MiB（`DSH_ROOT_*_MAX_BYTES`
   可调），超限按无效任务拒绝。它防误操作和明显异常输入，不是沙箱。
@@ -177,11 +182,14 @@ WebUI 的 shell 命令遵守以下规则：
 
 ## 路径兼容与自动探测
 
-- 不要在脚本或 WebUI 里写死 `io.github.ccch1mneyyy.dsh_app`、`/data/user/0/...`、
-  `profiles/web` 或 `/data/adb/ksu/bin/busybox`。统一走 `lib/paths.sh`：
+- 不要在业务逻辑里写死 DSH Go 包名、`/data/user/0/...`、`profiles/web` 或
+  `/data/adb/ksu/bin/busybox`。路径统一走 `lib/paths.sh`；身份识别的唯一例外是
+  `lib/paths.sh` 里的 `DSH_TRUSTED_APP_PACKAGES` 受信任包名清单：
   - DSH Go 应用目录：`DSH_ROOT_APP_DATA` > `config/app-data-dir` >
     `config/app-package` > 自动扫描 `/data/user/0/*/files/runtime`（要求同时有
-    `rootfs` 和 `dev-view`，且只有一个候选）。多个候选时必须配置，不能随便挑一个。
+    `rootfs` 和 `dev-view`，且包名在受信任清单里；只有一个受信任候选才会自动采用）。
+    其他应用的目录直接忽略，不算候选；多个受信任候选时必须配置，不能随便挑一个。
+    新增官方 DSH Go 包名时更新这个清单；改过包名的版本走 `config/app-package`。
   - dev-view：`DSH_ROOT_APPDIR` > `config/dev-view-dir` > 应用目录推导。
   - rootfs：`DSH_ROOT_ROOTFS` > `config/rootfs-dir` > 应用目录推导。
   - busybox：`DSH_ROOT_BUSYBOX` > `config/busybox` > 常见 root 管理器路径 >

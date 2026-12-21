@@ -27,18 +27,24 @@ function workerFunction(name) {
 }
 
 try {
-  // 1) busybox detection priority, app-data scanning, config/env overrides,
-  //    and state alias symlinks.
+  // 1) busybox detection priority, trusted app-data scanning, config/env
+  //    overrides, and state alias symlinks.
   {
     const base = path.join(tmpRoot, 'paths');
     const state = path.join(base, 'state');
     fs.mkdirSync(path.join(state, 'config'), { recursive: true });
-    fs.mkdirSync(path.join(base, 'scan-one', 'com.example.dsh', 'files', 'runtime', 'rootfs'), { recursive: true });
-    fs.mkdirSync(path.join(base, 'scan-one', 'com.example.dsh', 'files', 'runtime', 'dev-view'), { recursive: true });
-    fs.mkdirSync(path.join(base, 'scan-two', 'com.example.one', 'files', 'runtime', 'rootfs'), { recursive: true });
-    fs.mkdirSync(path.join(base, 'scan-two', 'com.example.one', 'files', 'runtime', 'dev-view'), { recursive: true });
-    fs.mkdirSync(path.join(base, 'scan-two', 'com.example.two', 'files', 'runtime', 'rootfs'), { recursive: true });
-    fs.mkdirSync(path.join(base, 'scan-two', 'com.example.two', 'files', 'runtime', 'dev-view'), { recursive: true });
+    const trustedPkg = 'io.github.ccch1mneyyy.dsh_app';
+    const mkAppData = (scan, pkg) => {
+      fs.mkdirSync(path.join(base, scan, pkg, 'files', 'runtime', 'rootfs'), { recursive: true });
+      fs.mkdirSync(path.join(base, scan, pkg, 'files', 'runtime', 'dev-view'), { recursive: true });
+    };
+    mkAppData('scan-trusted', trustedPkg);
+    mkAppData('scan-untrusted', 'com.evil.app');
+    mkAppData('scan-mixed', trustedPkg);
+    mkAppData('scan-mixed', 'com.evil.one');
+    mkAppData('scan-mixed', 'com.evil.two');
+    mkAppData('scan-two', 'com.example.one');
+    mkAppData('scan-two', 'com.example.two');
     const bbEnv = path.join(base, 'bb-env');
     const bbCfg = path.join(base, 'bb-cfg');
     fs.writeFileSync(bbEnv, '#!/bin/sh\n', { mode: 0o755 });
@@ -58,8 +64,13 @@ try {
       `printf '%s\\n' ${JSON.stringify(bbCfg)} > "$STATEDIR/config/busybox"`,
       'echo "bb_config=$(dsh_busybox_path)"',
       'rm -f "$STATEDIR/config/busybox"',
-      `echo "scan_one=$(dsh_find_app_data ${JSON.stringify(path.join(base, 'scan-one'))})"`,
-      `if dsh_find_app_data ${JSON.stringify(path.join(base, 'scan-two'))} >/dev/null; then echo "scan_two=yes"; else echo "scan_two=no"; fi`,
+      `echo "scan_trusted=$(dsh_find_app_data ${JSON.stringify(path.join(base, 'scan-trusted'))})"`,
+      `if dsh_find_app_data ${JSON.stringify(path.join(base, 'scan-untrusted'))} >/dev/null; then echo "scan_untrusted=yes"; else echo "scan_untrusted=no"; fi`,
+      `echo "scan_mixed=$(dsh_find_app_data ${JSON.stringify(path.join(base, 'scan-mixed'))})"`,
+      `if dsh_find_app_data ${JSON.stringify(path.join(base, 'scan-two'))} >/dev/null; then echo "scan_two_default=yes"; else echo "scan_two_default=no"; fi`,
+      'DSH_TRUSTED_APP_PACKAGES="com.example.one com.example.two"',
+      `if dsh_find_app_data ${JSON.stringify(path.join(base, 'scan-two'))} >/dev/null; then echo "scan_two_trusted=yes"; else echo "scan_two_trusted=no"; fi`,
+      `echo "scan_two_count=$(dsh_app_data_candidates ${JSON.stringify(path.join(base, 'scan-two'))} | wc -l | tr -d ' ')"`,
       `printf '%s\\n' com.example.dsh > "$STATEDIR/config/app-package"`,
       'unset DSH_ROOT_APP_DATA DSH_ROOT_APPDIR DSH_ROOT_ROOTFS',
       'if dsh_runtime_paths; then echo "pkg_appdir=$DSH_APPDIR"; echo "pkg_rootfs=$DSH_ROOTFS"; fi',
@@ -79,8 +90,12 @@ try {
     const out = runFile(script);
     assert.match(out, new RegExp('^bb_env=' + bbEnv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'm'));
     assert.match(out, new RegExp('^bb_config=' + bbCfg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'm'));
-    assert.match(out, new RegExp('^scan_one=' + path.join(base, 'scan-one', 'com.example.dsh').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'm'));
-    assert.match(out, /^scan_two=no$/m);
+    assert.match(out, new RegExp('^scan_trusted=' + path.join(base, 'scan-trusted', trustedPkg).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'm'));
+    assert.match(out, /^scan_untrusted=no$/m);
+    assert.match(out, new RegExp('^scan_mixed=' + path.join(base, 'scan-mixed', trustedPkg).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'm'));
+    assert.match(out, /^scan_two_default=no$/m);
+    assert.match(out, /^scan_two_trusted=no$/m);
+    assert.match(out, /^scan_two_count=2$/m);
     assert.match(out, /^pkg_appdir=\/data\/user\/0\/com\.example\.dsh\/files\/runtime\/dev-view$/m);
     assert.match(out, /^pkg_rootfs=\/data\/user\/0\/com\.example\.dsh\/files\/runtime\/rootfs$/m);
     assert.match(out, new RegExp('^data_appdir=' + appData.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/files/runtime/dev-view$', 'm'));

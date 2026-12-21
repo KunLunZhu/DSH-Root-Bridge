@@ -1,5 +1,15 @@
 # 更新日志
 
+## v3.15.1 — 自动探测只认真身
+
+这是一个小安全补丁，修掉“自动探测只按目录长相认 DSH Go”的问题。
+
+- 自动探测现在只接受受信任的 DSH Go 包名（默认 `io.github.ccch1mneyyy.dsh_app`）；目录里同时有 `rootfs` 和 `dev-view` 只是必要条件，不再作为身份证明。
+- 别的应用在自己的目录里伪造这两个目录会被忽略，不计入候选，worker 也不会把 root 通道交给它们的 UID。
+- 只有一个受信任候选时照常自动采用；没有候选继续等待；有多个受信任候选才提示配置 `config/app-package` 或 `config/app-data-dir`。
+- 改过包名或自建版本的用户，仍然用 `config/app-package`、`config/app-data-dir` 手动指定。
+- 路径测试补了受信任目录、伪造目录、混合目录和多个受信任候选的用例；README / README_EN / DEVELOPMENT 同步更新。
+
 ## v3.15.0 — 更懂不同环境，也更稳
 
 这次主要让模块不再死认一套安装路径和一种 root 环境，同时把几个容易出问题的地方补上了。

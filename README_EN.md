@@ -9,9 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
 
-Author: KunLunZhu (渣男) · Current version: v3.15.0
+Author: KunLunZhu (渣男) · Current version: v3.15.1
 
-> **v3.15.0 update:** DSH Go, its Ubuntu rootfs, and busybox are found automatically, so a renamed package or moved path still works. Missing channel subdirectories repair themselves. Error output from commands is no longer lost. The prompt is installed in every DSH profile. The root test no longer requires one specific root manager’s security context. The allowlist and automated tests were also strengthened.
+> **v3.15.1 update:** auto-detection now only trusts known DSH Go package names, so another app cannot impersonate DSH Go by faking directories. Renamed builds can still set `config/app-package`.
 
 ## What it lets you do
 
@@ -33,13 +33,13 @@ In one sentence: it gives the agent a **root operator that queues work, keeps a 
 - **Heavy work gets a fast lane**: package installs, builds, and tests automatically use chroot; ordinary commands, interactive terminals, and piped input stay on proot. Both share the same Ubuntu tree, and if chroot is unavailable the command falls back to proot without breaking normal use.
 - **Visible errors and history**: error output written by a command is now shown and recorded in the error log. Every root, chroot, and file-transaction job leaves an audit summary; logs can be filtered, searched, and copied, and an optional hash chain is available.
 - **Quiet background that recovers**: an idle worker sleeps on events instead of polling; on this phone, 60 idle seconds used about 2 CPU ticks (about 0.03% of one core). A missing state directory or channel subdirectory is rebuilt, and logs, backups, and job records have retention limits.
-- **Finds its way in a new environment**: DSH Go’s package name and install paths are no longer hardcoded. The app data directory, Ubuntu rootfs, and busybox are auto-detected and can be configured under `config/`. The prompt is installed in every DSH profile, including profiles created later.
+- **Finds its way in a new environment**: auto-detection only trusts known DSH Go package names, so another app cannot impersonate DSH Go by faking directories. The app data directory, Ubuntu rootfs, and busybox are auto-detected and can be configured under `config/`. The prompt is installed in every DSH profile, including profiles created later.
 - **A plain-language web console**: Status, Settings, Logs, Maintenance, and About pages, with a small question-mark help button for each status and setting. Test the root bridge, restart the service, copy diagnostics, undo a staged file, or roll back a change without learning jargon.
 - **Local first, nothing sneaky**: module scripts do not access the network and never self-upgrade. Updates are only suggested in the UI and are applied by you in SukiSU.
 
 ## Installation
 
-1. Download `DSH-Root-Bridge-v3.15.0.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
+1. Download `DSH-Root-Bridge-v3.15.1.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
 2. Flash it in KernelSU / SukiSU
 3. Reboot the phone
 4. Start or restart DSH Go
@@ -49,7 +49,7 @@ In one sentence: it gives the agent a **root operator that queues work, keeps a 
 
 - Rooted with KernelSU / SukiSU, with busybox available
 - DSH Go installed with at least one profile initialized. If the module is flashed before that, start DSH Go and reboot once.
-- The module auto-detects the DSH Go app directory, rootfs, and busybox. With multiple DSH Go installations or custom paths, set `config/app-package`, `config/app-data-dir`, `config/rootfs-dir`, or `config/busybox`.
+- The module auto-detects the app directory, rootfs, and busybox for trusted DSH Go packages. For a renamed build, multiple DSH Go installations, or custom paths, set `config/app-package`, `config/app-data-dir`, `config/rootfs-dir`, or `config/busybox`.
 
 If a new conversation does not have the root prompt yet, restart the DSH Go engine (or reboot the phone).
 
@@ -126,7 +126,7 @@ The module keeps three stable aliases in its state directory; the WebUI and scri
 
 Path resolution order:
 
-- DSH Go app data: `DSH_ROOT_APP_DATA` > `config/app-data-dir` > `config/app-package` > auto-scan `/data/user/0/*/files/runtime` (requires both `rootfs` and `dev-view`, and exactly one candidate)
+- DSH Go app data: `DSH_ROOT_APP_DATA` > `config/app-data-dir` > `config/app-package` > auto-scan `/data/user/0/*/files/runtime` (trusted package names only; requires both `rootfs` and `dev-view`, and exactly one trusted candidate; directories from other apps are ignored)
 - dev-view: `DSH_ROOT_APPDIR` > `config/dev-view-dir` > derived from app data
 - rootfs: `DSH_ROOT_ROOTFS` > `config/rootfs-dir` > derived from app data
 - busybox: `DSH_ROOT_BUSYBOX` > `config/busybox` > common root-manager paths > `command -v busybox`
@@ -135,7 +135,7 @@ Common configuration under `/data/adb/dsh-ksu-bridge/config/`:
 
 | File | Purpose |
 | --- | --- |
-| `app-package` / `app-data-dir` / `dev-view-dir` / `rootfs-dir` | Manual DSH Go paths |
+| `app-package` / `app-data-dir` / `dev-view-dir` / `rootfs-dir` | Manual DSH Go package name or paths (for renamed builds) |
 | `busybox` | Manual busybox path |
 | `accel` | `0` disables auto-acceleration; missing or `1` enables it |
 | `txn-keep` / `done-keep` / `done-max-mb` | Transaction backup count, task-record count and size limits |

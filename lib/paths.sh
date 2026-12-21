@@ -5,6 +5,7 @@
 # Resolution order:
 #   app data: DSH_ROOT_APP_DATA, config/app-data-dir,
 #             config/app-package, auto-scan /data/user/0/*/files/runtime
+#             (trusted package names only)
 #   dev-view: DSH_ROOT_APPDIR, config/dev-view-dir,
 #             <app-data>/files/runtime/dev-view
 #   rootfs:   DSH_ROOT_ROOTFS, config/rootfs-dir,
@@ -60,11 +61,36 @@ dsh_busybox_path() {
   return 1
 }
 
+# Auto-detection is restricted to known DSH Go packages: any app can create
+# files/runtime/{rootfs,dev-view} in its own data dir, so directory shape
+# alone must never decide where the root channel lives. Custom builds that
+# rename the package must set config/app-package or config/app-data-dir.
+DSH_TRUSTED_APP_PACKAGES="io.github.ccch1mneyyy.dsh_app"
+
+dsh_trusted_app_package() {
+  dtap_pkg=$1
+  case "$dtap_pkg" in
+    ''|.|..|*[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  for dtap_known in $DSH_TRUSTED_APP_PACKAGES; do
+    [ "$dtap_pkg" = "$dtap_known" ] && return 0
+  done
+  return 1
+}
+
+dsh_is_app_data_candidate() {
+  diadc_runtime=$1
+  [ -d "$diadc_runtime/rootfs" ] || return 1
+  [ -d "$diadc_runtime/dev-view" ] || return 1
+  diadc_pkg=${diadc_runtime%/files/runtime}
+  diadc_pkg=${diadc_pkg##*/}
+  dsh_trusted_app_package "$diadc_pkg"
+}
+
 dsh_app_data_candidates() {
   dac_root=${1:-/data/user/0}
   for dac_runtime in "$dac_root"/*/files/runtime; do
-    [ -d "$dac_runtime/rootfs" ] || continue
-    [ -d "$dac_runtime/dev-view" ] || continue
+    dsh_is_app_data_candidate "$dac_runtime" || continue
     printf '%s\n' "${dac_runtime%/files/runtime}"
   done
 }
@@ -74,8 +100,7 @@ dsh_find_app_data() {
   dfa_found=""
   dfa_count=0
   for dfa_runtime in "$dfa_root"/*/files/runtime; do
-    [ -d "$dfa_runtime/rootfs" ] || continue
-    [ -d "$dfa_runtime/dev-view" ] || continue
+    dsh_is_app_data_candidate "$dfa_runtime" || continue
     dfa_found=${dfa_runtime%/files/runtime}
     dfa_count=$((dfa_count + 1))
   done
@@ -113,9 +138,9 @@ dsh_runtime_paths() {
       else
         drad_list=$(dsh_app_data_candidates /data/user/0 2>/dev/null)
         if [ -n "$drad_list" ]; then
-          DSH_APP_DATA_ERROR="多个 DSH Go 候选：$(printf '%s' "$drad_list" | tr '\n' ' ')"
+          DSH_APP_DATA_ERROR="多个受信任的 DSH Go 候选：$(printf '%s' "$drad_list" | tr '\n' ' ')"
         else
-          DSH_APP_DATA_ERROR="未找到 DSH Go 应用数据；可配置 config/app-package 或 config/app-data-dir"
+          DSH_APP_DATA_ERROR="未找到受信任的 DSH Go 应用数据；改过包名的版本请配置 config/app-package 或 config/app-data-dir"
         fi
       fi
     fi

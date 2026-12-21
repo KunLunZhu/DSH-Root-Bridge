@@ -9,9 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#安装)
 
-作者：渣男 · 当前版本：v3.15.0
+作者：渣男 · 当前版本：v3.15.1
 
-> **v3.15.0 更新：** 自动找到 DSH Go、Ubuntu rootfs 和 busybox，换包名、换路径也能用；通道目录缺一个会自动补；命令自己的错误输出不再丢；提示词会装进所有 DSH profile；root 通道测试不再只认某一种 root 管理器的安全上下文；白名单和自动化测试也补强了。
+> **v3.15.1 更新：** 自动探测只认受信任的 DSH Go 包名，别的应用仿造目录不会被当成 DSH Go；改过包名的版本仍可用 `config/app-package` 指定。
 
 ## 它能帮你做什么
 
@@ -33,13 +33,13 @@
 - **重活自动加速**：装包、编译、跑测试自动走 chroot 快车道；普通命令、交互终端、管道输入继续留在 proot。两边共用同一套 Ubuntu 目录，加速不可用时会退回 proot，不影响正常使用。
 - **出错看得见，事后查得到**：命令自己打印的错误输出现在会正常显示，也会进异常日志；每次 root、加速、文件事务任务都会留下审计摘要，日志可以筛选、搜索、复制，还能选开防篡改链。
 - **后台安静，还会自己恢复**：没任务时用事件唤醒，不空转轮询；这台手机上空闲 60 秒只消耗约 2 个 CPU tick（单核约 0.03%）。状态目录丢了会重建，队列子目录缺了会自动补齐，日志和备份都有保留上限。
-- **换环境也找得到路**：不再写死 DSH Go 包名和安装路径；应用目录、Ubuntu rootfs、busybox 都会自动探测，也能在 `config/` 里手动指定。提示词会装进所有 DSH profile，新建 profile 也会自动补上。
+- **换环境也找得到路**：自动探测只认受信任的 DSH Go 包名，别的应用仿造目录不会被当成 DSH Go；应用目录、Ubuntu rootfs、busybox 都能自动找，也能在 `config/` 里手动指定。提示词会装进所有 DSH profile，新建 profile 也会自动补上。
 - **网页控制台，说人话**：状态、设置、日志、维护、关于五个页面；每个状态和设置旁边都有小问号说明。可以测试 root 通道、重启后台、复制诊断、撤销暂存、回滚改动；不用记一堆术语。
 - **本机运行，不偷偷联网**：模块脚本不联网，也不会自己升级；更新只在页面里提示，由你去 SukiSU 确认。
 
 ## 安装
 
-1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.15.0.zip`
+1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.15.1.zip`
 2. 在 KernelSU / SukiSU 里刷入
 3. 重启手机
 4. 启动或重启 DSH Go
@@ -49,7 +49,7 @@
 
 - 手机已经用 KernelSU / SukiSU 获取 root，并带有 busybox
 - 已安装 DSH Go，且至少初始化了一个 profile；如果刷模块时还没初始化，等 DSH Go 启动后再重启一次
-- 模块会自动探测 DSH Go 应用目录、rootfs 和 busybox。有多个 DSH Go 目录或自定义路径时，用 `config/app-package`、`config/app-data-dir`、`config/rootfs-dir`、`config/busybox` 指定
+- 模块会自动探测受信任 DSH Go 包的应用目录、rootfs 和 busybox。改过包名的版本、有多个 DSH Go 目录或自定义路径时，用 `config/app-package`、`config/app-data-dir`、`config/rootfs-dir`、`config/busybox` 指定
 
 装好后如果新对话里还没有 root 提示词，重启一次 DSH Go 引擎（或重启手机）即可。
 
@@ -126,7 +126,7 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 
 路径探测顺序：
 
-- DSH Go 应用目录：`DSH_ROOT_APP_DATA` > `config/app-data-dir` > `config/app-package` > 自动扫描 `/data/user/0/*/files/runtime`（要求同时有 `rootfs` 和 `dev-view`，且只有一个候选）
+- DSH Go 应用目录：`DSH_ROOT_APP_DATA` > `config/app-data-dir` > `config/app-package` > 自动扫描 `/data/user/0/*/files/runtime`（只认受信任包名；要求同时有 `rootfs` 和 `dev-view`，且只有一个受信任候选；其他应用的目录会被忽略）
 - dev-view：`DSH_ROOT_APPDIR` > `config/dev-view-dir` > 应用目录推导
 - rootfs：`DSH_ROOT_ROOTFS` > `config/rootfs-dir` > 应用目录推导
 - busybox：`DSH_ROOT_BUSYBOX` > `config/busybox` > 常见 root 管理器路径 > `command -v busybox`
@@ -135,7 +135,7 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 
 | 文件 | 作用 |
 | --- | --- |
-| `app-package` / `app-data-dir` / `dev-view-dir` / `rootfs-dir` | 手动指定 DSH Go 路径 |
+| `app-package` / `app-data-dir` / `dev-view-dir` / `rootfs-dir` | 手动指定 DSH Go 包名或路径（改过包名的版本用） |
 | `busybox` | 手动指定 busybox 路径 |
 | `accel` | `0` 关闭自动加速，缺省或 `1` 开启 |
 | `txn-keep` / `done-keep` / `done-max-mb` | 事务备份条数、任务记录条数和占用上限 |
