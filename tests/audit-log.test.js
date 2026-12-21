@@ -53,7 +53,7 @@ const scriptText = 'echo token=SECRET123 password=hunter2 --api-key=KEY999\n';
 const shellJob = makeJob('job-shell', {
   kind: 'shell\n',
   script: scriptText,
-  source: 'assistant\n',
+  source: 'agent\n',
   started: '1000\n',
   ended: '1012\n',
 });
@@ -70,7 +70,7 @@ assert.equal(shell.status, 'ok');
 assert.equal(shell.reason, 'none');
 assert.equal(shell.rc, 0);
 assert.equal(shell.duration, 12);
-assert.equal(shell.source, 'assistant');
+assert.equal(shell.source, 'agent');
 assert.equal(shell.cmd_hash, crypto.createHash('sha256').update(scriptText).digest('hex'));
 assert.match(shell.cmd_summary, /token=\*\*\*/);
 assert.match(shell.cmd_summary, /password=\*\*\*/);

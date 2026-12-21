@@ -85,15 +85,12 @@ validate_job_inputs() {
 chroot_root_allowed() {
   cra_job=$1
   cra_cfg="$STATEDIR/config/chroot-root-allow"
+  CHROOT_ROOT_ALLOW_ERROR=""
   [ -f "$cra_cfg" ] || return 0
-  cra_script=$(head -c 4097 "$cra_job/script" 2>/dev/null)
-  case "$cra_script" in
-    *"$NL"*|*';'*|*'|'*|*'&'*|*'`'*|*'$('*|*'>'*|*'<'*)
-      return 1
-      ;;
-  esac
+  # Only treat the allowlist as active when it has at least one usable rule.
+  # An absent/empty/comment-only file keeps the original "no restriction"
+  # behaviour, including for scripts longer than the allowlist size cap.
   cra_has=0
-  cra_ok=0
   while IFS= read -r cra_line; do
     case "$cra_line" in
       ''|'#'*) continue ;;
@@ -103,15 +100,47 @@ chroot_root_allowed() {
       ''|*[![:print:]]*) continue ;;
     esac
     cra_has=1
+    break
+  done < "$cra_cfg"
+  [ "$cra_has" -eq 1 ] || return 0
+
+  # Check the whole script up to a hard cap. Never inspect a truncated prefix:
+  # padding past the cap could otherwise hide shell control operators.
+  cra_max=4096
+  cra_size=$(stat -c %s "$cra_job/script" 2>/dev/null)
+  case "$cra_size" in
+    ''|*[!0-9]*)
+      CHROOT_ROOT_ALLOW_ERROR="root 模式命令无法读取脚本大小，不在允许列表内"
+      return 1
+      ;;
+  esac
+  if [ "$cra_size" -gt "$cra_max" ]; then
+    CHROOT_ROOT_ALLOW_ERROR="root 模式命令超过白名单允许的 ${cra_max} 字节"
+    return 1
+  fi
+  cra_script=$(cat "$cra_job/script" 2>/dev/null)
+  case "$cra_script" in
+    *"$NL"*|*';'*|*'|'*|*'&'*|*'`'*|*'$('*|*'>'*|*'<'*)
+      CHROOT_ROOT_ALLOW_ERROR="root 模式命令包含 shell 控制符，不在允许列表内"
+      return 1
+      ;;
+  esac
+  cra_ok=0
+  while IFS= read -r cra_line; do
+    case "$cra_line" in
+      ''|'#'*) continue ;;
+    esac
+    cra_line=${cra_line%%#*}
+    case "$cra_line" in
+      ''|*[![:print:]]*) continue ;;
+    esac
     case "$cra_script" in
-      *"$cra_line"*)
-        case "$cra_script" in
-          "$cra_line"*) cra_ok=1; break ;;
-        esac
-        ;;
+      "$cra_line"*) cra_ok=1; break ;;
     esac
   done < "$cra_cfg"
-  [ "$cra_has" -eq 0 ] && return 0
+  if [ "$cra_ok" -ne 1 ]; then
+    CHROOT_ROOT_ALLOW_ERROR="root 模式命令不在允许列表内（检查 /data/adb/dsh-ksu-bridge/config/chroot-root-allow）"
+  fi
   [ "$cra_ok" -eq 1 ]
 }
 
@@ -382,7 +411,7 @@ run_job() {
       fi
       if [ "$chroot_mode" = "root" ] && ! chroot_root_allowed "$jobdir"; then
         finish_bad_job "$jobdir" 126 \
-          "dsh-chroot: root 模式命令不在允许列表内（检查 /data/adb/dsh-ksu-bridge/config/chroot-root-allow）" \
+          "dsh-chroot: ${CHROOT_ROOT_ALLOW_ERROR:-root 模式命令不在允许列表内（检查 /data/adb/dsh-ksu-bridge/config/chroot-root-allow）}" \
           failed not_allowed
         return
       fi
@@ -421,7 +450,7 @@ run_job() {
     # Lock descriptors are owned by the flock parents. Do not let a job shell
     # keep the worker or supervisor lock alive after the worker is killed.
     close_lock_fds all
-    exec 3>&- 2>/dev/null
+    { exec 3>&-; } 2>/dev/null
     ulimit -f "$JOB_FILE_LIMIT_KB" 2>/dev/null
     if [ "$kind" = "txn" ]; then
       exec /system/bin/setsid /system/bin/sh "$TXN_BIN" "$jobdir"

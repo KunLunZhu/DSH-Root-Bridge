@@ -1,0 +1,138 @@
+#!/usr/bin/env node
+'use strict';
+
+// Compatibility checks for auto-detected paths and multi-profile prompt setup.
+
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const repoRoot = path.resolve(__dirname, '..');
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-path-test-'));
+const shell = spawnSync('mksh', ['-c', 'echo ok'], { encoding: 'utf8' }).status === 0 ? 'mksh' : 'sh';
+
+function runFile(file) {
+  const result = spawnSync(shell, [file], { encoding: 'utf8' });
+  assert.equal(result.status, 0, (result.stderr || '') + (result.stdout || ''));
+  return result.stdout;
+}
+
+function workerFunction(name) {
+  const source = fs.readFileSync(path.join(repoRoot, 'lib', 'worker-sync.sh'), 'utf8');
+  const match = source.match(new RegExp(name + '\\(\\) \\{[\\s\\S]*?\\n\\}'));
+  assert.ok(match, name + ' missing from lib/worker-sync.sh');
+  return match[0];
+}
+
+try {
+  // 1) busybox detection priority, app-data scanning, config/env overrides,
+  //    and state alias symlinks.
+  {
+    const base = path.join(tmpRoot, 'paths');
+    const state = path.join(base, 'state');
+    fs.mkdirSync(path.join(state, 'config'), { recursive: true });
+    fs.mkdirSync(path.join(base, 'scan-one', 'com.example.dsh', 'files', 'runtime', 'rootfs'), { recursive: true });
+    fs.mkdirSync(path.join(base, 'scan-one', 'com.example.dsh', 'files', 'runtime', 'dev-view'), { recursive: true });
+    fs.mkdirSync(path.join(base, 'scan-two', 'com.example.one', 'files', 'runtime', 'rootfs'), { recursive: true });
+    fs.mkdirSync(path.join(base, 'scan-two', 'com.example.one', 'files', 'runtime', 'dev-view'), { recursive: true });
+    fs.mkdirSync(path.join(base, 'scan-two', 'com.example.two', 'files', 'runtime', 'rootfs'), { recursive: true });
+    fs.mkdirSync(path.join(base, 'scan-two', 'com.example.two', 'files', 'runtime', 'dev-view'), { recursive: true });
+    const bbEnv = path.join(base, 'bb-env');
+    const bbCfg = path.join(base, 'bb-cfg');
+    fs.writeFileSync(bbEnv, '#!/bin/sh\n', { mode: 0o755 });
+    fs.writeFileSync(bbCfg, '#!/bin/sh\n', { mode: 0o755 });
+    const appData = path.join(base, 'custom-app-data');
+    const appDir = path.join(base, 'custom-app-dir');
+    const rootfsDir = path.join(base, 'custom-rootfs');
+
+    const script = path.join(base, 'harness.sh');
+    fs.writeFileSync(script, [
+      `. ${JSON.stringify(path.join(repoRoot, 'lib', 'paths.sh'))}`,
+      `STATEDIR=${JSON.stringify(state)}`,
+      `PATH=${JSON.stringify(path.join(base, 'bin'))}:/usr/bin:/bin`,
+      `DSH_ROOT_BUSYBOX=${JSON.stringify(bbEnv)}`,
+      'echo "bb_env=$(dsh_busybox_path)"',
+      'unset DSH_ROOT_BUSYBOX',
+      `printf '%s\\n' ${JSON.stringify(bbCfg)} > "$STATEDIR/config/busybox"`,
+      'echo "bb_config=$(dsh_busybox_path)"',
+      'rm -f "$STATEDIR/config/busybox"',
+      `echo "scan_one=$(dsh_find_app_data ${JSON.stringify(path.join(base, 'scan-one'))})"`,
+      `if dsh_find_app_data ${JSON.stringify(path.join(base, 'scan-two'))} >/dev/null; then echo "scan_two=yes"; else echo "scan_two=no"; fi`,
+      `printf '%s\\n' com.example.dsh > "$STATEDIR/config/app-package"`,
+      'unset DSH_ROOT_APP_DATA DSH_ROOT_APPDIR DSH_ROOT_ROOTFS',
+      'if dsh_runtime_paths; then echo "pkg_appdir=$DSH_APPDIR"; echo "pkg_rootfs=$DSH_ROOTFS"; fi',
+      `printf '%s\\n' ${JSON.stringify(appData)} > "$STATEDIR/config/app-data-dir"`,
+      'if dsh_runtime_paths; then echo "data_appdir=$DSH_APPDIR"; fi',
+      `printf '%s\\n' ${JSON.stringify(appDir)} > "$STATEDIR/config/dev-view-dir"`,
+      `printf '%s\\n' ${JSON.stringify(rootfsDir)} > "$STATEDIR/config/rootfs-dir"`,
+      'if dsh_runtime_paths; then echo "dir_appdir=$DSH_APPDIR"; echo "dir_rootfs=$DSH_ROOTFS"; fi',
+      'DSH_ROOT_APP_DATA=/env/app-data DSH_ROOT_APPDIR=/env/app-dir DSH_ROOT_ROOTFS=/env/rootfs dsh_runtime_paths',
+      'echo "env_paths=$DSH_APPDIR|$DSH_ROOTFS"',
+      `dsh_state_link ${JSON.stringify(path.join(state, 'channel'))} /target/one`,
+      `echo "link_one=$(readlink ${JSON.stringify(path.join(state, 'channel'))})"`,
+      `dsh_state_link ${JSON.stringify(path.join(state, 'channel'))} /target/two`,
+      `echo "link_two=$(readlink ${JSON.stringify(path.join(state, 'channel'))})"`,
+      '',
+    ].join('\n'));
+    const out = runFile(script);
+    assert.match(out, new RegExp('^bb_env=' + bbEnv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'm'));
+    assert.match(out, new RegExp('^bb_config=' + bbCfg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'm'));
+    assert.match(out, new RegExp('^scan_one=' + path.join(base, 'scan-one', 'com.example.dsh').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'm'));
+    assert.match(out, /^scan_two=no$/m);
+    assert.match(out, /^pkg_appdir=\/data\/user\/0\/com\.example\.dsh\/files\/runtime\/dev-view$/m);
+    assert.match(out, /^pkg_rootfs=\/data\/user\/0\/com\.example\.dsh\/files\/runtime\/rootfs$/m);
+    assert.match(out, new RegExp('^data_appdir=' + appData.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/files/runtime/dev-view$', 'm'));
+    assert.match(out, new RegExp('^dir_appdir=' + appDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'm'));
+    assert.match(out, new RegExp('^dir_rootfs=' + rootfsDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'm'));
+    assert.match(out, /^env_paths=\/env\/app-dir\|\/env\/rootfs$/m);
+    assert.match(out, /^link_one=\/target\/one$/m);
+    assert.match(out, /^link_two=\/target\/two$/m);
+  }
+
+  // 2) The prompt plugin is patched into every existing profile, idempotently.
+  {
+    const base = path.join(tmpRoot, 'profiles');
+    const state = path.join(base, 'state');
+    const rootfs = path.join(base, 'rootfs');
+    for (const profile of ['web', 'work']) {
+      const dir = path.join(rootfs, 'root', '.dsh', 'profiles', profile);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'cordis.patch.yml'), '# existing\n');
+    }
+    const script = path.join(base, 'harness.sh');
+    fs.writeFileSync(script, [
+      `ROOTFS=${JSON.stringify(rootfs)}`,
+      `STATEDIR=${JSON.stringify(state)}`,
+      `MODDIR=${JSON.stringify(repoRoot)}`,
+      'APP_UID=$(id -u)',
+      'ROOTFS_CONTEXT=""',
+      'log_msg() { :; }',
+      'chcon_rootfs_paths() { :; }',
+      workerFunction('install_prompt_plugin'),
+      'install_prompt_plugin 1',
+      'echo "plugin_file=$([ -f "$ROOTFS/root/.dsh/root-bridge-prompt/index.js" ] && echo yes || echo no)"',
+      'for p in web work; do',
+      '  echo "patch_$p=$(grep -c -F "id: dsh-root-bridge-prompt" "$ROOTFS/root/.dsh/profiles/$p/cordis.patch.yml")"',
+      'done',
+      'echo "backups=$(ls -1 "$STATEDIR/backups" 2>/dev/null | wc -l | tr -d " ")"',
+      'install_prompt_plugin 1',
+      'for p in web work; do',
+      '  echo "patch_again_$p=$(grep -c -F "id: dsh-root-bridge-prompt" "$ROOTFS/root/.dsh/profiles/$p/cordis.patch.yml")"',
+      'done',
+      '',
+    ].join('\n'));
+    const out = runFile(script);
+    assert.match(out, /^plugin_file=yes$/m);
+    assert.match(out, /^patch_web=1$/m);
+    assert.match(out, /^patch_work=1$/m);
+    assert.match(out, /^backups=2$/m);
+    assert.match(out, /^patch_again_web=1$/m);
+    assert.match(out, /^patch_again_work=1$/m);
+  }
+
+  console.log('passed path discovery and profile checks (' + shell + ')');
+} finally {
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+}

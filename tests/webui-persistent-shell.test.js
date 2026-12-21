@@ -20,6 +20,13 @@ const repoRoot = path.resolve(__dirname, '..');
 const appPath = process.env.WEBUI_APP_JS || path.join(repoRoot, 'webroot', 'app.js');
 const appJs = fs.readFileSync(appPath, 'utf8');
 
+assert.ok(!appJs.includes('io.github.ccch1mneyyy.dsh_app'),
+  'WebUI must not hardcode the DSH Go package path');
+assert.ok(appJs.includes("const CHAN = STATE + '/channel';"),
+  'WebUI must use the stable channel alias');
+assert.ok(appJs.includes("const BUSYBOX = STATE + '/busybox';"),
+  'WebUI must use the stable busybox alias');
+
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-webui-shell-test-'));
 const chan = path.join(tmpRoot, 'chan');
 const state = path.join(tmpRoot, 'state');

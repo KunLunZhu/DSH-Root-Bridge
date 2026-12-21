@@ -52,10 +52,10 @@ dsh_submit_job "$dsh_channel/.new.chroot-job" chroot-job chroot || exit 5
 [ -d "$dsh_queue_root/root-job" ] || exit 6
 [ -d "$dsh_queue_chroot/chroot-job" ] || exit 7
 job=$(dsh_begin_job source-test) || exit 10
-[ "$(cat "$job/source")" = "assistant" ] || exit 9
+[ "$(cat "$job/source")" = "agent" ] || exit 9
 rm -rf "$job"
 echo ok
-` .replace('"$1"', JSON.stringify(lib)), { DSH_ROOT_SOURCE: 'assistant' });
+` .replace('"$1"', JSON.stringify(lib)), { DSH_ROOT_SOURCE: 'agent' });
 assert.equal(after.trim(), 'ok');
 
 fs.rmSync(tmpRoot, { recursive: true, force: true });

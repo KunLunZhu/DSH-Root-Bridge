@@ -5,7 +5,6 @@
 # --layout-only just creates mount targets needed before the chroot probe.
 
 PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin
-BB=/data/adb/ksu/bin/busybox
 
 MODE=full
 if [ "${1:-}" = "--layout-only" ]; then

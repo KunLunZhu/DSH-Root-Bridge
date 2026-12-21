@@ -7,14 +7,29 @@
 # managers only) run in a minimal environment and lose dangerous capabilities.
 
 PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin
-BB=/data/adb/ksu/bin/busybox
 SELF=$0
+case "$SELF" in
+  */*) CR_MODDIR=${SELF%/*} ;;
+  *) CR_MODDIR=/data/adb/modules/dsh-ksu-bridge ;;
+esac
+STATEDIR=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
+if [ -r "$CR_MODDIR/lib/paths.sh" ]; then
+  . "$CR_MODDIR/lib/paths.sh"
+fi
+BB=""
+if command -v dsh_busybox_path >/dev/null 2>&1; then
+  BB=$(dsh_busybox_path 2>/dev/null) || BB=""
+fi
+[ -n "$BB" ] || BB=${DSH_ROOT_BUSYBOX:-/data/adb/ksu/bin/busybox}
 umask 077
 
 fail() {
   echo "dsh-chroot: $*" >&2
   exit 126
 }
+
+[ -n "$BB" ] && [ -f "$BB" ] && [ -x "$BB" ] || \
+  fail "busybox not found (set $STATEDIR/config/busybox)"
 
 setpriv_app() {
   sp_root=$1

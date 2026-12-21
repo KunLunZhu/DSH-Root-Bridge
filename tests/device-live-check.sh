@@ -8,10 +8,22 @@ set -u
 
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 CHAN=${DSH_ROOT_CHANNEL:-/dev/.dsh-root.v3}
-ANDROID_CHAN=/data/user/0/io.github.ccch1mneyyy.dsh_app/files/runtime/dev-view/.dsh-root.v3
+ANDROID_CHAN=/data/adb/dsh-ksu-bridge/channel
 WORKER_MATCH='/data/adb/modules/dsh-ksu-bridge/dsh-rootd.sh'
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+TXN_STAGE_TARGET=""
+TXN_TARGETS=""
+cleanup_device_txn() {
+  if [ -n "$TXN_STAGE_TARGET" ]; then
+    dsh-apply unstage "$TXN_STAGE_TARGET" >/dev/null 2>&1 || true
+    TXN_STAGE_TARGET=""
+  fi
+  for t in $TXN_TARGETS; do
+    dsh-root "rm -f '$t'" >/dev/null 2>&1 || true
+  done
+  TXN_TARGETS=""
+}
+trap 'cleanup_device_txn; rm -rf "$TMP"' EXIT
 FAIL=0
 
 pass() { echo "ok - $*"; }
@@ -26,6 +38,7 @@ need() {
 need dsh-root
 need dsh-chroot
 need dsh-run
+need dsh-apply
 
 # 1) single worker and supervisor
 count=$(dsh-root "ps -A -o PID,ARGS | awk '\$2==\"sh\" && \$3==\"/data/adb/modules/dsh-ksu-bridge/dsh-rootd.sh\" {c++} END{print c+0}'" 2>/dev/null)
@@ -46,6 +59,16 @@ if [ "$rc" -eq 0 ] && [ "$out" = "live-root-ok" ]; then
   [ "$ms" -lt 5000 ] && pass "event wake latency under 5s" || fail "root job took ${ms}ms"
 else
   fail "root job rc=$rc out=$out err=$(cat "$TMP/root.err")"
+fi
+
+# 2b) stdout and stderr must be captured separately
+stderr_out=$(dsh-root 'echo stdout-live; echo stderr-live >&2; exit 7' 2>"$TMP/stderr-check.err")
+stderr_rc=$?
+stderr_text=$(cat "$TMP/stderr-check.err")
+if [ "$stderr_rc" -eq 7 ] && [ "$stderr_out" = "stdout-live" ] && [ "$stderr_text" = "stderr-live" ]; then
+  pass "stdout/stderr captured separately"
+else
+  fail "stderr capture rc=$stderr_rc stdout=[$stderr_out] stderr=[$stderr_text]"
 fi
 
 # 3) timeout path
@@ -90,7 +113,32 @@ else
   fi
 fi
 
-# 5) chroot app job + proot fallback still work
+# 5) channel layout self-heal and stable state aliases
+alias_ok=$(dsh-root 'test -L /data/adb/dsh-ksu-bridge/channel && test -d /data/adb/dsh-ksu-bridge/channel/queue && test -L /data/adb/dsh-ksu-bridge/rootfs && test -d /data/adb/dsh-ksu-bridge/rootfs/usr/bin && test -L /data/adb/dsh-ksu-bridge/busybox && test -x /data/adb/dsh-ksu-bridge/busybox && echo yes || echo no' 2>/dev/null)
+if [ "$alias_ok" = "yes" ]; then
+  pass "state path aliases resolve channel/rootfs/busybox"
+else
+  fail "state path aliases missing or broken"
+fi
+if [ -d "$CHAN/queue-chroot" ] && [ -z "$(ls -A "$CHAN/queue-chroot" 2>/dev/null)" ] &&
+   [ -z "$(ls -A "$CHAN/running" 2>/dev/null)" ]; then
+  if rmdir "$CHAN/queue-chroot" 2>/dev/null && [ ! -d "$CHAN/queue-chroot" ]; then
+    dsh-root 'echo channel-self-heal' >/dev/null 2>&1 || true
+    i=0
+    while [ "$i" -lt 100 ] && [ ! -d "$CHAN/queue-chroot" ]; do sleep 0.1; i=$((i + 1)); done
+    if [ -d "$CHAN/queue-chroot" ]; then
+      pass "channel queue-chroot self-heals"
+    else
+      fail "channel queue-chroot self-heal timed out"
+    fi
+  else
+    fail "could not remove queue-chroot for self-heal check"
+  fi
+else
+  echo "skip - channel self-heal (queue-chroot not empty or a job is running)"
+fi
+
+# 6) chroot app job + proot fallback still work
 chroot_out=$(dsh-chroot 'id -u' 2>"$TMP/chroot.err")
 chroot_rc=$?
 if [ "$chroot_rc" -eq 0 ] && echo "$chroot_out" | grep -Eq '^[0-9]+$'; then
@@ -106,7 +154,7 @@ else
   fail "proot fallback rc=$proot_rc out=$proot_out err=$(cat "$TMP/proot.err")"
 fi
 
-# 6) job input validation: oversized script and a symlink script
+# 7) job input validation: oversized script and a symlink script
 id="limit-$(date +%s)-$$"
 new="$CHAN/.new.$id"
 if mkdir -p "$new" &&
@@ -150,7 +198,7 @@ else
   fail "could not create symlink test job"
 fi
 
-# 7) optional audit hash chain: enable, write a record, verify, restore config
+# 8) optional audit hash chain: enable, write a record, verify, restore config
 chain_before=$(dsh-root 'if [ -f /data/adb/dsh-ksu-bridge/config/audit-chain ]; then cat /data/adb/dsh-ksu-bridge/config/audit-chain; else echo ABSENT; fi' 2>/dev/null)
 dsh-root 'mkdir -p /data/adb/dsh-ksu-bridge/config; printf "1\n" > /data/adb/dsh-ksu-bridge/config/audit-chain; chmod 600 /data/adb/dsh-ksu-bridge/config/audit-chain' >/dev/null 2>&1
 dsh-root 'echo live-audit-chain-check' >/dev/null 2>&1
@@ -167,16 +215,23 @@ else
   dsh-root "printf '%s\\n' '$chain_before' > /data/adb/dsh-ksu-bridge/config/audit-chain; chmod 600 /data/adb/dsh-ksu-bridge/config/audit-chain" >/dev/null 2>&1
 fi
 
-# 8) optional chroot root command allowlist
+# 9) optional chroot root command allowlist
 allow_before=$(dsh-root 'if [ -f /data/adb/dsh-ksu-bridge/config/chroot-root-allow ]; then cat /data/adb/dsh-ksu-bridge/config/chroot-root-allow; else echo ABSENT; fi' 2>/dev/null)
 dsh-root 'mkdir -p /data/adb/dsh-ksu-bridge/config; printf "dpkg \n" > /data/adb/dsh-ksu-bridge/config/chroot-root-allow; chmod 600 /data/adb/dsh-ksu-bridge/config/chroot-root-allow' >/dev/null 2>&1
 allow_deny=$(DSH_CHROOT_TIMEOUT=30 dsh-chroot --root 'id' 2>&1); allow_deny_rc=$?
 allow_ok=$(DSH_CHROOT_TIMEOUT=30 dsh-chroot --root 'dpkg --version' 2>&1); allow_ok_rc=$?
+allow_pad_cmd=$(printf 'dpkg '; head -c 4100 /dev/zero | tr '\0' 'a'; printf '; id')
+allow_pad=$(DSH_CHROOT_TIMEOUT=30 dsh-chroot --root "$allow_pad_cmd" 2>&1); allow_pad_rc=$?
 if [ "$allow_deny_rc" -eq 126 ] && echo "$allow_deny" | grep -q '不在允许列表' &&
    [ "$allow_ok_rc" -eq 0 ] && echo "$allow_ok" | grep -q 'dpkg'; then
   pass "chroot-root allowlist rejects id and allows dpkg"
 else
   fail "chroot-root allowlist deny_rc=$allow_deny_rc ok_rc=$allow_ok_rc deny=$allow_deny ok=$allow_ok"
+fi
+if [ "$allow_pad_rc" -eq 126 ] && echo "$allow_pad" | grep -q '超过白名单允许的 4096 字节'; then
+  pass "chroot-root allowlist rejects >4096-byte padded command"
+else
+  fail "chroot-root allowlist padded rc=$allow_pad_rc out=$allow_pad"
 fi
 if [ "$allow_before" = "ABSENT" ]; then
   dsh-root 'rm -f /data/adb/dsh-ksu-bridge/config/chroot-root-allow' >/dev/null 2>&1
@@ -184,7 +239,7 @@ else
   dsh-root "printf '%s\\n' '$allow_before' > /data/adb/dsh-ksu-bridge/config/chroot-root-allow; chmod 600 /data/adb/dsh-ksu-bridge/config/chroot-root-allow" >/dev/null 2>&1
 fi
 
-# 9) security self-check result and event wake state
+# 10) security self-check result and event wake state
 sec=$(dsh-root 'sed -n "s/^ok=//p" /data/adb/dsh-ksu-bridge/security.state 2>/dev/null' 2>/dev/null)
 [ "$sec" = "1" ] && pass "security self-check ok" || fail "security self-check is ${sec:-missing}"
 wake_mode=$(dsh-root 'sed -n "s/^mode=//p" /data/adb/dsh-ksu-bridge/worker.state 2>/dev/null' 2>/dev/null)
@@ -202,7 +257,116 @@ else
   fail "cannot find watchdog/worker pids for cgroup check"
 fi
 
-# 10) optional restart recovery (kills the worker; watchdog must restart it)
+# 11) file transactions: replace / rollback / conflict / delete / stage / unstage
+txn_stamp="$(date +%s)-$$"
+txn_target="/data/local/tmp/dsh-txn-live-$txn_stamp"
+txn_stage="/data/local/tmp/dsh-stage-live-$txn_stamp"
+TXN_TARGETS="$txn_target $txn_stage"
+printf 'after\n' > "$TMP/txn-after"
+printf 'stage-after\n' > "$TMP/stage-after"
+: > "$TMP/empty-payload"
+
+if dsh-root "printf 'before\\n' > '$txn_target' && chmod 640 '$txn_target'" >/dev/null 2>&1; then
+  replace_out=$(dsh-apply replace "$txn_target" --from "$TMP/txn-after" 2>"$TMP/txn-replace.err")
+  replace_rc=$?
+  txid=$(printf '%s\n' "$replace_out" | sed -n 's/^txid=//p' | head -n 1)
+  content=$(dsh-root "cat '$txn_target'" 2>/dev/null)
+  mode=$(dsh-root "stat -c %a '$txn_target'" 2>/dev/null)
+  if [ "$replace_rc" -eq 0 ] && [ -n "$txid" ] && [ "$content" = "after" ] && [ "$mode" = "640" ]; then
+    pass "txn replace keeps content/metadata (txid=$txid)"
+  else
+    fail "txn replace rc=$replace_rc txid=${txid:-none} content=${content:-none} mode=${mode:-none} err=$(cat "$TMP/txn-replace.err")"
+  fi
+
+  if [ -n "$txid" ]; then
+    rollback_rc=0
+    dsh-apply rollback "$txid" >/dev/null 2>"$TMP/txn-rollback.err" || rollback_rc=$?
+    content=$(dsh-root "cat '$txn_target'" 2>/dev/null)
+    mode=$(dsh-root "stat -c %a '$txn_target'" 2>/dev/null)
+    if [ "$rollback_rc" -eq 0 ] && [ "$content" = "before" ] && [ "$mode" = "640" ]; then
+      pass "txn rollback restores original content/metadata"
+    else
+      fail "txn rollback rc=$rollback_rc content=${content:-none} mode=${mode:-none} err=$(cat "$TMP/txn-rollback.err")"
+    fi
+  else
+    fail "txn rollback skipped: replace produced no txid"
+  fi
+
+  replace2_out=$(dsh-apply replace "$txn_target" --from "$TMP/txn-after" 2>"$TMP/txn-replace2.err")
+  replace2_rc=$?
+  txid2=$(printf '%s\n' "$replace2_out" | sed -n 's/^txid=//p' | head -n 1)
+  if [ "$replace2_rc" -eq 0 ] && [ -n "$txid2" ]; then
+    dsh-root "printf 'changed\\n' > '$txn_target'" >/dev/null 2>&1
+    conflict_out=$(dsh-apply rollback "$txid2" 2>&1)
+    conflict_rc=$?
+    content=$(dsh-root "cat '$txn_target'" 2>/dev/null)
+    if [ "$conflict_rc" -ne 0 ] && echo "$conflict_out" | grep -q 'changed since transaction' &&
+       [ "$content" = "changed" ]; then
+      pass "txn rollback refuses target changed after commit"
+    else
+      fail "txn conflict check rc=$conflict_rc content=${content:-none} out=$conflict_out"
+    fi
+  else
+    fail "txn conflict setup failed rc=$replace2_rc err=$(cat "$TMP/txn-replace2.err")"
+  fi
+
+  dsh-root "printf 'delete-me\\n' > '$txn_target' && chmod 644 '$txn_target'" >/dev/null 2>&1
+  delete_out=$(dsh-apply delete "$txn_target" 2>"$TMP/txn-delete.err")
+  delete_rc=$?
+  delete_txid=$(printf '%s\n' "$delete_out" | sed -n 's/^txid=//p' | head -n 1)
+  exists_after=$(dsh-root "test -e '$txn_target' && echo yes || echo no" 2>/dev/null)
+  if [ "$delete_rc" -eq 0 ] && [ -n "$delete_txid" ] && [ "$exists_after" = "no" ]; then
+    del_rollback_rc=0
+    dsh-apply rollback "$delete_txid" >/dev/null 2>"$TMP/txn-del-rollback.err" || del_rollback_rc=$?
+    content=$(dsh-root "cat '$txn_target'" 2>/dev/null)
+    if [ "$del_rollback_rc" -eq 0 ] && [ "$content" = "delete-me" ]; then
+      pass "txn delete rollback restores file"
+    else
+      fail "txn delete rollback rc=$del_rollback_rc content=${content:-none} err=$(cat "$TMP/txn-del-rollback.err")"
+    fi
+  else
+    fail "txn delete rc=$delete_rc txid=${delete_txid:-none} exists=${exists_after:-none} err=$(cat "$TMP/txn-delete.err")"
+  fi
+
+  empty_out=$(dsh-apply replace "$txn_target" --from "$TMP/empty-payload" 2>&1)
+  empty_rc=$?
+  if [ "$empty_rc" -ne 0 ] && echo "$empty_out" | grep -q 'empty payload'; then
+    pass "txn empty payload rejected"
+  else
+    fail "txn empty payload rc=$empty_rc out=$empty_out"
+  fi
+else
+  fail "txn setup failed: cannot create $txn_target"
+fi
+
+if dsh-root "printf 'stage-before\\n' > '$txn_stage'" >/dev/null 2>&1; then
+  TXN_STAGE_TARGET="$txn_stage"
+  stage_rc=0
+  dsh-apply stage "$txn_stage" --from "$TMP/stage-after" >/dev/null 2>"$TMP/txn-stage.err" || stage_rc=$?
+  manifest_has=$(dsh-root "grep -F -x -q '$txn_stage' /data/adb/dsh-ksu-bridge/overlay/manifest && echo yes || echo no" 2>/dev/null)
+  staged_content=$(dsh-root "cat '/data/adb/dsh-ksu-bridge/overlay/files$txn_stage'" 2>/dev/null)
+  target_content=$(dsh-root "cat '$txn_stage'" 2>/dev/null)
+  if [ "$stage_rc" -eq 0 ] && [ "$manifest_has" = "yes" ] &&
+     [ "$staged_content" = "stage-after" ] && [ "$target_content" = "stage-before" ]; then
+    pass "txn stage records overlay without touching live target"
+  else
+    fail "txn stage rc=$stage_rc manifest=$manifest_has staged=${staged_content:-none} target=${target_content:-none} err=$(cat "$TMP/txn-stage.err")"
+  fi
+  unstage_rc=0
+  dsh-apply unstage "$txn_stage" >/dev/null 2>"$TMP/txn-unstage.err" || unstage_rc=$?
+  manifest_has=$(dsh-root "grep -F -x -q '$txn_stage' /data/adb/dsh-ksu-bridge/overlay/manifest && echo yes || echo no" 2>/dev/null)
+  staged_exists=$(dsh-root "test -e '/data/adb/dsh-ksu-bridge/overlay/files$txn_stage' && echo yes || echo no" 2>/dev/null)
+  if [ "$unstage_rc" -eq 0 ] && [ "$manifest_has" = "no" ] && [ "$staged_exists" = "no" ]; then
+    pass "txn unstage removes manifest entry and staged file"
+    TXN_STAGE_TARGET=""
+  else
+    fail "txn unstage rc=$unstage_rc manifest=$manifest_has staged_exists=$staged_exists err=$(cat "$TMP/txn-unstage.err")"
+  fi
+else
+  fail "txn stage setup failed: cannot create $txn_stage"
+fi
+
+# 12) optional restart recovery (kills the worker; watchdog must restart it)
 if [ "${DSH_DEVICE_TEST_RESTART:-0}" = "1" ]; then
   old_pid=$(dsh-root "ps -A -o PID,ARGS | awk '\$2==\"sh\" && \$3==\"/data/adb/modules/dsh-ksu-bridge/dsh-rootd.sh\" {print \$1; exit}'" 2>/dev/null)
   cat > "$TMP/restart.sh" <<'EOS'
@@ -217,7 +381,7 @@ if ! ps -A -o ARGS | grep -q '[w]atchdog.sh'; then
 fi
 EOS
   b64=$(base64 -w0 "$TMP/restart.sh")
-  dsh-root "echo $b64 | /data/adb/ksu/bin/busybox base64 -d > /data/local/tmp/dsh-live-restart.sh; chmod 755 /data/local/tmp/dsh-live-restart.sh; setsid /system/bin/sh /data/local/tmp/dsh-live-restart.sh </dev/null >/dev/null 2>&1 & sleep 1; echo scheduled" >/dev/null 2>&1 || true
+  dsh-root "echo $b64 | /data/adb/dsh-ksu-bridge/busybox base64 -d > /data/local/tmp/dsh-live-restart.sh; chmod 755 /data/local/tmp/dsh-live-restart.sh; setsid /system/bin/sh /data/local/tmp/dsh-live-restart.sh </dev/null >/dev/null 2>&1 & sleep 1; echo scheduled" >/dev/null 2>&1 || true
   back=0
   i=0
   while [ "$i" -lt 40 ]; do

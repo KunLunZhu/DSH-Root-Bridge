@@ -5,7 +5,6 @@
 # concurrently. queue/ and queue-chroot/ only set priority. See DEVELOPMENT.md.
 
 PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin
-BB=/data/adb/ksu/bin/busybox
 STATEDIR=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
 if [ -n "${DSH_ROOT_MODDIR:-}" ]; then
   MODDIR=$DSH_ROOT_MODDIR
@@ -15,18 +14,7 @@ else
     *) MODDIR=/data/adb/modules/dsh-ksu-bridge ;;
   esac
 fi
-PKG=io.github.ccch1mneyyy.dsh_app
-APPDIR=${DSH_ROOT_APPDIR:-/data/user/0/$PKG/files/runtime/dev-view}
-ROOTFS=${DSH_ROOT_ROOTFS:-/data/user/0/$PKG/files/runtime/rootfs}
 CHAN_NAME=${DSH_ROOT_CHANNEL_NAME:-.dsh-root.v3}
-CHAN="$APPDIR/$CHAN_NAME"
-QUEUE_ROOT="$CHAN/queue"
-QUEUE_CHROOT="$CHAN/queue-chroot"
-RUNNING="$CHAN/running"
-DONE="$CHAN/done"
-CHROOT_READY="$CHAN/chroot-ready"
-CHROOT_ROOT_READY="$CHAN/chroot-root-ready"
-ACCEL_MARKER="$CHAN/accel"
 ACCEL_STAMP="$STATEDIR/accel-install.stamp"
 MAINT_STAMP="$STATEDIR/maintenance.stamp"
 WORKER_STATE="$STATEDIR/worker.state"
@@ -86,7 +74,7 @@ fi
 
 # Sourceable worker libraries; the entry script remains the only process that
 # starts and owns the single worker.
-for wl_lib in worker-core worker-sync worker-job; do
+for wl_lib in paths worker-core worker-sync worker-job; do
   if [ ! -r "$MODDIR/lib/$wl_lib.sh" ]; then
     echo "dsh-rootd: missing library: $MODDIR/lib/$wl_lib.sh" >&2
     exit 1
@@ -112,6 +100,36 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 close_lock_fds supervisor
+
+# Resolve DSH Go app data and busybox paths. The package name is not hardcoded:
+# a unique /data/user/0/*/files/runtime candidate is used automatically, and
+# config/app-package, config/app-data-dir, config/dev-view-dir and
+# config/rootfs-dir override detection when needed.
+paths_wait_logged=0
+while ! dsh_runtime_paths; do
+  if [ "$paths_wait_logged" -eq 0 ]; then
+    log_msg "waiting for DSH Go app data: ${DSH_APP_DATA_ERROR:-configure config/app-package or config/app-data-dir}"
+    paths_wait_logged=1
+  fi
+  sleep 2
+done
+APPDIR=$DSH_APPDIR
+ROOTFS=$DSH_ROOTFS
+CHAN="$APPDIR/$CHAN_NAME"
+QUEUE_ROOT="$CHAN/queue"
+QUEUE_CHROOT="$CHAN/queue-chroot"
+RUNNING="$CHAN/running"
+DONE="$CHAN/done"
+CHROOT_READY="$CHAN/chroot-ready"
+CHROOT_ROOT_READY="$CHAN/chroot-root-ready"
+ACCEL_MARKER="$CHAN/accel"
+BB=$(dsh_busybox_path 2>/dev/null) || BB=""
+if [ -z "$BB" ]; then
+  log_msg "busybox not found; chroot helpers may be unavailable (set $STATEDIR/config/busybox)"
+else
+  dsh_state_link "$STATEDIR/busybox" "$BB"
+fi
+
 setup_channel
 install_clients 1
 install_prompt_plugin 1
@@ -132,7 +150,8 @@ last_maint=$SECONDS
 log_msg "worker wake mode=$WAKE_MODE interval=${MAINT_INTERVAL}s"
 jobs_since_done_clean=0
 while true; do
-  if [ ! -d "$CHAN" ]; then
+  if ! channel_layout_ok; then
+    log_msg "channel layout missing; repairing"
     setup_channel
     start_wake_helpers
   fi

@@ -4,27 +4,7 @@ on:
   push:
     branches:
       - main
-    paths:
-      - 'webroot/**'
-      - 'client/**'
-      - 'bin/**'
-      - 'lib/**'
-      - 'scripts/**'
-      - 'tests/**'
-      - 'chroot-run.sh'
-      - 'dsh-rootd.sh'
-      - '.github/workflows/webui-tests.yml'
   pull_request:
-    paths:
-      - 'webroot/**'
-      - 'client/**'
-      - 'bin/**'
-      - 'lib/**'
-      - 'scripts/**'
-      - 'tests/**'
-      - 'chroot-run.sh'
-      - 'dsh-rootd.sh'
-      - '.github/workflows/webui-tests.yml'
   workflow_dispatch:
 
 permissions:
@@ -40,10 +20,14 @@ jobs:
           node-version: '20'
       - name: Install shell test tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mksh shellcheck
+      - name: Check WebUI script syntax
+        run: node --check webroot/app.js
       - name: Run shell syntax and lint test
         run: node tests/shell-syntax.test.js
       - name: Run worker unit test (mksh)
         run: node tests/worker-units.test.js
+      - name: Run path compatibility test
+        run: node tests/path-discovery.test.js
       - name: Run version consistency test
         run: node tests/version-consistency.test.js
       - name: Run WebUI persistent-shell regression test

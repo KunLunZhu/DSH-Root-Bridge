@@ -21,6 +21,9 @@ const sourceFiles = [
   'lib/worker-job.sh',
 ].map((file) => fs.readFileSync(path.join(repoRoot, file), 'utf8')).join('\n');
 
+assert.ok(!sourceFiles.includes('exec 3>&- 2>/dev/null'),
+  'worker sources must not redirect subsequent job stderr to /dev/null');
+
 function fn(name) {
   const match = sourceFiles.match(new RegExp(name + '\\(\\) \\{[\\s\\S]*?\\n\\}'));
   assert.ok(match, name + ' missing from worker sources');
@@ -51,7 +54,7 @@ try {
     ]) fs.mkdirSync(dir, { recursive: true });
 
     const modFiles = [
-      'module.prop', 'dsh-rootd.sh', 'lib/worker-core.sh', 'lib/worker-sync.sh',
+      'module.prop', 'dsh-rootd.sh', 'lib/paths.sh', 'lib/worker-core.sh', 'lib/worker-sync.sh',
       'lib/worker-job.sh', 'share/root-bridge-prompt.js', 'client/lib.sh',
       'client/accel.sh', 'client/accel-policy', 'client/dsh-accel-shim',
       'client/dsh-root', 'client/dsh-apply', 'client/dsh-chroot', 'client/dsh-run',
@@ -203,6 +206,14 @@ try {
     const semicolonJob = path.join(root, 'semicolon-job');
     fs.mkdirSync(semicolonJob);
     fs.writeFileSync(path.join(semicolonJob, 'script'), 'apt-get update; rm -rf /\n');
+    const exactLimitJob = path.join(root, 'exact-limit-job');
+    fs.mkdirSync(exactLimitJob);
+    fs.writeFileSync(path.join(exactLimitJob, 'script'),
+      'apt-get ' + 'x'.repeat(4096 - 'apt-get '.length - 1) + '\n');
+    const paddedJob = path.join(root, 'padded-job');
+    fs.mkdirSync(paddedJob);
+    fs.writeFileSync(path.join(paddedJob, 'script'),
+      'apt-get ' + 'a'.repeat(4100) + '; id\n');
     const otherJob = path.join(root, 'other-job');
     fs.mkdirSync(otherJob);
     fs.writeFileSync(path.join(otherJob, 'script'), 'echo hi\n');
@@ -235,6 +246,8 @@ try {
       'chroot_root_allowed ' + JSON.stringify(croot) + ' && echo "allow_default=yes"',
       'printf "apt-get \\n" > "$STATEDIR/config/chroot-root-allow"',
       'chroot_root_allowed ' + JSON.stringify(croot) + ' && echo "allow_prefix=yes" || echo "allow_prefix=no"',
+      'chroot_root_allowed ' + JSON.stringify(exactLimitJob) + ' && echo "allow_exact=yes" || echo "allow_exact=no"',
+      'chroot_root_allowed ' + JSON.stringify(paddedJob) + ' && echo "allow_pad=yes" || echo "allow_pad=no err=$CHROOT_ROOT_ALLOW_ERROR"',
       'chroot_root_allowed ' + JSON.stringify(semicolonJob) + ' && echo "semicolon=yes" || echo "semicolon=no"',
       'chroot_root_allowed ' + JSON.stringify(otherJob) + ' && echo "other=yes" || echo "other=no"',
       'printf "# only a comment\\n" > "$STATEDIR/config/chroot-root-allow"',
@@ -251,12 +264,44 @@ try {
     assert.match(out, /^badkind=no$/m);
     assert.match(out, /^allow_default=yes$/m);
     assert.match(out, /^allow_prefix=yes$/m);
+    assert.match(out, /^allow_exact=yes$/m);
+    assert.match(out, /^allow_pad=no err=.*超过白名单允许的 4096 字节$/m);
     assert.match(out, /^semicolon=no$/m);
     assert.match(out, /^other=no$/m);
     assert.match(out, /^empty_allow=yes$/m);
   }
 
-  // 3) watchdog recreates a vanished state directory and starts the worker again.
+  // 3) channel_layout_ok requires every queue subdirectory.
+  {
+    const root = path.join(tmpRoot, 'layout');
+    const chan = path.join(root, 'chan');
+    const qRoot = path.join(chan, 'queue');
+    const qChroot = path.join(chan, 'queue-chroot');
+    const running = path.join(chan, 'running');
+    const done = path.join(chan, 'done');
+    for (const dir of [qRoot, qChroot, running, done]) fs.mkdirSync(dir, { recursive: true });
+    const script = path.join(root, 'run.sh');
+    fs.writeFileSync(script, [
+      `CHAN=${JSON.stringify(chan)}`,
+      `QUEUE_ROOT=${JSON.stringify(qRoot)}`,
+      `QUEUE_CHROOT=${JSON.stringify(qChroot)}`,
+      `RUNNING=${JSON.stringify(running)}`,
+      `DONE=${JSON.stringify(done)}`,
+      fn('channel_layout_ok'),
+      'channel_layout_ok && echo "layout_full=yes" || echo "layout_full=no"',
+      `rmdir ${JSON.stringify(qChroot)}`,
+      'channel_layout_ok && echo "layout_missing=yes" || echo "layout_missing=no"',
+      `mkdir ${JSON.stringify(qChroot)}`,
+      'channel_layout_ok && echo "layout_restored=yes" || echo "layout_restored=no"',
+      '',
+    ].join('\n'));
+    const out = runFile(script);
+    assert.match(out, /^layout_full=yes$/m);
+    assert.match(out, /^layout_missing=no$/m);
+    assert.match(out, /^layout_restored=yes$/m);
+  }
+
+  // 4) watchdog recreates a vanished state directory and starts the worker again.
   {
     const root = path.join(tmpRoot, 'watchdog');
     const mod = path.join(root, 'mod');
@@ -264,6 +309,8 @@ try {
     const state = path.join(root, 'state');
     for (const dir of [mod, bin]) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(mod, 'watchdog.sh'), fs.readFileSync(path.join(repoRoot, 'watchdog.sh')));
+    fs.mkdirSync(path.join(mod, 'lib'), { recursive: true });
+    fs.copyFileSync(path.join(repoRoot, 'lib', 'paths.sh'), path.join(mod, 'lib', 'paths.sh'));
     fs.writeFileSync(path.join(mod, 'dsh-rootd.sh'), [
       '#!/bin/sh',
       'printf "worker\\n" >> "$DSH_ROOT_STATEDIR/fake-worker.log"',

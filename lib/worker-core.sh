@@ -144,7 +144,7 @@ stop_wake_helpers() {
   fi
   WAKE_HELPER_PID=""
   WAKE_MODE=poll
-  exec 3>&- 2>/dev/null
+  { exec 3>&-; } 2>/dev/null
   rm -f "$WAKE_FIFO" 2>/dev/null
   return 0
 }
@@ -160,7 +160,7 @@ start_wake_helpers() {
   chmod 0600 "$WAKE_FIFO" 2>/dev/null
   (
     close_lock_fds all
-    exec 3>&- 2>/dev/null
+    { exec 3>&-; } 2>/dev/null
     exec >/dev/null 2>&1
     export DSH_WAKE_FIFO="$WAKE_FIFO"
     export DSH_WAKE_Q1="$QUEUE_ROOT:mnyd"

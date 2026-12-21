@@ -37,8 +37,7 @@ for arg in "$@"; do
 done
 
 if [ -z "$CHAN" ]; then
-  APPDIR=${DSH_ROOT_APPDIR:-/data/user/0/io.github.ccch1mneyyy.dsh_app/files/runtime/dev-view}
-  CHAN="$APPDIR/${DSH_ROOT_CHANNEL_NAME:-.dsh-root.v3}"
+  CHAN="$STATE/channel"
 fi
 DONE="$CHAN/done"
 

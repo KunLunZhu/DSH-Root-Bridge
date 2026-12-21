@@ -1,6 +1,6 @@
 #!/system/bin/sh
 if command -v ui_print >/dev/null 2>&1; then
-  ui_print "DSH Root Bridge v3.14.0: installing"
+  ui_print "DSH Root Bridge v3.15.0: installing"
 fi
 
 if command -v set_perm >/dev/null 2>&1; then
@@ -25,6 +25,7 @@ if command -v set_perm >/dev/null 2>&1; then
   set_perm "$MODPATH/lib/worker-core.sh" 0 0 0644
   set_perm "$MODPATH/lib/worker-sync.sh" 0 0 0644
   set_perm "$MODPATH/lib/worker-job.sh" 0 0 0644
+  set_perm "$MODPATH/lib/paths.sh" 0 0 0644
   set_perm "$MODPATH/chroot-run.sh" 0 0 0755
   set_perm "$MODPATH/accel-install.sh" 0 0 0755
   set_perm "$MODPATH/fix-fake-links.sh" 0 0 0755

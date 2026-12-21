@@ -37,7 +37,7 @@ WebUI 的 shell 命令遵守以下规则：
   `watchdog.sh` 启动时若发现自己在 `/apps/` cgroup，会把 supervisor（`$PPID`）和自己写进
   `/sys/fs/cgroup/cgroup.procs`，之后 worker 和 helper 继承 root cgroup；`device-live-check.sh`
   会检查 watchdog/worker 不在 `/apps/`。改动 service/worker 启动路径时别破坏这个迁移。
-- worker 逻辑已拆成 `lib/worker-core.sh`、`lib/worker-sync.sh`、`lib/worker-job.sh`，
+- worker 逻辑已拆成 `lib/worker-core.sh`、`lib/worker-sync.sh`、`lib/worker-job.sh`（路径探测在 `lib/paths.sh`），
   入口 `dsh-rootd.sh` 只负责初始化和主循环；这些库只定义函数，不允许自行启动第二个
   worker，打包时三个库必须一起带上（644）。
 - 不得增加第二个 worker，不得让 worker 并发处理两个 job，也不得绕过队列直接执行
@@ -160,8 +160,9 @@ WebUI 的 shell 命令遵守以下规则：
   可调），超限按无效任务拒绝。它防误操作和明显异常输入，不是沙箱。
 - **chroot root 模式**：默认保持原有行为；在 `config/chroot-root-allow` 写入非注释
   的命令前缀后，root 模式只执行单行、不含分号、管道、后台符号、反引号、
-  `$(`、重定向等 shell 控制符且前缀匹配的脚本。shell 白名单无法覆盖所有绕过方式，
-  只作为可选收紧开关。
+  `$(`、重定向等 shell 控制符且前缀匹配的脚本。启用白名单时，脚本文件必须先按
+  `stat` 大小检查，超过 4096 字节直接拒绝，**不能**只检查截断后的前缀（超过截断
+  长度的内容可夹带控制符）。shell 白名单无法覆盖所有绕过方式，只作为可选收紧开关。
 - **rootfs 自检**：`security_self_check` 在启动和完整维护时检查客户端脚本（root:root
   755）、lib（root:root 644）、加速 shim（App UID 755）、prompt（App UID 644）的
   属主、权限和上下文，结果写入 `security.state`；只检查模块管理的文件，不遍历整个
@@ -172,7 +173,30 @@ WebUI 的 shell 命令遵守以下规则：
 - **其他**：模块脚本不联网；WebUI 通过 SukiSU root shell 执行；Chroot 使用私有挂载
   命名空间，但不挂宿主 `/proc`、`/sys`；启动保护只覆盖模块能运行的情况，系统起不来
   仍需救砖。WebUI 的清理、回滚、重启后台、取消任务等破坏性操作保留二次确认；
-  assistant 侧 root 命令仍保持自动执行，避免破坏日常使用流程。
+  智能体侧 root 命令仍保持自动执行，避免破坏日常使用流程。
+
+## 路径兼容与自动探测
+
+- 不要在脚本或 WebUI 里写死 `io.github.ccch1mneyyy.dsh_app`、`/data/user/0/...`、
+  `profiles/web` 或 `/data/adb/ksu/bin/busybox`。统一走 `lib/paths.sh`：
+  - DSH Go 应用目录：`DSH_ROOT_APP_DATA` > `config/app-data-dir` >
+    `config/app-package` > 自动扫描 `/data/user/0/*/files/runtime`（要求同时有
+    `rootfs` 和 `dev-view`，且只有一个候选）。多个候选时必须配置，不能随便挑一个。
+  - dev-view：`DSH_ROOT_APPDIR` > `config/dev-view-dir` > 应用目录推导。
+  - rootfs：`DSH_ROOT_ROOTFS` > `config/rootfs-dir` > 应用目录推导。
+  - busybox：`DSH_ROOT_BUSYBOX` > `config/busybox` > 常见 root 管理器路径 >
+    `command -v busybox`。
+- worker 启动时解析路径；找不到候选时每 2 秒重试并写一条日志，不静默空转。
+  service/watchdog/action/chroot-run/uninstall 都从 `lib/paths.sh` 取 busybox 或路径。
+- 状态目录提供稳定符号链接：`channel`、`rootfs`、`busybox`。WebUI 和
+  `bin/dsh-done-clean` 使用这些别名，不依赖包名或具体安装路径；worker 每次
+  `setup_channel` 和 service/watchdog 启动时刷新。`uninstall.sh` 先读别名再回退
+  自动探测，探测不到时跳过 rootfs/通道清理，不能误删 `/root` 等宿主路径。
+- 系统提示词插件安装到所有存在的 `$ROOTFS/root/.dsh/profiles/*/cordis.patch.yml`；
+  profile 目录和已有 `cordis.patch.yml` 的 mtime 都纳入 `maintenance_signature()`，
+  新建 profile 或新建/修改 profile 配置都会触发完整维护。
+- 新增 profile 或路径变化后，能自动处理就自动处理；需要手动覆盖时只改
+  `STATEDIR/config/` 下的文件，不改脚本。
 
 ## 界面文案约定（v3.14.0）
 
@@ -222,6 +246,7 @@ WebUI 的 shell 命令遵守以下规则：
 node scripts/check-version.js
 node tests/shell-syntax.test.js
 node tests/worker-units.test.js
+node tests/path-discovery.test.js
 node tests/version-consistency.test.js
 node tests/webui-persistent-shell.test.js
 node tests/webui-log-render.test.js
@@ -268,15 +293,16 @@ sh /path/to/tests/device-idle-check.sh 60
 - 启动保护的确认、超时、中断、迟到确认、历史记录、计数、旧停用清单清理（`boot-guard.test.js`）
 - worker.log 阈值、非法配置回退、动态调整和留一份旧日志（`worker-log-rotate.test.js`）
 - 事件唤醒 helper 启停、加速入口按条件安装、主循环不再 0.1 秒轮询（`worker-idle-wake.test.js`）
-- 维护签名快路径、rootfs 指纹、job 输入校验/大小限制、队列优先级、chroot root 白名单（`worker-units.test.js`，mksh）
+- 维护签名快路径、rootfs 指纹、job 输入校验/大小限制、队列优先级、chroot root 白名单（含 4096 字节边界；`worker-units.test.js`，mksh）
+- DSH Go 应用目录/busybox 探测、配置和环境变量覆盖、状态路径别名、多 profile 提示词注入（`path-discovery.test.js`）
 - 审计 hash 链、校验命令、篡改或状态锚点不一致检测（`audit-chain.test.js`）
 - 版本号在所有运行时/文档位置一致及 `set-version.js`（`version-consistency.test.js`）
 - mksh/bash 语法与 shellcheck 错误级检查（`shell-syntax.test.js`）
 - watchdog 状态目录自愈（`worker-units.test.js`）、审计链校验按钮的禁用/启用分支（`webui-persistent-shell.test.js`）
 - 状态页取消命令、维护页启动保护详情/清理命令
 
-CI 工作流 `.github/workflows/webui-tests.yml` 会在改动 `webroot/`、`client/`、
-`bin/`、`lib/`、`scripts/` 或 `tests/` 时自动安装 mksh/shellcheck 并运行上述测试。
+CI 工作流 `.github/workflows/webui-tests.yml` 在每次 push（main）和 PR 时都会
+自动安装 mksh/shellcheck 并运行上述测试，不再按路径过滤，避免漏掉生命周期脚本。
 发布涉及 WebUI 的版本前，必须本地跑通。
 
 命令/子命令的自动调度规则只维护在 `client/accel-policy`；新增命令时改这一张表，
@@ -295,7 +321,7 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] 日志页默认显示上次选择的审计/异常标签，切到另一标签不用上下找卡片；设置页「常用 / 外观 / 日志与保留」三个标签能切换并记住选择；底部导航不覆盖页面内容；状态页常见内容尽量一屏显示
 - [ ] 状态卡：uid=0、SELinux 上下文、worker / supervisor、通道目录、超时
 - [ ] 「重启通道」二次确认后 worker 恢复运行
-- [ ] 「测试 Root 通道」显示 `uid=0(root)` 和 `u:r:ksu:s0`
+- [ ] 「测试 Root 通道」显示 `uid=0(root)`（上下文随 root 管理器；SukiSU 通常是 `u:r:ksu:s0`）
 - [ ] 测试结果可以复制
 - [ ] 状态读取失败时显示“未知/过期”，不会保留绿色状态
 - [ ] 超时保存、异常日志开关、清空日志（页面内二次确认）
@@ -335,7 +361,8 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] 卸载模块后 `.dsh-root.v3` 通道目录被清理，`transactions/` 仍保留
 - [ ] 空闲时 worker 不再 0.1 秒轮询、CPU 接近 0，提交 root / chroot 任务能立即唤醒；`inotifyd` 退出或不可用时能重启监听或退回每秒轮询
 - [ ] 运行 `tests/device-idle-check.sh 60`：唤醒方式为 `event`，单核占比低于 0.2%，维护没有频繁起子进程
-- [ ] 运行 `tests/device-live-check.sh`（可选加 `DSH_DEVICE_TEST_RESTART=1`），单 worker、超时、取消、chroot/proot、job 输入限制、审计链校验、chroot root 白名单、安全自检、worker/watchdog 不在 App cgroup、重启恢复全部通过
+- [ ] 运行 `tests/device-live-check.sh`（可选加 `DSH_DEVICE_TEST_RESTART=1`），单 worker、超时、取消、chroot/proot、job 输入限制、审计链校验、chroot root 白名单（含超长命令）、文件事务 replace/rollback/delete/stage/unstage、安全自检、worker/watchdog 不在 App cgroup、重启恢复全部通过
+- [ ] 手工验证路径兼容：状态目录的 `channel`/`rootfs`/`busybox` 别名指向正确；删除空的 `queue-chroot` 后提交一个 root 任务，目录能自动重建；新增一个带 `cordis.patch.yml` 的 profile 后，完整维护（或重启 worker）会给它补上提示词插件
 - [ ] 浅色和深色主题都实际打开看一遍：顶部标题、状态条、底部导航与背景协调，文字/状态色/心跳线清晰
 - [ ] 状态页显示事件唤醒 / 维护间隔 / 上次维护时间 / 安全自检正常；设置页可开关「审计日志防篡改链」，开启后 `dsh-audit verify` 通过，改一行日志会报错
 - [ ] job 输入校验和大小限制生效（符号链接脚本、超大脚本被拒绝并写清原因）；`chroot-root-allow` 配置后不匹配的 root chroot 命令被拒绝
@@ -355,6 +382,7 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] `node --check webroot/app.js`
 - [ ] `node tests/shell-syntax.test.js`（mksh/bash/shellcheck）
 - [ ] `node tests/worker-units.test.js`
+- [ ] `node tests/path-discovery.test.js`
 - [ ] `node tests/version-consistency.test.js`
 - [ ] `node scripts/check-version.js`
 - [ ] `node tests/webui-persistent-shell.test.js`
@@ -370,7 +398,7 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] `node tests/worker-idle-wake.test.js`
 - [ ] `mksh -n` / `bash -n` 全部脚本（`tests/shell-syntax.test.js` 会自动做）
 - [ ] 按上一版相同的文件列表打包 zip，校验 zip 完整性
-- [ ] 新增的 `lib/worker-core.sh`、`lib/worker-sync.sh`、`lib/worker-job.sh`（644）和 `chroot-run.sh`、`accel-install.sh`、`fix-fake-links.sh`、`bin/`、`client/` 文件都已包含在 zip 中
+- [ ] 新增的 `lib/paths.sh`、`lib/worker-core.sh`、`lib/worker-sync.sh`、`lib/worker-job.sh`（644）和 `chroot-run.sh`、`accel-install.sh`、`fix-fake-links.sh`、`bin/`、`client/` 文件都已包含在 zip 中
 - [ ] 发布前安装到手机完成真机验收
 - [ ] 提交、打 tag、推送，创建 GitHub Release 并上传 zip
 - [ ] 验证 Release 资产 SHA-256、远端 `update.json` 和 purge 工作流

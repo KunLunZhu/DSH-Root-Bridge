@@ -8,14 +8,27 @@ case "$0" in
   *) MODDIR=/data/adb/modules/dsh-ksu-bridge ;;
 esac
 LOG="$STATEDIR/watchdog.log"
-BB=${DSH_ROOT_BUSYBOX:-/data/adb/ksu/bin/busybox}
+if [ -r "$MODDIR/lib/paths.sh" ]; then
+  . "$MODDIR/lib/paths.sh"
+fi
+BB=""
+if command -v dsh_busybox_path >/dev/null 2>&1; then
+  BB=$(dsh_busybox_path 2>/dev/null) || BB=""
+fi
+[ -n "$BB" ] || BB=${DSH_ROOT_BUSYBOX:-/data/adb/ksu/bin/busybox}
 SH_BIN=${DSH_ROOT_SH:-/system/bin/sh}
 SLEEP_SECONDS=${DSH_ROOT_WATCHDOG_SLEEP:-5}
+have_state_link=0
+if command -v dsh_state_link >/dev/null 2>&1; then
+  have_state_link=1
+fi
 
 mkdir -p "$STATEDIR" 2>/dev/null
 chmod 0700 "$STATEDIR" 2>/dev/null
 exec >> "$LOG" 2>&1
 echo "=== $(date '+%Y-%m-%d %H:%M:%S') watchdog start ==="
+[ "$have_state_link" = 1 ] && [ -n "$BB" ] && [ -x "$BB" ] && \
+  dsh_state_link "$STATEDIR/busybox" "$BB"
 
 move_to_root_cgroup() {
   # A watchdog started from the SukiSU WebUI/action shell inherits the manager
@@ -40,6 +53,10 @@ while true; do
   # a bad cleanup). Recreate it before flock so the worker can always start.
   mkdir -p "$STATEDIR" 2>/dev/null
   chmod 0700 "$STATEDIR" 2>/dev/null
+  if [ "$have_state_link" = 1 ] && [ -n "$BB" ] && [ -x "$BB" ] && \
+     [ ! -L "$STATEDIR/busybox" ]; then
+    dsh_state_link "$STATEDIR/busybox" "$BB"
+  fi
   if [ -x "$BB" ]; then
     "$BB" flock -n "$STATEDIR/worker.lock" "$SH_BIN" "$MODDIR/dsh-rootd.sh"
   else

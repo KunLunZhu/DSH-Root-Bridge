@@ -57,7 +57,7 @@ install_prompt_plugin() {
   chown "$APP_UID:$APP_UID" "$ppp_dir" 2>/dev/null
   chcon_rootfs_paths "$ppp_dir"
   if [ "$ppp_force" = "1" ] || [ ! -f "$ppp_file" ] || \
-     ! grep -F -q 'dsh-root-bridge:v3.14.0:prompt' "$ppp_file" 2>/dev/null; then
+     ! grep -F -q 'dsh-root-bridge:v3.15.0:prompt' "$ppp_file" 2>/dev/null; then
     cp "$ppp_src" "$ppp_file.new.$$" 2>/dev/null &&
       chmod 0644 "$ppp_file.new.$$" &&
       chown "$APP_UID:$APP_UID" "$ppp_file.new.$$" 2>/dev/null &&
@@ -66,29 +66,44 @@ install_prompt_plugin() {
   fi
   [ -f "$ppp_file" ] || return 0
 
-  ppp_patch="$ROOTFS/root/.dsh/profiles/web/cordis.patch.yml"
-  [ -f "$ppp_patch" ] || return 0
-  if grep -F -q 'dsh-root-bridge-prompt' "$ppp_patch" 2>/dev/null; then
-    return 0
-  fi
+  # Patch every existing profile, not only "web". A new profile changes the
+  # profiles directory mtime, which is part of maintenance_signature().
+  ppp_installed=0
+  for ppp_profile_dir in "$ROOTFS/root/.dsh/profiles"/*; do
+    [ -d "$ppp_profile_dir" ] || continue
+    ppp_profile=${ppp_profile_dir##*/}
+    [ -n "$ppp_profile" ] || continue
+    ppp_patch="$ppp_profile_dir/cordis.patch.yml"
+    [ -f "$ppp_patch" ] || continue
+    if grep -F -q 'dsh-root-bridge-prompt' "$ppp_patch" 2>/dev/null; then
+      continue
+    fi
 
-  mkdir -p "$STATEDIR/backups" 2>/dev/null
-  cp -p "$ppp_patch" "$STATEDIR/backups/cordis.patch.yml.before-root-bridge" 2>/dev/null
-  ppp_tmp="$ppp_patch.dsh-new.$$"
-  cp -p "$ppp_patch" "$ppp_tmp" 2>/dev/null || cp "$ppp_patch" "$ppp_tmp" 2>/dev/null || return 0
-  printf '\n# dsh-root-bridge:v3.6:begin\n- insert:\n    - id: dsh-root-bridge-prompt\n      name: /root/.dsh/root-bridge-prompt/index.js\n# dsh-root-bridge:v3.6:end\n' >> "$ppp_tmp" 2>/dev/null || {
-    rm -f "$ppp_tmp"
-    return 0
-  }
-  chown "$APP_UID:$APP_UID" "$ppp_tmp" 2>/dev/null
-  chmod 0644 "$ppp_tmp" 2>/dev/null
-  mv -f "$ppp_tmp" "$ppp_patch" 2>/dev/null || {
-    rm -f "$ppp_tmp"
-    return 0
-  }
-  chcon_rootfs_paths "$ppp_patch"
-  log_msg "prompt plugin installed"
+    mkdir -p "$STATEDIR/backups" 2>/dev/null
+    ppp_backup_name=$(printf '%s' "$ppp_profile" | tr -c 'A-Za-z0-9._-' '_')
+    cp -p "$ppp_patch" "$STATEDIR/backups/cordis.patch.yml.$ppp_backup_name.before-root-bridge" 2>/dev/null
+    ppp_tmp="$ppp_patch.dsh-new.$$"
+    cp -p "$ppp_patch" "$ppp_tmp" 2>/dev/null || cp "$ppp_patch" "$ppp_tmp" 2>/dev/null || continue
+    printf '\n# dsh-root-bridge:v3.6:begin\n- insert:\n    - id: dsh-root-bridge-prompt\n      name: /root/.dsh/root-bridge-prompt/index.js\n# dsh-root-bridge:v3.6:end\n' >> "$ppp_tmp" 2>/dev/null || {
+      rm -f "$ppp_tmp"
+      continue
+    }
+    chown "$APP_UID:$APP_UID" "$ppp_tmp" 2>/dev/null
+    chmod 0644 "$ppp_tmp" 2>/dev/null
+    mv -f "$ppp_tmp" "$ppp_patch" 2>/dev/null || {
+      rm -f "$ppp_tmp"
+      continue
+    }
+    chcon_rootfs_paths "$ppp_patch"
+    ppp_installed=1
+  done
+  [ "$ppp_installed" = 1 ] && log_msg "prompt plugin installed"
   return 0
+}
+
+channel_layout_ok() {
+  [ -d "$CHAN" ] && [ -d "$QUEUE_ROOT" ] && [ -d "$QUEUE_CHROOT" ] &&
+    [ -d "$RUNNING" ] && [ -d "$DONE" ]
 }
 
 remove_agents_note() {
@@ -137,6 +152,7 @@ setup_channel() {
   chown 0:0 "$RUNNING" "$DONE" 2>/dev/null
   chmod 0755 "$RUNNING" "$DONE" 2>/dev/null
   refresh_accel_channel
+  dsh_publish_state_aliases
 }
 
 detect_rootfs_context() {
@@ -466,9 +482,10 @@ maintain_chroot_ready() {
 
 maintenance_signature() {
   ms_out=$(stat -c '%n %d %i %s %Y' \
-    "$ROOTFS" "$ROOTFS/usr/bin/dpkg" \
+    "$ROOTFS" "$ROOTFS/usr/bin/dpkg" "$ROOTFS/root/.dsh/profiles" \
+    "$ROOTFS"/root/.dsh/profiles/*/cordis.patch.yml \
     "$MODDIR/module.prop" "$MODDIR/dsh-rootd.sh" \
-    "$MODDIR/lib/worker-core.sh" "$MODDIR/lib/worker-sync.sh" "$MODDIR/lib/worker-job.sh" \
+    "$MODDIR/lib/paths.sh" "$MODDIR/lib/worker-core.sh" "$MODDIR/lib/worker-sync.sh" "$MODDIR/lib/worker-job.sh" \
     "$MODDIR/share/root-bridge-prompt.js" \
     "$MODDIR/client/lib.sh" "$MODDIR/client/accel.sh" "$MODDIR/client/accel-policy" \
     "$MODDIR/client/dsh-accel-shim" "$MODDIR/client/dsh-root" "$MODDIR/client/dsh-apply" \

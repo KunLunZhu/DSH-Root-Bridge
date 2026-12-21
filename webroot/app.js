@@ -1,10 +1,10 @@
 (function () {
   'use strict';
 
-  const CHAN = '/data/user/0/io.github.ccch1mneyyy.dsh_app/files/runtime/dev-view/.dsh-root.v3';
   const STATE = '/data/adb/dsh-ksu-bridge';
+  const CHAN = STATE + '/channel';
   const MODDIR = '/data/adb/modules/dsh-ksu-bridge';
-  const BUSYBOX = '/data/adb/ksu/bin/busybox';
+  const BUSYBOX = STATE + '/busybox';
   const LOG_TAIL_BYTES = 8192;
   const AUDIT_TAIL_BYTES = 65536;
   const AUTO_REFRESH_MS = 5000;
@@ -2731,8 +2731,7 @@ echo "enabled=${value}"
       const r = await ksuExec(TEST_CMD);
       const elapsed = Date.now() - started;
       const kv = parseKV(r.stdout);
-      const ok = r.errno === 0 && kv.RC === '0' &&
-        /uid=0\(root\)/.test(r.stdout) && /u:r:ksu:s0/.test(r.stdout);
+      const ok = r.errno === 0 && kv.RC === '0' && /uid=0\(root\)/.test(r.stdout);
       const lines = [];
       lines.push(ok ? 'Root 通道正常' : 'Root 通道测试失败');
       lines.push('退出码: ' + (kv.RC != null ? kv.RC : r.errno) + ' · 耗时: ' + elapsed + ' ms');

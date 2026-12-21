@@ -1,5 +1,37 @@
 # 更新日志
 
+## v3.15.0 — 更懂不同环境，也更稳
+
+这次主要让模块不再死认一套安装路径和一种 root 环境，同时把几个容易出问题的地方补上了。
+
+### 🧭 路径和 profile 更通用了
+
+- 不再写死 DSH Go 包名和安装目录：worker 会自动找 `/data/user/0/*/files/runtime` 下同时有 `rootfs` 和 `dev-view` 的应用目录；有多个候选时会提示用户配置，不会乱选。
+- Ubuntu rootfs、`dev-view`、busybox 都能自动探测；busybox 会查 KernelSU/SukiSU、Magisk、APatch 的常见位置和 `PATH`。
+- 可以在 `/data/adb/dsh-ksu-bridge/config/` 里手动指定 `app-package`、`app-data-dir`、`dev-view-dir`、`rootfs-dir`、`busybox`；也支持对应的环境变量。
+- WebUI 改用状态目录里的稳定别名 `channel`、`rootfs`、`busybox`，以后换包名或路径不用再改 WebUI 代码。
+- 提示词插件不再只装进 `web` profile：所有找到的 `profiles/*/cordis.patch.yml` 都会注入；新建 profile 或改 profile 配置会触发完整维护补齐；卸载时会全部清理。
+- Root 通道测试不再要求固定是 `u:r:ksu:s0`，只要求 `uid=0(root)`；SukiSU 下的上下文仍会显示出来，其他 root 管理器不会再被误判。
+
+### 🛠️ 稳定性和错误信息
+
+- 通道里的 `queue`、`queue-chroot`、`running`、`done` 缺任何一个，worker 都会自动重建并恢复监听，不再只能重启。
+- 修复了命令的 stderr 被重定向到 `/dev/null` 的问题：以前命令自己打印的报错会被丢掉，现在客户端、异常日志都能看到；worker 自己的 stderr 也不会在启动后被关掉。
+- 卸载脚本会先通过状态别名或自动探测找 rootfs/通道，找不到就跳过对应清理，避免误删 `/root` 等系统路径；同时清理新的别名和所有 profile 里的提示词。
+- 维护签名加入了 profile 目录和 profile 配置文件，新增/修改 profile 能更快被发现。
+
+### 🔒 白名单和输入边界
+
+- `chroot-root-allow` 启用后会先按脚本文件大小检查，超过 4096 字节直接拒绝，再读取完整脚本检查控制符和前缀；不再只检查前 4097 字节，避免超长命令夹带 `;` 绕过。
+- 拒绝原因更明确：超过长度、包含 shell 控制符、不在允许列表会分别提示。
+
+### 🧪 测试和发布
+
+- 新增 `tests/path-discovery.test.js`，覆盖应用目录/busybox 探测、配置和环境变量覆盖、状态别名、所有 profile 的提示词注入。
+- 真机脚本新增文件事务（替换/回滚/冲突/删除/暂存/撤销）、stdout/stderr 捕获、状态别名和通道自愈检查，目前共 28 项。
+- CI 不再按路径过滤，push 和 PR 都会跑测试；新增 `node --check webroot/app.js` 和路径兼容测试。
+- GitHub Code 页的 README 重新整理：普通用户能看懂的放在前面，专业内容放到最后，去掉重复的功能清单和对比表；文案统一使用“智能体”这个称呼。
+
 ## v3.14.0 — 界面说人话，后台更会自愈
 
 这次主要解决两件事：WebUI 的功能说明让普通用户也能看懂；状态目录万一丢了，后台能自己恢复。
@@ -177,14 +209,14 @@
 ### 📜 每个 root / chroot / 事务任务都有审计记录
 
 - 新增 `/data/adb/dsh-ksu-bridge/audit.log`（权限 0600），成功、失败、超时、输出超限或截断、排队过期未执行、worker 重启后未执行或状态未知、启动失败都会记一条；清理任务记录不会把它一起删掉。
-- 事务任务会记下 op、target、txid 和 hash；提交来源能标就标（CLI、WebUI、助手，自报字段，仅作参考）。
+- 事务任务会记下 op、target、txid 和 hash；提交来源能标就标（CLI、WebUI、智能体，自报字段，仅作参考）。
 - 默认只存命令的 SHA-256 和脱敏后的前 300 字节摘要，不记录环境变量、标准输入和文件内容；想存完整命令，需要在设置里明确打开，打开后可能包含 token、密码或私钥路径，分享前先检查。
 - WebUI「日志」页新增审计日志，可按成功 / 失败 / root / chroot / 事务筛选，支持刷新、复制和清空；「设置」里可以调单文件大小上限（64–16384 KB）和轮转保留份数（1–10）。
 - 审计能帮你追溯曾经跑过什么，但不防篡改：App UID 本身就能通过 root 桥执行 root 操作；提交来源只是自报信息，不能拿来做安全判断。
 
 ### 🔧 顺手的小改动
 
-- 客户端支持用 `DSH_ROOT_SOURCE` 自报任务来源（比如 `assistant`），默认是 `cli`；WebUI 提交的任务会标成 `webui`。
+- 客户端支持用 `DSH_ROOT_SOURCE` 自报任务来源（比如 `agent`），默认是 `cli`；WebUI 提交的任务会标成 `webui`。
 - 新增审计日志单元测试；自动调度测试补充 root 探活失败时回退 proot 的用例。
 - 任务记录最多保留的上限从 500 条提高到 2000 条，并增加「2000 条」快捷选项。
 
