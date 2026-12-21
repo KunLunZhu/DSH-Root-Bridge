@@ -24,6 +24,17 @@ log_msg() {
   printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
 }
 
+harden_state_permissions() {
+  for hsp_dir in "$STATEDIR" "$STATEDIR/config" "$STATEDIR/overlay" \
+      "$STATEDIR/backups" "$STATEDIR/transactions"; do
+    [ -d "$hsp_dir" ] && chmod 0700 "$hsp_dir" 2>/dev/null
+  done
+  for hsp_file in "$STATEDIR"/*; do
+    [ -f "$hsp_file" ] && [ ! -L "$hsp_file" ] && chmod 0600 "$hsp_file" 2>/dev/null
+  done
+  return 0
+}
+
 rotate_worker_log() {
   [ -f "$LOG" ] || return 0
   load_worker_log_limit
@@ -32,6 +43,7 @@ rotate_worker_log() {
   [ "$rwl_size" -ge "$WORKER_LOG_MAX_BYTES" ] || return 0
   mv -f "$LOG" "$LOG.1" 2>/dev/null || return 0
   exec >> "$LOG" 2>&1
+  chmod 0600 "$LOG" 2>/dev/null
   log_msg "worker log rotated limit=${WORKER_LOG_MAX_BYTES} bytes"
   return 0
 }

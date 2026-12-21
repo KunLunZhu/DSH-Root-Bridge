@@ -223,6 +223,7 @@ recover_stale() {
           kill -TERM -- "-$pgid" 2>/dev/null
           sleep 0.2
           kill -KILL -- "-$pgid" 2>/dev/null
+          wait_group_gone "$pgid"
         fi
         ;;
     esac
@@ -396,7 +397,10 @@ run_job() {
           return
           ;;
       esac
-      if ! chroot_marker_ok "$CHROOT_READY" || \
+      if [ -z "$APP_GROUPS" ]; then
+        refresh_app_groups
+      fi
+      if ! chroot_app_marker_ok "$CHROOT_READY" || \
          { [ "$chroot_mode" = "root" ] && ! chroot_marker_ok "$CHROOT_ROOT_READY"; }; then
         # rootfs may have been replaced while the worker was idle; repair the
         # markers before deciding whether this job can run.
@@ -451,7 +455,8 @@ run_job() {
     # keep the worker or supervisor lock alive after the worker is killed.
     close_lock_fds all
     { exec 3>&-; } 2>/dev/null
-    ulimit -f "$JOB_FILE_LIMIT_KB" 2>/dev/null
+    # ulimit -f counts 512-byte blocks in mksh; *_KB is in KiB.
+    ulimit -f "$((JOB_FILE_LIMIT_KB * 2))" 2>/dev/null
     if [ "$kind" = "txn" ]; then
       exec /system/bin/setsid /system/bin/sh "$TXN_BIN" "$jobdir"
     elif [ "$kind" = "chroot" ]; then

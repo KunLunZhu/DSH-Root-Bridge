@@ -10,24 +10,31 @@ OVROOT="$STATEDIR/overlay"
 KEEP_FILE="$STATEDIR/config/txn-keep"
 DEFAULT_KEEP=20
 JOB=${1:-}
+RECONCILE=0
 
 umask 077
 mkdir -p "$TXROOT" "$OVROOT" 2>/dev/null
 chmod 0700 "$STATEDIR" 2>/dev/null
 
-[ -n "$JOB" ] && [ -d "$JOB" ] || {
-  echo "dsh-txn: missing job directory" >&2
-  exit 2
-}
-
-op=$(cat "$JOB/op" 2>/dev/null)
-raw_target=$(cat "$JOB/target" 2>/dev/null)
-allow_empty=$(cat "$JOB/allow_empty" 2>/dev/null)
-case "$allow_empty" in
-  ''|0) allow_empty=0 ;;
-  1) allow_empty=1 ;;
-  *) echo "dsh-txn: invalid allow_empty flag" >&2; exit 2 ;;
-esac
+if [ "$JOB" = "--reconcile" ]; then
+  RECONCILE=1
+  op=""
+  raw_target=""
+  allow_empty=0
+else
+  [ -n "$JOB" ] && [ -d "$JOB" ] || {
+    echo "dsh-txn: missing job directory" >&2
+    exit 2
+  }
+  op=$(cat "$JOB/op" 2>/dev/null)
+  raw_target=$(cat "$JOB/target" 2>/dev/null)
+  allow_empty=$(cat "$JOB/allow_empty" 2>/dev/null)
+  case "$allow_empty" in
+    ''|0) allow_empty=0 ;;
+    1) allow_empty=1 ;;
+    *) echo "dsh-txn: invalid allow_empty flag" >&2; exit 2 ;;
+  esac
+fi
 
 CLEAN_TMP=""
 TX=""
@@ -165,7 +172,14 @@ record_meta() {
 }
 
 write_status() {
-  printf '%s\n' "$1" > "$TX/status" 2>/dev/null
+  ws_tmp="$TX/.status.$$"
+  if printf '%s\n' "$1" > "$ws_tmp" 2>/dev/null &&
+     chmod 0600 "$ws_tmp" 2>/dev/null &&
+     mv -f "$ws_tmp" "$TX/status" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$ws_tmp" 2>/dev/null
+  return 1
 }
 
 txn_keep_limit() {
@@ -182,6 +196,87 @@ txn_keep_limit() {
     esac
   fi
   printf '%s\n' "$tkl_value"
+}
+
+reconcile_transactions() {
+  rx_count=0
+  for rx_name in $(ls -1 "$TXROOT" 2>/dev/null); do
+    case "$rx_name" in
+      ''|*[!A-Za-z0-9._-]*) continue ;;
+    esac
+    rx_dir="$TXROOT/$rx_name"
+    [ -d "$rx_dir" ] || continue
+    [ -L "$rx_dir" ] && continue
+    rx_status=$(cat "$rx_dir/status" 2>/dev/null)
+    rx_next=""
+    case "$rx_status" in
+      prepared)
+        rx_op=$(cat "$rx_dir/op" 2>/dev/null)
+        rx_target=$(cat "$rx_dir/target" 2>/dev/null)
+        rx_before=$(cat "$rx_dir/hash_before" 2>/dev/null)
+        rx_after=$(cat "$rx_dir/hash_after" 2>/dev/null)
+        rx_next=conflict
+        if [ -n "$rx_target" ] && [ -f "$rx_dir/backup" ] &&
+           [ -n "$rx_before" ] && [ "$(hash_file "$rx_dir/backup")" = "$rx_before" ] &&
+           resolve_allowed "$rx_target" 2>/dev/null; then
+          rx_path=$RESOLVED
+          case "$rx_op" in
+            replace)
+              if [ -f "$rx_path" ]; then
+                rx_cur=$(hash_file "$rx_path") || rx_cur=""
+                if [ "$rx_cur" = "$rx_after" ]; then
+                  rx_next=committed
+                elif [ "$rx_cur" = "$rx_before" ]; then
+                  rx_next=aborted
+                fi
+              fi
+              ;;
+            delete)
+              if [ "$rx_after" = "deleted" ]; then
+                if [ ! -e "$rx_path" ]; then
+                  rx_next=committed
+                else
+                  rx_cur=$(hash_file "$rx_path") || rx_cur=""
+                  [ "$rx_cur" = "$rx_before" ] && rx_next=aborted
+                fi
+              fi
+              ;;
+          esac
+        fi
+        ;;
+      committed)
+        # A crash during rollback may have restored the backup before the
+        # rolled_back status was written. Reconcile that case as well.
+        rx_op=$(cat "$rx_dir/op" 2>/dev/null)
+        rx_target=$(cat "$rx_dir/target" 2>/dev/null)
+        rx_before=$(cat "$rx_dir/hash_before" 2>/dev/null)
+        if [ -n "$rx_target" ] && [ -n "$rx_before" ] &&
+           resolve_allowed "$rx_target" 2>/dev/null; then
+          rx_path=$RESOLVED
+          if [ "$rx_op" = "replace" ] && [ -f "$rx_path" ] &&
+             [ "$(hash_file "$rx_path")" = "$rx_before" ]; then
+            rx_next=rolled_back
+          elif [ "$rx_op" = "delete" ] && [ -f "$rx_path" ] &&
+             [ "$(hash_file "$rx_path")" = "$rx_before" ]; then
+            rx_next=rolled_back
+          fi
+        fi
+        ;;
+      *)
+        continue
+        ;;
+    esac
+    [ -n "$rx_next" ] || continue
+    TX=$rx_dir
+    if write_status "$rx_next"; then
+      rx_count=$((rx_count + 1))
+      printf 'reconcile txid=%s status=%s\n' "$rx_name" "$rx_next"
+    else
+      printf 'reconcile txid=%s failed to write status=%s\n' "$rx_name" "$rx_next" >&2
+    fi
+  done
+  printf 'reconciled=%s\n' "$rx_count"
+  return 0
 }
 
 prune_transactions() {
@@ -207,7 +302,7 @@ prune_transactions() {
     fi
     pt_status=$(cat "$pt_dir/status" 2>/dev/null)
     case "$pt_status" in
-      committed|rolled_back)
+      committed|rolled_back|aborted)
         if rm -rf "$pt_dir" 2>/dev/null; then
           PRUNE_DELETED=$((PRUNE_DELETED + 1))
         else
@@ -492,8 +587,14 @@ do_unstage() {
   remove_from_manifest "$TARGET" || fail "cannot update overlay manifest"
 
   UNMOUNTED=0
-  if umount "$TARGET" 2>/dev/null; then
-    UNMOUNTED=1
+  WAS_MOUNTED=0
+  if grep -F -q " $TARGET " /proc/mounts 2>/dev/null; then
+    WAS_MOUNTED=1
+  fi
+  if [ "$WAS_MOUNTED" = 1 ]; then
+    if umount "$TARGET" 2>/dev/null; then
+      UNMOUNTED=1
+    fi
   fi
   rm -f "$OVFILE" 2>/dev/null
   d=$(dirname "$OVFILE")
@@ -503,8 +604,12 @@ do_unstage() {
     d=$(dirname "$d")
   done
   sync
+  REBOOT_REQUIRED=0
+  if [ "$WAS_MOUNTED" = 1 ] && [ "$UNMOUNTED" != 1 ]; then
+    REBOOT_REQUIRED=1
+  fi
   printf 'op=unstage\ntarget=%s\nstatus=unstaged\nunmounted_now=%s\nreboot_required=%s\n' \
-    "$TARGET" "$UNMOUNTED" "$((1 - UNMOUNTED))"
+    "$TARGET" "$UNMOUNTED" "$REBOOT_REQUIRED"
   exit 0
 }
 
@@ -513,6 +618,11 @@ do_cleanup() {
   printf 'deleted=%s\nkept=%s\nkeep=%s\n' "$PRUNE_DELETED" "$PRUNE_KEPT" "$PRUNE_KEEP"
   exit 0
 }
+
+if [ "$RECONCILE" = 1 ]; then
+  reconcile_transactions
+  exit $?
+fi
 
 case "$op" in
   replace) do_replace ;;

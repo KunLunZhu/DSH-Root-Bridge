@@ -303,8 +303,9 @@ dsh_accel_decide_argv() {
   return 0
 }
 
-# Decide for a shell command line (used by dsh-run). Only a simple leading
-# command is classified; compound shells stay in proot and their known heavy
+# Decide for a shell command line (used by dsh-run). Only the leading command
+# is classified: if it matches the policy the whole command line (including
+# compound shells) goes to chroot, otherwise it stays in proot and known heavy
 # children are still picked up by the PATH shims.
 dsh_accel_decide_command() {
   local command=$1

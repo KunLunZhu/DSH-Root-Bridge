@@ -63,61 +63,197 @@ audit_chain_enabled() {
   [ "$AUDIT_CHAIN_VALUE" = "1" ]
 }
 
+audit_parse_chain_state() {
+  APS_FILE=$1
+  APS_OK=0
+  APS_SEQ=""
+  APS_HASH=""
+  APS_FLOOR=""
+  [ -f "$APS_FILE" ] || return 0
+  APS_LINE=""
+  IFS= read -r APS_LINE < "$APS_FILE" 2>/dev/null || true
+  set -- $APS_LINE
+  if [ "$#" -ne 2 ] && [ "$#" -ne 3 ]; then
+    return 1
+  fi
+  APS_SEQ=$1
+  APS_HASH=$2
+  [ "$#" -eq 3 ] && APS_FLOOR=$3
+  case "$APS_SEQ" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$APS_SEQ" -ge 1 ] || return 1
+  case "$APS_HASH" in ''|*[!0-9a-f]*) return 1 ;; esac
+  [ "${#APS_HASH}" -eq 64 ] || return 1
+  if [ -n "$APS_FLOOR" ]; then
+    case "$APS_FLOOR" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$APS_FLOOR" -ge 1 ] && [ "$APS_FLOOR" -le "$APS_SEQ" ] || return 1
+  fi
+  APS_OK=1
+  return 0
+}
+
+audit_last_record_line() {
+  for ALR_I in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if [ "$ALR_I" -eq 0 ]; then
+      ALR_FILE=$AUDIT_LOG
+    else
+      ALR_FILE="$AUDIT_LOG.$ALR_I"
+    fi
+    [ -s "$ALR_FILE" ] || continue
+    ALR_LINE=$(tail -n 1 "$ALR_FILE" 2>/dev/null)
+    if [ -n "$ALR_LINE" ]; then
+      printf '%s\n' "$ALR_LINE"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# First retained chain_seq of the newest chained segment (the run containing the
+# newest chained record). An unchained record or a chain_seq=1 record starts a
+# new segment.
+audit_chain_floor_from_logs() {
+  ACF_FLOOR=""
+  ACF_RUN=0
+  ACF_FIRST=""
+  for ACF_I in 20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0; do
+    if [ "$ACF_I" -eq 0 ]; then
+      ACF_FILE=$AUDIT_LOG
+    else
+      ACF_FILE="$AUDIT_LOG.$ACF_I"
+    fi
+    [ -f "$ACF_FILE" ] || continue
+    while IFS= read -r ACF_LINE; do
+      case "$ACF_LINE" in
+        *',"chain_hash":"'*)
+          ACF_SEQ_PART=${ACF_LINE##*'"chain_seq":'}
+          ACF_SEQ=${ACF_SEQ_PART%%,*}
+          case "$ACF_SEQ" in ''|*[!0-9]*) continue ;; esac
+          if [ "$ACF_RUN" = 0 ] || [ "$ACF_SEQ" = 1 ]; then
+            ACF_FIRST=$ACF_SEQ
+          fi
+          ACF_RUN=1
+          ;;
+        *)
+          ACF_RUN=0
+          ACF_FIRST=""
+          ;;
+      esac
+    done < "$ACF_FILE"
+  done
+  [ -n "$ACF_FIRST" ] && ACF_FLOOR=$ACF_FIRST
+  [ -n "$ACF_FLOOR" ]
+}
+
+audit_write_chain_state() {
+  AWS_SEQ=$1
+  AWS_HASH=$2
+  AWS_FLOOR=${3:-1}
+  AWS_CHAIN=${AUDIT_CHAIN:-$STATEDIR/audit.chain}
+  AWS_TMP="$AWS_CHAIN.tmp.$$"
+  if printf '%s %s %s\n' "$AWS_SEQ" "$AWS_HASH" "$AWS_FLOOR" > "$AWS_TMP" 2>/dev/null &&
+     chmod 0600 "$AWS_TMP" 2>/dev/null &&
+     mv -f "$AWS_TMP" "$AWS_CHAIN" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$AWS_TMP" 2>/dev/null
+  return 1
+}
+
 audit_append_chained() {
   aac_body=$1
   aac_chain=${AUDIT_CHAIN:-$STATEDIR/audit.chain}
   aac_seq=0
   aac_prev="-"
-  if [ -r "$aac_chain" ]; then
-    aac_state=""
-    IFS= read -r aac_state < "$aac_chain" 2>/dev/null || true
-    case "$aac_state" in
-      *' '*)
-        aac_seq=${aac_state%% *}
-        aac_prev=${aac_state##* }
-        ;;
+  aac_floor=1
+  aac_continue=0
+  aac_last=$(audit_last_record_line 2>/dev/null) || aac_last=""
+  if [ -n "$aac_last" ]; then
+    case "$aac_last" in
+      *',"chain_hash":"'*) aac_continue=1 ;;
     esac
-    case "$aac_seq" in ''|*[!0-9]*) aac_seq=0; aac_prev="-" ;; esac
-    case "$aac_prev" in ''|*[!0-9a-f]*) aac_seq=0; aac_prev="-" ;; esac
+  fi
+  if [ "$aac_continue" = 1 ]; then
+    if [ ! -f "$aac_chain" ] || ! audit_parse_chain_state "$aac_chain" || [ "$APS_OK" != 1 ]; then
+      return 1
+    fi
+    aac_marker=',"chain_hash":"'
+    aac_last_base=${aac_last%"$aac_marker"*}
+    aac_last_tail=${aac_last#"$aac_last_base$aac_marker"}
+    aac_last_hash=${aac_last_tail%??}
+    aac_last_seq_part=${aac_last_base##*'"chain_seq":'}
+    aac_last_seq=${aac_last_seq_part%%,*}
+    if [ "$aac_last_seq" != "$APS_SEQ" ] || [ "$aac_last_hash" != "$APS_HASH" ]; then
+      return 1
+    fi
+    aac_seq=$APS_SEQ
+    aac_prev=$APS_HASH
+    if [ -n "$APS_FLOOR" ]; then
+      aac_floor=$APS_FLOOR
+    elif audit_chain_floor_from_logs; then
+      # Upgrade from the old two-field anchor: start tracking the retained floor.
+      aac_floor=$ACF_FLOOR
+    fi
+    if [ -n "${AUDIT_FLOOR_HINT:-}" ]; then
+      aac_floor=$AUDIT_FLOOR_HINT
+    fi
   fi
   aac_seq=$((aac_seq + 1))
+  if [ "$aac_floor" -gt "$aac_seq" ]; then
+    return 1
+  fi
   aac_base=$(printf '%s,"chain_seq":%s,"chain_prev":"%s"' "$aac_body" "$aac_seq" "$aac_prev")
   aac_hash_line=$(printf '%s' "$aac_base" | audit_sha256sum 2>/dev/null)
   aac_hash=${aac_hash_line%% *}
   case "$aac_hash" in
     ''|*[!0-9a-f]*) return 1 ;;
   esac
-  printf '%s,"chain_hash":"%s"}\n' "$aac_base" "$aac_hash" >> "$AUDIT_LOG" 2>/dev/null || return 1
-  aac_tmp="$aac_chain.tmp.$$"
-  if printf '%s %s\n' "$aac_seq" "$aac_hash" > "$aac_tmp" 2>/dev/null &&
-     chmod 0600 "$aac_tmp" 2>/dev/null &&
-     mv -f "$aac_tmp" "$aac_chain" 2>/dev/null; then
-    return 0
+  if [ "${#aac_hash}" -ne 64 ]; then
+    return 1
   fi
-  rm -f "$aac_tmp" 2>/dev/null
+  printf '%s,"chain_hash":"%s"}\n' "$aac_base" "$aac_hash" >> "$AUDIT_LOG" 2>/dev/null || return 1
+  if ! audit_write_chain_state "$aac_seq" "$aac_hash" "$aac_floor"; then
+    printf 'dsh-audit: warning: audit record written but chain state update failed\n' >&2
+  fi
   return 0
 }
 
 audit_verify_chain() {
   avc_chain=${AUDIT_CHAIN:-$STATEDIR/audit.chain}
+  avc_bad=0
+  avc_state_present=0
   avc_state_seq=""
   avc_state_hash=""
-  if [ -r "$avc_chain" ]; then
-    avc_state=""
-    IFS= read -r avc_state < "$avc_chain" 2>/dev/null || true
-    case "$avc_state" in
-      *' '*)
-        avc_state_seq=${avc_state%% *}
-        avc_state_hash=${avc_state##* }
-        ;;
-    esac
+  avc_state_floor=""
+  if [ -e "$avc_chain" ]; then
+    if [ ! -f "$avc_chain" ] || [ ! -r "$avc_chain" ]; then
+      echo "audit-chain: state anchor is unreadable"
+      avc_bad=1
+    elif audit_parse_chain_state "$avc_chain" && [ "$APS_OK" = 1 ]; then
+      avc_state_present=1
+      avc_state_seq=$APS_SEQ
+      avc_state_hash=$APS_HASH
+      avc_state_floor=$APS_FLOOR
+    else
+      echo "audit-chain: state anchor is malformed"
+      avc_bad=1
+    fi
   fi
-  avc_expected_seq=""
-  avc_expected_hash=""
+  avc_chain_enabled=0
+  avc_enabled_epoch=0
+  if audit_chain_enabled; then
+    avc_chain_enabled=1
+    avc_enabled_epoch=$(stat -c %Y "$STATEDIR/config/audit-chain" 2>/dev/null) || avc_enabled_epoch=0
+    case "$avc_enabled_epoch" in ''|*[!0-9]*) avc_enabled_epoch=0 ;; esac
+  fi
+  avc_chain_seen=0
   avc_seen=0
-  avc_bad=0
   avc_last_seq=""
   avc_last_hash=""
+  avc_run_active=0
+  avc_run_first=""
+  avc_run_expected_seq=""
+  avc_run_expected_hash=""
+  avc_last_run_first=""
   for avc_i in 20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0; do
     if [ "$avc_i" -eq 0 ]; then
       avc_file=$AUDIT_LOG
@@ -126,10 +262,34 @@ audit_verify_chain() {
     fi
     [ -f "$avc_file" ] || continue
     while IFS= read -r avc_rec; do
+      [ -n "$avc_rec" ] || continue
       case "$avc_rec" in
         *',"chain_hash":"'*) ;;
-        *) continue ;;
+        *)
+          if [ "$avc_chain_enabled" = 1 ]; then
+            avc_epoch_part=${avc_rec##*'"epoch":'}
+            avc_epoch=${avc_epoch_part%%,*}
+            case "$avc_epoch" in
+              ''|*[!0-9]*)
+                echo "audit-chain: unchained record after chain was enabled in $avc_file"
+                avc_bad=1
+                ;;
+              *)
+                if [ "$avc_epoch" -gt "$avc_enabled_epoch" ]; then
+                  echo "audit-chain: unchained record after chain was enabled in $avc_file"
+                  avc_bad=1
+                fi
+                ;;
+            esac
+          fi
+          avc_run_active=0
+          avc_run_first=""
+          avc_run_expected_seq=""
+          avc_run_expected_hash=""
+          continue
+          ;;
       esac
+      avc_chain_seen=1
       avc_marker=',"chain_hash":"'
       avc_base=${avc_rec%"$avc_marker"*}
       avc_tail=${avc_rec#"$avc_base$avc_marker"}
@@ -162,26 +322,46 @@ audit_verify_chain() {
           avc_bad=1
           ;;
         *)
-          if [ -n "$avc_expected_seq" ]; then
-            if [ "$avc_seq" -ne $((avc_expected_seq + 1)) ] || [ "$avc_prev" != "$avc_expected_hash" ]; then
+          if [ "$avc_run_active" = 0 ] || { [ "$avc_seq" -eq 1 ] && [ "$avc_prev" = "-" ]; }; then
+            if [ "$avc_seq" -eq 1 ] && [ "$avc_prev" != "-" ]; then
+              echo "audit-chain: bad first chain_prev in $avc_file"
+              avc_bad=1
+            elif [ "$avc_seq" -gt 1 ] && [ "$avc_prev" = "-" ]; then
+              echo "audit-chain: missing chain_prev in $avc_file"
+              avc_bad=1
+            fi
+            avc_run_first=$avc_seq
+          else
+            if [ "$avc_seq" -ne $((avc_run_expected_seq + 1)) ] || [ "$avc_prev" != "$avc_run_expected_hash" ]; then
               echo "audit-chain: broken link at seq=$avc_seq in $avc_file"
               avc_bad=1
             fi
           fi
-          avc_expected_seq=$avc_seq
-          avc_expected_hash=$avc_hash
+          avc_run_active=1
+          avc_run_expected_seq=$avc_seq
+          avc_run_expected_hash=$avc_hash
           avc_last_seq=$avc_seq
           avc_last_hash=$avc_hash
+          avc_last_run_first=$avc_run_first
           ;;
       esac
       avc_seen=$((avc_seen + 1))
     done < "$avc_file"
   done
-  if [ -n "$avc_state_seq$avc_state_hash" ]; then
-    if [ "$avc_seen" -eq 0 ] || [ "$avc_last_seq" != "$avc_state_seq" ] || [ "$avc_last_hash" != "$avc_state_hash" ]; then
-      echo "audit-chain: state anchor does not match the newest chained record"
+  if [ "$avc_chain_seen" = 0 ]; then
+    if [ "$avc_state_present" = 1 ]; then
+      echo "audit-chain: state anchor does not match any chained record"
       avc_bad=1
     fi
+  elif [ "$avc_state_present" != 1 ]; then
+    echo "audit-chain: state anchor is missing"
+    avc_bad=1
+  elif [ "$avc_seen" -eq 0 ] || [ "$avc_last_seq" != "$avc_state_seq" ] || [ "$avc_last_hash" != "$avc_state_hash" ]; then
+    echo "audit-chain: state anchor does not match the newest chained record"
+    avc_bad=1
+  elif [ -n "$avc_state_floor" ] && [ "$avc_last_run_first" != "$avc_state_floor" ]; then
+    echo "audit-chain: first retained record seq=$avc_last_run_first does not match anchor floor=$avc_state_floor"
+    avc_bad=1
   fi
   if [ "$avc_bad" -ne 0 ]; then
     echo "audit-chain: FAILED"
@@ -222,7 +402,9 @@ audit_prepare_log() {
   case "$aud_size" in
     ''|*[!0-9]*) aud_size=0 ;;
   esac
+  aud_rotated=0
   if [ "$aud_size" -ge "$aud_max" ]; then
+    aud_rotated=1
     aud_i=$aud_rot
     while [ "$aud_i" -ge 1 ]; do
       aud_prev=$((aud_i - 1))
@@ -239,6 +421,15 @@ audit_prepare_log() {
     [ -f "$AUDIT_LOG.$aud_rm" ] && rm -f "$AUDIT_LOG.$aud_rm" 2>/dev/null
     aud_rm=$((aud_rm + 1))
   done
+  AUDIT_FLOOR_HINT=""
+  if [ "$aud_rotated" = 1 ] && audit_chain_enabled; then
+    aud_chain_now=${AUDIT_CHAIN:-$STATEDIR/audit.chain}
+    if [ -f "$aud_chain_now" ] && audit_parse_chain_state "$aud_chain_now" && [ "$APS_OK" = 1 ] &&
+       audit_chain_floor_from_logs; then
+      AUDIT_FLOOR_HINT=$ACF_FLOOR
+      audit_write_chain_state "$APS_SEQ" "$APS_HASH" "$ACF_FLOOR" 2>/dev/null || true
+    fi
+  fi
 }
 
 audit_job() {
@@ -429,7 +620,10 @@ audit_job() {
       "$aud_restart_json" "$aud_notexec_json"
   )
   if audit_chain_enabled; then
-    audit_append_chained "$aud_record_body" || printf '%s}\n' "$aud_record_body" >> "$AUDIT_LOG" 2>/dev/null
+    if ! audit_append_chained "$aud_record_body"; then
+      printf 'dsh-audit: warning: chained append failed; writing an unchained record\n' >&2
+      printf '%s}\n' "$aud_record_body" >> "$AUDIT_LOG" 2>/dev/null
+    fi
   else
     printf '%s}\n' "$aud_record_body" >> "$AUDIT_LOG" 2>/dev/null
   fi

@@ -37,6 +37,28 @@ if [ "$ROOTFS_OK" = 1 ] && [ -d "$ROOTFS/usr/local/bin" ]; then
   esac
 fi
 
+# Rewriting a rootfs file must keep the App UID's ownership/mode/context so
+# DSH Go can still edit its profile patch files after the module is removed.
+apply_ref_meta() {
+  arm_dst=$1
+  arm_ref=$2
+  arm_uid=$(stat -c %u "$arm_ref" 2>/dev/null) || return 1
+  arm_gid=$(stat -c %g "$arm_ref" 2>/dev/null) || return 1
+  arm_mode=$(stat -c %a "$arm_ref" 2>/dev/null) || return 1
+  arm_ctx=$(stat -c %C "$arm_ref" 2>/dev/null) || arm_ctx=""
+  chown "$arm_uid:$arm_gid" "$arm_dst" 2>/dev/null || return 1
+  chmod "$arm_mode" "$arm_dst" 2>/dev/null || return 1
+  case "$arm_ctx" in
+    ''|'?') ;;
+    *)
+      arm_dst_ctx=$(stat -c %C "$arm_dst" 2>/dev/null) || arm_dst_ctx=""
+      [ "$arm_dst_ctx" = "$arm_ctx" ] ||
+        /system/bin/chcon "$arm_ctx" "$arm_dst" 2>/dev/null || return 1
+      ;;
+  esac
+  return 0
+}
+
 pkill -f '/data/adb/modules/dsh-ksu-bridge/watchdog.sh' 2>/dev/null
 pkill -f '/data/adb/modules/dsh-ksu-bridge/dsh-rootd.sh' 2>/dev/null
 pkill -f '/data/adb/modules/dsh-ksu-bridge/boot-confirm.sh' 2>/dev/null
@@ -56,7 +78,9 @@ if [ "$ROOTFS_OK" = 1 ]; then
   if [ -f "$AGENTS" ] && grep -F -q '<!-- dsh-root-bridge:v3.1:start -->' "$AGENTS" 2>/dev/null; then
     sed '/<!-- dsh-root-bridge:v3.1:start -->/,/<!-- dsh-root-bridge:v3.1:end -->/d' \
       "$AGENTS" > "$AGENTS.dsh-tmp" 2>/dev/null &&
+      apply_ref_meta "$AGENTS.dsh-tmp" "$AGENTS" &&
       mv -f "$AGENTS.dsh-tmp" "$AGENTS" 2>/dev/null
+    rm -f "$AGENTS.dsh-tmp" 2>/dev/null
     if [ -f "$AGENTS" ] && [ ! -s "$AGENTS" ]; then
       rm -f "$AGENTS"
     fi
@@ -72,7 +96,9 @@ if [ "$ROOTFS_OK" = 1 ]; then
       if grep -F -x -q "# dsh-root-bridge:$ver:begin" "$PATCH" 2>/dev/null; then
         sed '/^# dsh-root-bridge:'"$ver"':begin$/,/^# dsh-root-bridge:'"$ver"':end$/d' \
           "$PATCH" > "$PATCH.dsh-tmp" 2>/dev/null &&
+          apply_ref_meta "$PATCH.dsh-tmp" "$PATCH" &&
           mv -f "$PATCH.dsh-tmp" "$PATCH" 2>/dev/null
+        rm -f "$PATCH.dsh-tmp" 2>/dev/null
       fi
     done
   done

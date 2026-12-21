@@ -17,7 +17,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=3.15.1">
+  <link rel="stylesheet" href="style.css?v=3.16.0">
 </head>
 <body>
   <div class="wrap">
@@ -35,7 +35,7 @@
           <h1 id="moduleTitle">DSH Root Bridge</h1>
           <p class="sub">让智能体安全用 root · 看状态 / 查日志</p>
         </div>
-        <span class="badge" id="versionBadge">v3.15.1</span>
+        <span class="badge" id="versionBadge">v3.16.0</span>
       </div>
     </header>
 
@@ -684,11 +684,11 @@
             <div class="help-item"><b>待生效改动（暂存修改）</b><span>暂存文件 <b>重启后才会生效</b>，现在不会影响系统；其中「待确认」表示这次开机还没完成启动确认，详细规则看「开机保护」。</span></div>
             <div class="help-item"><b>异常日志（异常记录）</b><span>失败、超时等任务会写进「日志 → 异常日志」，开关在「设置 → 常用」；可能包含敏感输出，分享前检查。它只是记录，清空不会影响任何任务。</span></div>
             <div class="help-item"><b>审计日志</b><span>每次特权任务都会留下摘要、哈希和结果，清理任务记录后仍可追溯；页面用终端样式分行显示状态和命令，任务号、指纹等收在「详情」里。日志页可在「审计日志 / 异常日志」切换，搜索会扫描所有轮转审计文件，默认不记环境变量、标准输入和文件内容。可在设置里开启「防篡改链」，开启后每条记录带序号和哈希链，用 <code>dsh-audit verify</code> 校验；拿到 root 的人仍可同时改链状态，所以它只是防遗忘和防误改，不是强隔离。</span></div>
-            <div class="help-item"><b>安全自检 / 权限限制</b><span>worker 在启动和配置变化时会检查自己装进 rootfs 的脚本属主、权限和 SELinux 上下文；有异常会显示在状态页。需要更严格时，可以在 <code>/data/adb/dsh-ksu-bridge/config/chroot-root-allow</code> 写允许的命令前缀（一行一个），启用后 chroot root 模式只执行单行、无 shell 控制符且前缀匹配的命令，且单条脚本最长 4096 字节，超过直接拒绝。</span></div>
+            <div class="help-item"><b>安全自检 / 权限限制</b><span>worker 在启动和配置变化时会检查自己装进 rootfs 的脚本、受信任 chroot helper 的属主、权限和 SELinux 上下文；有异常会显示在状态页。chroot 任务先由模块自带 helper 进入 rootfs 再降权，降权前不执行 rootfs 里的 setpriv/env；受限 root 还会禁止 ptrace 等进程操作。需要更严格时，可以在 <code>/data/adb/dsh-ksu-bridge/config/chroot-root-allow</code> 写允许的命令前缀（一行一个），启用后 chroot root 模式只执行单行、无 shell 控制符且前缀匹配的命令，且单条脚本最长 4096 字节，超过直接拒绝。</span></div>
             <div class="help-item"><b>后台运行日志</b><span><code>worker.log</code> 是后台执行器自己的运行日志，超过设置里的上限会自动轮转成 <code>worker.log.1</code>，只保留一份旧日志；它只用于排障，不影响任务。</span></div>
             <div class="help-item"><b>正在运行 / 取消任务</b><span>状态页会显示正在跑的任务类型、模式和已运行时间；运行中可以点「取消任务」二次确认终止它，取消会记入审计。</span></div>
-            <div class="help-item"><b>改过的文件（最近改动）</b><span><code>dsh-apply replace/delete</code> 的修改记录；已提交的可以尝试回滚。回滚只能回到还留有备份的版本，所以不要随意清理旧备份。</span></div>
-            <div class="help-item"><b>事务备份（回滚用的备份）</b><span>默认自动保留最近 20 条已提交或已回滚的改动备份，更早的会清理；失败或未完成的备份会保留。可以在「设置 → 日志与保留」里改保留数量，也可以在「维护 → 清理事务备份」里手动清理一次；清理后更早的改动不能回滚。</span></div>
+            <div class="help-item"><b>改过的文件（最近改动）</b><span><code>dsh-apply replace/delete</code> 的修改记录；已提交的可以尝试回滚。后台被杀后重启会按内容哈希自动对账没写完的事务：已写入就补记已提交，没写入就标未执行，目标被改过或备份不对就标冲突并保留备份。事务没结束时「重启后台」会被阻止，等它结束或取消后再重启。回滚只能回到还留有备份的版本，所以不要随意清理旧备份。</span></div>
+            <div class="help-item"><b>事务备份（回滚用的备份）</b><span>默认自动保留最近 20 条已提交、已回滚或已中止的改动备份，更早的会清理；失败、未完成或冲突的备份会保留。可以在「设置 → 日志与保留」里改保留数量，也可以在「维护 → 清理事务备份」里手动清理一次；清理后更早的改动不能回滚。</span></div>
             <div class="help-item"><b>历史任务（任务记录）</b><span><code>dsh-root</code> 执行过的任务会留下命令和输出记录；默认保留最近 100 条、最多 200 MB，可在设置里修改，也能在维护页按当前设置清理一次。清掉后不能用 <code>dsh-root --status</code> 查旧任务，但不影响审计摘要。</span></div>
             <div class="help-item"><b>外观与字体</b><span>「设置 → 外观」里可以切换跟随系统 / 浅色 / 深色主题，以及「现代 / 书卷」两种字体风格；界面是外星飞船控制台风格：切角面板、浅色 / 深色两套配色、状态条和底部导航，状态页的每条状态框带有一条带流动亮点的心跳曲线。</span></div>
             <div class="help-item"><b>反馈与支持</b><span>「关于 → 反馈与支持」可以加入 QQ 群 524244143（加群答案：root极限玩家），或跳转到 GitHub 给项目点 Star；QQ 按钮需要手机上已安装 QQ。</span></div>
@@ -742,7 +742,7 @@
       <p><b>这页做什么：</b>查看智能体做过什么、有没有失败。这里只是记录，不会影响后台任务。</p>
       <p><b>两个标签：</b>「异常日志」看失败/超时详情，开关在「设置 → 常用」；「审计日志」看每次 root、装包加速、改文件任务的摘要和结果，清理任务记录后仍保留。</p>
       <p><b>顺序：</b>审计日志和异常日志都按最新在上显示，刷新后会回到最上面。</p>
-      <p><b>防篡改链：</b>在「设置 → 日志与保留」开启后，可以点「校验审计防篡改链」检查记录有没有被改、被删。它不会阻止操作。</p>
+      <p><b>防篡改链：</b>在「设置 → 日志与保留」开启后，可以点「校验审计防篡改链」检查记录有没有被改、被删、缺链字段、锚点丢失或链开头被截断；正常轮转不会误报，关闭再开启会开始新链段。它不会阻止操作。</p>
     </div>
     <div id="help-about-page" data-title="关于页说明">
       <p><b>这页做什么：</b>看模块版本、检查更新、反馈和帮助。</p>
@@ -813,7 +813,7 @@
     </div>
     <div id="help-audit-chain" data-title="审计日志防篡改链">
       <p><b>作用：</b>给每条审计记录加序号和哈希链。</p>
-      <p><b>影响：</b>能发现日志被改、被删或链状态不一致；不会阻止操作，拿到 root 的人仍可能同时改链状态。</p>
+      <p><b>影响：</b>能发现日志被改、被删、缺链字段、锚点丢失、链开头被截断或链状态不一致；正常轮转会更新保留范围，开启前的历史未链记录不会整份误报。不会阻止操作，拿到 root 的人仍可能同时改链状态。</p>
       <p><b>建议：</b>想留痕时开启；日志页的「校验审计防篡改链」按钮可以检查。</p>
     </div>
     <div id="help-overlay" data-title="待生效改动">
@@ -873,6 +873,6 @@
     </button>
   </nav>
 
-  <script src="app.js?v=3.15.1"></script>
+  <script src="app.js?v=3.16.0"></script>
 </body>
 </html>

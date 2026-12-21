@@ -12,17 +12,22 @@ Usage:
 
 自动选择 proot 或 chroot 执行一条 Ubuntu 命令。默认只在非交互、未禁用
 自动加速时升级到 chroot；轻量、交互或需要 dsh-root 的命令留在 proot。
+--root 表示在受限 root 的 chroot 中执行，会强制走 chroot；root 探活未通过
+会直接报错，不会悄悄回退到 proot。--proot 和 --root 同时出现是参数错误。
 也可以直接写不加 -- 的命令。强制 --proot 时会禁用子命令的自动 chroot。
 EOF
 }
 
 backend=auto
 as_root=0
+saw_proot=0
+saw_root=0
 [ "$#" -gt 0 ] || { usage; exit 2; }
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --proot|--force-proot)
       backend=proot
+      saw_proot=1
       shift
       ;;
     --chroot|--force-chroot)
@@ -31,6 +36,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --root)
       as_root=1
+      saw_root=1
       shift
       ;;
     --)
@@ -51,6 +57,10 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ "$#" -gt 0 ] || { usage; exit 2; }
+if [ "$saw_proot" = 1 ] && [ "$saw_root" = 1 ]; then
+  echo "dsh-run: --proot 和 --root 不能同时使用" >&2
+  exit 2
+fi
 command=$*
 
 run_proot() {
@@ -64,10 +74,18 @@ run_proot() {
 }
 
 if [ "${DSH_CHROOT_ACTIVE:-}" = 1 ]; then
+  if [ "$as_root" = 1 ]; then
+    echo "dsh-run: 已经在 chroot 任务中，不能再用 --root 调度" >&2
+    exit 126
+  fi
   run_proot
 fi
 if [ "$backend" = proot ]; then
   run_proot
+fi
+if [ "$as_root" = 1 ] && [ "$backend" = auto ]; then
+  # --root must never silently degrade to the fake root of proot.
+  backend=chroot
 fi
 if _dsh_accel_uses_root_channel "$command"; then
   if [ "$backend" = chroot ]; then

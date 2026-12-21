@@ -436,6 +436,27 @@ async function main() {
       fs.appendFileSync(path.join(state, 'audit.log'), '{"v":1,"job":"quote","cmd_summary":"it\'s ok"}\n');
       const quoteOut = await runExpect(shell, 'audit search single quote', searchFn("it's"), 0);
       assert.match(quoteOut, /it's ok/);
+
+      // Full-file search keeps the newest 200 matching JSON lines (not the
+      // oldest 200) across rotated files.
+      const oldLines = [];
+      for (let i = 0; i < 150; i += 1) {
+        oldLines.push(JSON.stringify({ v: 1, job: 'rot-old-' + String(i).padStart(3, '0'), marker: true }));
+      }
+      const newLines = [];
+      for (let i = 0; i < 250; i += 1) {
+        newLines.push(JSON.stringify({ v: 1, job: 'cur-' + String(i).padStart(3, '0'), marker: true }));
+      }
+      fs.writeFileSync(path.join(state, 'audit.log.1'), oldLines.join('\n') + '\n');
+      fs.writeFileSync(path.join(state, 'audit.log'), newLines.join('\n') + '\n');
+      const orderOut = await runExpect(shell, 'audit search newest 200', searchFn('"marker":true'), 0);
+      const orderRows = orderOut.split(/\r?\n/).filter((line) => line.startsWith('{'));
+      assert.equal(orderRows.length, 200);
+      assert.match(orderRows[0], /"job":"cur-050"/);
+      assert.match(orderRows[199], /"job":"cur-249"/);
+      assert.doesNotMatch(orderOut, /rot-old-/);
+      assert.doesNotMatch(orderOut, /"job":"cur-049"/);
+
       await runExpect(shell, 'clear audit', evalTemplate('CLEAR_AUDIT_CMD'), 0);
       assert.equal(fs.existsSync(path.join(state, 'audit.log')), false);
       assert.equal(fs.existsSync(path.join(state, 'audit.log.1')), false);
@@ -576,8 +597,40 @@ async function main() {
     await check('restart and update command wrappers', async () => {
       const restartOut = await runExpect(shell, 'restart without busybox', evalTemplate('RESTART_CMD'), 1);
       assert.match(restartOut, /^restarted=0$/m);
+
+      // A running file transaction blocks an immediate worker restart.
+      const txnRun = path.join(chan, 'running', 'job-txn-restart');
+      fs.mkdirSync(txnRun, { recursive: true });
+      fs.writeFileSync(path.join(txnRun, 'kind'), 'txn\n');
+      const blockedOut = await runExpect(shell, 'restart blocked by txn',
+        evalTemplate('RESTART_CMD'), 3);
+      assert.match(blockedOut, /^restart_blocked=txn$/m);
+      assert.match(blockedOut, /^job=job-txn-restart$/m);
+      fs.rmSync(txnRun, { recursive: true, force: true });
+
       const updateOut = await runExpect(shell, 'update check', evalTemplate('UPDATE_CMD'), 0);
       assert.match(updateOut, /"tag_name":"v9\.9\.9"/);
+
+      // curl missing/failing falls back to the module's busybox wget.
+      const curlPath = path.join(sleepDir, 'curl');
+      const curlSaved = path.join(sleepDir, 'curl.saved');
+      fs.renameSync(curlPath, curlSaved);
+      fs.writeFileSync(curlPath, '#!/bin/sh\nexit 7\n', { mode: 0o755 });
+      const wgetBB = path.join(tmpRoot, 'busybox-wget');
+      fs.writeFileSync(wgetBB, [
+        '#!/bin/sh',
+        '[ "$1" = wget ] || exit 1',
+        'printf \'{"tag_name":"v8.8.8"}\\n\'',
+        '',
+      ].join('\n'), { mode: 0o755 });
+      const fallbackOut = await runExpect(shell, 'update check busybox wget fallback',
+        evalTemplate('UPDATE_CMD', { BUSYBOX: wgetBB }), 0);
+      assert.match(fallbackOut, /"tag_name":"v8\.8\.8"/);
+      const failedOut = await runExpect(shell, 'update check no client',
+        evalTemplate('UPDATE_CMD', { BUSYBOX: path.join(tmpRoot, 'missing-busybox') }), 1);
+      assert.doesNotMatch(failedOut, /tag_name/);
+      fs.rmSync(curlPath, { force: true });
+      fs.renameSync(curlSaved, curlPath);
     });
 
     await check('test command failure paths return their exit code', async () => {

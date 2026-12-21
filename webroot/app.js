@@ -1424,6 +1424,17 @@ DSH_ROOT_STATEDIR="$STATE" sh "$MODDIR/bin/dsh-done-clean" --clean "$CHAN"
 (
 MODDIR='${MODDIR}'
 BB='${BUSYBOX}'
+CHAN='${CHAN}'
+for d in "$CHAN"/running/*; do
+  [ -d "$d" ] || continue
+  [ -L "$d" ] && continue
+  kind=$(cat "$d/kind" 2>/dev/null)
+  if [ "$kind" = "txn" ]; then
+    echo 'restart_blocked=txn'
+    echo "job=\${d##*/}"
+    exit 3
+  fi
+done
 if [ -x "$BB" ]; then
   pids=$("$BB" pgrep -f "$MODDIR/dsh-rootd.sh" 2>/dev/null)
   if [ -n "$pids" ]; then
@@ -1481,7 +1492,17 @@ exit 0
 
   const UPDATE_CMD = `
 (
-curl -fsSL --max-time 10 -H 'Accept: application/vnd.github+json' '${UPDATE_API_URL}' 2>/dev/null
+URL='${UPDATE_API_URL}'
+if command -v curl >/dev/null 2>&1; then
+  curl -fsSL --max-time 10 -H 'Accept: application/vnd.github+json' "$URL" 2>/dev/null && exit 0
+fi
+if [ -x '${BUSYBOX}' ]; then
+  '${BUSYBOX}' wget -q -T 10 -O - \
+    --header 'Accept: application/vnd.github+json' \
+    --header 'User-Agent: DSH-Root-Bridge' "$URL" 2>/dev/null && exit 0
+fi
+echo 'dsh-update: curl 和 busybox wget 都不可用或请求失败' >&2
+exit 1
 )
 `;
 
@@ -2123,6 +2144,8 @@ echo "enabled=${value}"
       case 'rollback_failed': return ['回滚失败', 'bad'];
       case 'failed': return ['失败', 'bad'];
       case 'prepared': return ['准备中', 'warn'];
+      case 'aborted': return ['未执行（中断）', 'muted'];
+      case 'conflict': return ['冲突（已保留备份）', 'bad'];
       default: return [status || '未知', 'muted'];
     }
   }
@@ -2545,6 +2568,11 @@ echo "enabled=${value}"
     try {
       const r = await ksuExec(RESTART_CMD);
       const out = (r.stdout || '').trim();
+      if (out.indexOf('restart_blocked=txn') >= 0) {
+        const jobMatch = out.match(/^job=(.+)$/m);
+        throw new Error('有文件事务正在运行' + (jobMatch ? '（' + jobMatch[1] + '）' : '') +
+          '，等它结束或先取消再重启');
+      }
       if (r.errno !== 0) {
         throw new Error(out.indexOf('restarted=0') >= 0
           ? '未能重启后台，可能需要重启手机'

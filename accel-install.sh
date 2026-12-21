@@ -17,6 +17,12 @@ if [ "$SELF_DIR" = "$0" ]; then
   SELF_DIR=.
 fi
 POLICY_FILE=${DSH_ACCEL_POLICY_FILE:-$SELF_DIR/client/accel-policy}
+HELPER="$SELF_DIR/bin/dsh-chroot-helper"
+
+resolve_guest_path() {
+  [ -x "$HELPER" ] || return 1
+  "$HELPER" resolve --rootfs "$ROOTFS" --path "$1" 2>/dev/null
+}
 
 policy_command_names() {
   while IFS='|' read -r p_name p_rest; do
@@ -101,7 +107,7 @@ for name in $POLICY_NAMES; do
 
   if [ -e "$cur" ] || [ -L "$cur" ]; then
     if [ -L "$cur" ]; then
-      target=$(chroot "$ROOTFS" /usr/bin/readlink -f "/usr/local/bin/$name" 2>/dev/null)
+      target=$(resolve_guest_path "/usr/local/bin/$name") || target=""
       [ -n "$target" ] || continue
       [ -x "$ROOTFS$target" ] || continue
       printf '%s\n' "$target" > "$REAL_DIR/$name.target" || continue
@@ -126,7 +132,7 @@ for name in $POLICY_NAMES; do
 
   for dir in /usr/bin /bin /usr/sbin /sbin; do
     [ -x "$ROOTFS$dir/$name" ] || continue
-    target=$(chroot "$ROOTFS" /usr/bin/readlink -f "$dir/$name" 2>/dev/null)
+    target=$(resolve_guest_path "$dir/$name") || target=""
     [ -n "$target" ] || target="$dir/$name"
     [ -x "$ROOTFS$target" ] || continue
     printf '%s\n' "$target" > "$REAL_DIR/$name.target" || continue

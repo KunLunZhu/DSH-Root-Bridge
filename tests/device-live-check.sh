@@ -13,15 +13,22 @@ WORKER_MATCH='/data/adb/modules/dsh-ksu-bridge/dsh-rootd.sh'
 TMP=$(mktemp -d)
 TXN_STAGE_TARGET=""
 TXN_TARGETS=""
+RESTART_RECONCILE_TXIDS=""
+RESTART_RECONCILE_TARGETS=""
 cleanup_device_txn() {
   if [ -n "$TXN_STAGE_TARGET" ]; then
     dsh-apply unstage "$TXN_STAGE_TARGET" >/dev/null 2>&1 || true
     TXN_STAGE_TARGET=""
   fi
-  for t in $TXN_TARGETS; do
+  for t in $TXN_TARGETS $RESTART_RECONCILE_TARGETS; do
     dsh-root "rm -f '$t'" >/dev/null 2>&1 || true
   done
+  for id in $RESTART_RECONCILE_TXIDS; do
+    dsh-root "rm -rf '/data/adb/dsh-ksu-bridge/transactions/$id'" >/dev/null 2>&1 || true
+  done
   TXN_TARGETS=""
+  RESTART_RECONCILE_TXIDS=""
+  RESTART_RECONCILE_TARGETS=""
 }
 trap 'cleanup_device_txn; rm -rf "$TMP"' EXIT
 FAIL=0
@@ -154,6 +161,35 @@ else
   fail "proot fallback rc=$proot_rc out=$proot_out err=$(cat "$TMP/proot.err")"
 fi
 
+# 6b) chroot app groups and /sdcard access
+chroot_groups=$(DSH_CHROOT_TIMEOUT=60 dsh-chroot 'id -G' 2>"$TMP/chroot-groups.err")
+chroot_groups_rc=$?
+group_count=$(printf '%s\n' "$chroot_groups" | awk '{print NF; exit}')
+chroot_sdcard=$(DSH_CHROOT_TIMEOUT=60 dsh-chroot 'ls /sdcard >/dev/null 2>&1 && echo yes || echo no' 2>"$TMP/chroot-sdcard.err")
+if [ "$chroot_groups_rc" -eq 0 ] && [ "${group_count:-0}" -ge 2 ] && [ "$chroot_sdcard" = "yes" ]; then
+  pass "chroot app keeps supplementary groups and reads /sdcard"
+else
+  fail "chroot app groups rc=$chroot_groups_rc groups=[$chroot_groups] sdcard=[$chroot_sdcard] err=$(cat "$TMP/chroot-groups.err") $(cat "$TMP/chroot-sdcard.err")"
+fi
+
+# 6c) dsh-run --root must really use the root chroot, and reject conflicts
+runroot_out=$(DSH_CHROOT_TIMEOUT=60 dsh-run --root -- 'echo active=$DSH_CHROOT_ACTIVE; id -u' 2>"$TMP/runroot.err")
+runroot_rc=$?
+if [ "$runroot_rc" -eq 0 ] && printf '%s\n' "$runroot_out" | grep -q '^active=1$' &&
+   printf '%s\n' "$runroot_out" | grep -q '^0$'; then
+  pass "dsh-run --root uses restricted root chroot"
+else
+  fail "dsh-run --root rc=$runroot_rc out=[$runroot_out] err=$(cat "$TMP/runroot.err")"
+fi
+conflict_out=$(dsh-run --proot --root -- 'echo SHOULD_NOT_RUN' 2>&1)
+conflict_rc=$?
+if [ "$conflict_rc" -eq 2 ] && echo "$conflict_out" | grep -q -- '--proot 和 --root 不能同时使用' &&
+   ! echo "$conflict_out" | grep -q SHOULD_NOT_RUN; then
+  pass "dsh-run --proot --root rejected"
+else
+  fail "dsh-run conflict rc=$conflict_rc out=[$conflict_out]"
+fi
+
 # 7) job input validation: oversized script and a symlink script
 id="limit-$(date +%s)-$$"
 new="$CHAN/.new.$id"
@@ -237,6 +273,15 @@ if [ "$allow_before" = "ABSENT" ]; then
   dsh-root 'rm -f /data/adb/dsh-ksu-bridge/config/chroot-root-allow' >/dev/null 2>&1
 else
   dsh-root "printf '%s\\n' '$allow_before' > /data/adb/dsh-ksu-bridge/config/chroot-root-allow; chmod 600 /data/adb/dsh-ksu-bridge/config/chroot-root-allow" >/dev/null 2>&1
+fi
+
+# 9b) restricted root jobs cannot ptrace their parent shell
+ptrace_out=$(DSH_CHROOT_TIMEOUT=60 dsh-chroot --root 'python3 -c "import ctypes,os; l=ctypes.CDLL(None,use_errno=True); r=l.ptrace(0x4206, os.getppid(), 0, 0); print(\"ptrace_ret\", r, \"errno\", ctypes.get_errno())"' 2>"$TMP/ptrace.err")
+ptrace_rc=$?
+if [ "$ptrace_rc" -eq 0 ] && printf '%s\n' "$ptrace_out" | grep -q 'ptrace_ret -1 errno 1'; then
+  pass "restricted root cannot ptrace its parent"
+else
+  fail "ptrace boundary rc=$ptrace_rc out=[$ptrace_out] err=$(cat "$TMP/ptrace.err")"
 fi
 
 # 10) security self-check result and event wake state
@@ -353,22 +398,129 @@ if dsh-root "printf 'stage-before\\n' > '$txn_stage'" >/dev/null 2>&1; then
     fail "txn stage rc=$stage_rc manifest=$manifest_has staged=${staged_content:-none} target=${target_content:-none} err=$(cat "$TMP/txn-stage.err")"
   fi
   unstage_rc=0
-  dsh-apply unstage "$txn_stage" >/dev/null 2>"$TMP/txn-unstage.err" || unstage_rc=$?
+  unstage_out=$(dsh-apply unstage "$txn_stage" 2>"$TMP/txn-unstage.err") || unstage_rc=$?
   manifest_has=$(dsh-root "grep -F -x -q '$txn_stage' /data/adb/dsh-ksu-bridge/overlay/manifest && echo yes || echo no" 2>/dev/null)
   staged_exists=$(dsh-root "test -e '/data/adb/dsh-ksu-bridge/overlay/files$txn_stage' && echo yes || echo no" 2>/dev/null)
-  if [ "$unstage_rc" -eq 0 ] && [ "$manifest_has" = "no" ] && [ "$staged_exists" = "no" ]; then
-    pass "txn unstage removes manifest entry and staged file"
+  unstage_reboot=$(printf '%s\n' "$unstage_out" | sed -n 's/^reboot_required=//p' | head -n 1)
+  if [ "$unstage_rc" -eq 0 ] && [ "$manifest_has" = "no" ] && [ "$staged_exists" = "no" ] &&
+     [ "$unstage_reboot" = "0" ]; then
+    pass "txn unstage removes manifest entry and staged file (no unneeded reboot)"
     TXN_STAGE_TARGET=""
   else
-    fail "txn unstage rc=$unstage_rc manifest=$manifest_has staged_exists=$staged_exists err=$(cat "$TMP/txn-unstage.err")"
+    fail "txn unstage rc=$unstage_rc manifest=$manifest_has staged_exists=$staged_exists reboot=${unstage_reboot:-none} err=$(cat "$TMP/txn-unstage.err")"
   fi
 else
   fail "txn stage setup failed: cannot create $txn_stage"
 fi
 
+# 11b) worker-style crash reconciliation for prepared transactions
+cat > "$TMP/reconcile-live.sh" <<'EOS'
+#!/system/bin/sh
+ST=/data/local/tmp/dsh-reconcile-live-$$
+T=/data/local/tmp/dsh-reconcile-target-$$
+TX="$ST/transactions"
+BB=/data/adb/dsh-ksu-bridge/busybox
+TXN=/data/adb/modules/dsh-ksu-bridge/bin/dsh-txn
+mkdir -p "$TX" "$T" || exit 1
+sha() { "$BB" sha256sum "$1" | cut -d ' ' -f1; }
+mk_tx() {
+  d="$TX/$1"; mkdir -p "$d" || exit 1
+  printf '%s\n' "$2" > "$d/status"
+  printf '%s\n' "$3" > "$d/op"
+  printf '%s\n' "$4" > "$d/target"
+  printf '%s\n' "$5" > "$d/hash_before"
+  printf '%s\n' "$6" > "$d/hash_after"
+  printf '%s\n' "$7" > "$d/backup"
+  printf '1\n' > "$d/time"
+}
+printf 'before\n' > "$T/before"
+printf 'after\n' > "$T/after"
+printf 'other\n' > "$T/other"
+cp "$T/before" "$T/backup"
+hb=$(sha "$T/before"); ha=$(sha "$T/after")
+cp "$T/after" "$T/t1"; mk_tx t1 prepared replace "$T/t1" "$hb" "$ha" "$(cat "$T/backup")"
+cp "$T/before" "$T/t2"; mk_tx t2 prepared replace "$T/t2" "$hb" "$ha" "$(cat "$T/backup")"
+mk_tx t3 prepared delete "$T/t3" "$hb" deleted "$(cat "$T/backup")"
+cp "$T/other" "$T/t4"; mk_tx t4 prepared replace "$T/t4" "$hb" "$ha" "$(cat "$T/backup")"
+cp "$T/before" "$T/t5"; mk_tx t5 committed replace "$T/t5" "$hb" "$ha" "$(cat "$T/backup")"
+DSH_ROOT_STATEDIR="$ST" /system/bin/sh "$TXN" --reconcile >/dev/null 2>&1
+bad=0
+[ "$(cat "$TX/t1/status" 2>/dev/null)" = committed ] || bad=1
+[ "$(cat "$TX/t2/status" 2>/dev/null)" = aborted ] || bad=1
+[ "$(cat "$TX/t3/status" 2>/dev/null)" = committed ] || bad=1
+[ "$(cat "$TX/t4/status" 2>/dev/null)" = conflict ] || bad=1
+[ "$(cat "$TX/t5/status" 2>/dev/null)" = rolled_back ] || bad=1
+[ -f "$TX/t4/backup" ] || bad=1
+if [ "$bad" = 0 ]; then echo RECONCILE=ok; else echo RECONCILE=bad; fi
+rm -rf "$ST" "$T"
+exit 0
+EOS
+rec_b64=$(base64 -w0 "$TMP/reconcile-live.sh")
+dsh-root "echo $rec_b64 | /data/adb/dsh-ksu-bridge/busybox base64 -d > /data/local/tmp/dsh-reconcile-live.sh; chmod 755 /data/local/tmp/dsh-reconcile-live.sh; /system/bin/sh /data/local/tmp/dsh-reconcile-live.sh; rc=\$?; rm -f /data/local/tmp/dsh-reconcile-live.sh; exit \$rc" >"$TMP/reconcile.out" 2>"$TMP/reconcile.err"
+rec_rc=$?
+rec_out=$(cat "$TMP/reconcile.out" 2>/dev/null)
+if [ "$rec_rc" -eq 0 ] && echo "$rec_out" | grep -q '^RECONCILE=ok$'; then
+  pass "transaction crash reconciliation states"
+else
+  fail "reconcile live rc=$rec_rc out=[$rec_out] err=$(cat "$TMP/reconcile.err")"
+fi
+
 # 12) optional restart recovery (kills the worker; watchdog must restart it)
 if [ "${DSH_DEVICE_TEST_RESTART:-0}" = "1" ]; then
   old_pid=$(dsh-root "ps -A -o PID,ARGS | awk '\$2==\"sh\" && \$3==\"/data/adb/modules/dsh-ksu-bridge/dsh-rootd.sh\" {print \$1; exit}'" 2>/dev/null)
+
+  # Put real prepared transactions in the real state directory, then kill the
+  # worker. Startup reconcile must turn one into committed (rollback-able) and
+  # the other into aborted (target unchanged).
+  rec_stamp="$(date +%s)-$$"
+  rec_t1="/data/local/tmp/dsh-reconcile-after-$rec_stamp"
+  rec_t2="/data/local/tmp/dsh-reconcile-before-$rec_stamp"
+  rec_tx1="live-reconcile-committed-$rec_stamp"
+  rec_tx2="live-reconcile-aborted-$rec_stamp"
+  RESTART_RECONCILE_TXIDS="$rec_tx1 $rec_tx2"
+  RESTART_RECONCILE_TARGETS="$rec_t1 $rec_t2"
+  cat > "$TMP/rec-prepare.sh" <<'EOS'
+#!/system/bin/sh
+S=__STAMP__
+BB=/data/adb/dsh-ksu-bridge/busybox
+STATE=/data/adb/dsh-ksu-bridge
+T1=/data/local/tmp/dsh-reconcile-after-$S
+T2=/data/local/tmp/dsh-reconcile-before-$S
+B=/data/local/tmp/dsh-reconcile-backup-$S
+printf 'before\n' > "$B"
+printf 'after\n' > "$T1"
+printf 'before\n' > "$T2"
+chmod 644 "$T1" "$T2"
+hb=$("$BB" sha256sum "$B" | cut -d ' ' -f1)
+ha=$("$BB" sha256sum "$T1" | cut -d ' ' -f1)
+ctx=$("$BB" stat -c %C "$T1" 2>/dev/null) || ctx="u:object_r:shell_data_file:s0"
+for pair in "committed:$T1" "aborted:$T2"; do
+  kind=${pair%%:*}
+  target=${pair#*:}
+  tx="$STATE/transactions/live-reconcile-$kind-$S"
+  mkdir -p "$tx" || exit 1
+  cp -p "$B" "$tx/backup" || exit 1
+  printf 'replace\n' > "$tx/op"
+  printf '%s\n' "$target" > "$tx/target"
+  printf '%s\n' "$hb" > "$tx/hash_before"
+  printf '%s\n' "$ha" > "$tx/hash_after"
+  printf '644\n' > "$tx/mode"
+  printf '0\n' > "$tx/uid"
+  printf '0\n' > "$tx/gid"
+  printf '%s\n' "$ctx" > "$tx/context"
+  printf '1\n' > "$tx/time"
+  printf 'prepared\n' > "$tx/status"
+done
+rm -f "$B"
+echo prepared
+EOS
+  sed -i "s/__STAMP__/$rec_stamp/g" "$TMP/rec-prepare.sh" 2>/dev/null || true
+  rec_b64=$(base64 -w0 "$TMP/rec-prepare.sh")
+  dsh-root "echo $rec_b64 | /data/adb/dsh-ksu-bridge/busybox base64 -d > /data/local/tmp/dsh-rec-prepare.sh; chmod 755 /data/local/tmp/dsh-rec-prepare.sh; /system/bin/sh /data/local/tmp/dsh-rec-prepare.sh; rc=\$?; rm -f /data/local/tmp/dsh-rec-prepare.sh; exit \$rc" >"$TMP/rec-prepare.out" 2>"$TMP/rec-prepare.err" || true
+  if ! grep -q '^prepared$' "$TMP/rec-prepare.out"; then
+    fail "could not prepare restart reconcile transactions: $(cat "$TMP/rec-prepare.err")"
+  fi
+
   cat > "$TMP/restart.sh" <<'EOS'
 #!/system/bin/sh
 sleep 1
@@ -396,6 +548,29 @@ EOS
   else
     fail "worker restart recovery failed (back=$back old=$old_pid new=${new_pid:-none})"
   fi
+
+  st1=$(dsh-root "cat '/data/adb/dsh-ksu-bridge/transactions/$rec_tx1/status' 2>/dev/null" 2>/dev/null)
+  st2=$(dsh-root "cat '/data/adb/dsh-ksu-bridge/transactions/$rec_tx2/status' 2>/dev/null" 2>/dev/null)
+  if [ "$st1" = "committed" ] && [ "$st2" = "aborted" ]; then
+    pass "worker startup reconciles prepared transactions"
+  else
+    fail "restart reconcile statuses: committed=$st1 aborted=$st2"
+  fi
+  if [ "$st1" = "committed" ]; then
+    rb_rc=0
+    dsh-apply rollback "$rec_tx1" >/dev/null 2>"$TMP/rec-rollback.err" || rb_rc=$?
+    rb_content=$(dsh-root "cat '/data/local/tmp/dsh-reconcile-after-$rec_stamp' 2>/dev/null" 2>/dev/null)
+    if [ "$rb_rc" -eq 0 ] && [ "$rb_content" = "before" ]; then
+      pass "restart-reconciled transaction can be rolled back"
+    else
+      fail "reconciled rollback rc=$rb_rc content=${rb_content:-none} err=$(cat "$TMP/rec-rollback.err")"
+    fi
+  else
+    fail "reconciled rollback skipped: status was $st1"
+  fi
+  dsh-root "rm -f '$rec_t1' '$rec_t2' '/data/local/tmp/dsh-reconcile-backup-$rec_stamp'; rm -rf '/data/adb/dsh-ksu-bridge/transactions/$rec_tx1' '/data/adb/dsh-ksu-bridge/transactions/$rec_tx2'" >/dev/null 2>&1 || true
+  RESTART_RECONCILE_TXIDS=""
+  RESTART_RECONCILE_TARGETS=""
 else
   echo "skip - restart recovery (set DSH_DEVICE_TEST_RESTART=1 to run)"
 fi

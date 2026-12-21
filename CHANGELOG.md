@@ -1,5 +1,41 @@
 # 更新日志
 
+## v3.16.0 — 安全边界、崩溃恢复和更严格的审计
+
+这次修掉了几个在真机上能复现的问题：App 进程晚启动时 chroot 附加组一直是空、`dsh-run --root` 看起来是 root 其实留在 proot、受限 root 还会先执行 rootfs 里的程序；同时补上了事务崩溃对账、卸载保留归属、审计链严格校验和发布包内容。
+
+### 🔐 chroot 和受限 root
+
+- worker 启动时 App 进程没起来也没关系：附加组为空时会在后续维护或 chroot 任务开始前重新探测；组变化会删除旧的 chroot 就绪标记并重探，不再永久缓存空值。
+- chroot 就绪标记加入附加组指纹；app 探活会校验 `id -G` 和 `/sdcard` 可读，组或 `/sdcard` 权限变化后会自动重探。
+- 新增模块自带的受信任 helper `bin/dsh-chroot-helper`：先 chroot，再在 helper 里完成 setgroups / setgid / setuid / capset，最后才 exec rootfs 的 bash；降权前不再执行 rootfs 里的 `setpriv`、`env` 或 `readlink`。
+- root 模式仍只保留装包需要的 chown / dac_override / fowner / fsetid / setgid / setuid 六个能力；另外用 seccomp 禁止 ptrace、process_vm_readv/writev 等进程操作，父 shell 也设成不可 dump，避免受限 root 反过来控制父进程。
+- `dsh-run --root` 现在强制走受限 root 的 chroot；root 探活没通过会直接报错，不会悄悄留在 proot 的假 root；`--proot` 和 `--root` 同时出现是参数错误；已经在 chroot 里时再用 `--root` 会被拒绝。
+- 仍保留原来的边界：root 模式还是 UID 0，rootfs 里的 bash 在降权后执行；它不是一个强沙箱。
+
+### 🧰 稳定性和恢复
+
+- worker 启动时会对 `prepared` 事务自动对账：目标已经是新内容就补记为已提交（可以继续回滚），还是旧内容就记为未执行，其他情况记为冲突并保留备份；回滚途中崩溃也会恢复成已回滚。
+- 正在运行文件事务时，WebUI 的「重启后台」会挡住并提示，不再直接打断事务。
+- 卸载模块重写 `cordis.patch.yml` 或 `AGENTS.md` 时，会保留原来的属主、权限和 SELinux 上下文，卸载后 DSH Go 还能继续改自己的 profile 配置。
+- 事务 `unstage` 在目标本来没有挂载时不再误报需要重启。
+- 文件大小限制按 512 字节块换算正确了（`ulimit -f`），默认上限仍是 512 MiB。
+- 根脚本统一加 `umask 077`；worker 启动和完整维护时会收紧状态目录、日志和备份目录权限；worker 自己的任务输出仍显式用 `umask 022`，App 侧照常能读。
+- 检查更新在 curl 不可用时会回退到模块 busybox 的 wget。
+
+### 🧾 审计
+
+- 防篡改链校验不再跳过缺 `chain_hash` 的记录：链开启后出现无链记录会失败；内部链锚点丢失、链开头被截断、链中间删除、正常轮转都会分别检查。
+- 关闭再开启防篡改链会开始新的链段；开启前的历史未链记录按启用时间放行，不会因为旧日志整份报错。
+- 审计搜索保持读取最新 200 条（按文件从旧到新合并后取尾部，再在页面上最新在上）；这次补了回归测试固定方向。
+
+### 🧪 测试和发布
+
+- 新增/补充回归测试：晚起 App 附加组、`dsh-run` 参数、ptrace 边界、事务对账和 worker 重启恢复、卸载归属、审计链缺字段/锚点/截断/轮转、更新检查回退、chroot 安全边界静态检查。
+- 真机检查新增：chroot 附加组和 `/sdcard`、`dsh-run --root`、ptrace 被禁止、事务 `unstage` 不再误报重启、事务对账状态、重启后事务恢复并可回滚。
+- 发布 zip 附带 `DEVELOPMENT.md` 和 `tests/`；部署时 `bin/dsh-chroot-helper` 需要 755 权限。
+
+
 ## v3.15.1 — 自动探测只认真身
 
 这是一个小安全补丁，修掉“自动探测只按目录长相认 DSH Go”的问题。

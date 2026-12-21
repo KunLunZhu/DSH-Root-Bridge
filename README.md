@@ -9,9 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#安装)
 
-作者：渣男 · 当前版本：v3.15.1
+作者：渣男 · 当前版本：v3.16.0
 
-> **v3.15.1 更新：** 自动探测只认受信任的 DSH Go 包名，别的应用仿造目录不会被当成 DSH Go；改过包名的版本仍可用 `config/app-package` 指定。
+> **v3.16.0 更新：** chroot 重新探测附加组、`dsh-run --root` 真正走 chroot、受限 root 改用模块自带的受信任 helper；文件事务可自动对账恢复，卸载保留文件归属，审计防篡改链更严格，发布包附带测试和开发文档。
 
 ## 它能帮你做什么
 
@@ -27,11 +27,11 @@
 
 ## 为什么值得装
 
-- **真 root，权限还收着**：看系统、装 APK、改系统文件不用绕弯；`apt` / `dpkg` 这类装包任务只拿安装需要的能力，跑在私有环境里，结束后自动恢复文件归属和安全上下文。
+- **真 root，权限还收着**：看系统、装 APK、改系统文件不用绕弯；`apt` / `dpkg` 这类装包任务只拿安装需要的能力，跑在私有环境里，结束后自动恢复文件归属和安全上下文。chroot 由模块自带的受信任 helper 先 chroot 再降权，降权前不再执行 rootfs 里的 `setpriv` 或 `env`；受限 root 还会禁掉 ptrace 等进程操作。
 - **排队、限时、能取消**：只有一个后台执行器，root、文件事务和加速任务一次只跑一个，不会一边改一边抢；超时会清理整个进程组，正在跑的任务可以在 WebUI 里取消；手机重启后没执行的标「未执行」、跑一半的标「状态未知」，绝不会偷偷重跑。
-- **改文件有退路**：`dsh-apply` 改前先备份，写入前核对权限、属主和安全标签，替换后再验一遍；不满意可以按事务号回滚。只读分区可以只做「暂存」，等下次开机生效；如果开不了机，下次会自动停用整批改动。
-- **重活自动加速**：装包、编译、跑测试自动走 chroot 快车道；普通命令、交互终端、管道输入继续留在 proot。两边共用同一套 Ubuntu 目录，加速不可用时会退回 proot，不影响正常使用。
-- **出错看得见，事后查得到**：命令自己打印的错误输出现在会正常显示，也会进异常日志；每次 root、加速、文件事务任务都会留下审计摘要，日志可以筛选、搜索、复制，还能选开防篡改链。
+- **改文件有退路**：`dsh-apply` 改前先备份，写入前核对权限、属主和安全标签，替换后再验一遍；不满意可以按事务号回滚。只读分区可以只做「暂存」，等下次开机生效；如果开不了机，下次会自动停用整批改动。后台被杀后重启会按内容哈希自动对账没写完的事务，正在跑事务时 WebUI 会阻止直接重启后台。
+- **重活自动加速**：装包、编译、跑测试自动走 chroot 快车道；普通命令、交互终端、管道输入继续留在 proot。两边共用同一套 Ubuntu 目录，加速不可用时会退回 proot，不影响正常使用。App 进程晚于 worker 启动也会补齐附加组，chroot 里能正常访问 `/sdcard`。
+- **出错看得见，事后查得到**：命令自己打印的错误输出现在会正常显示，也会进异常日志；每次 root、加速、文件事务任务都会留下审计摘要，日志可以筛选、搜索、复制，还能选开防篡改链。链校验会检查缺链记录、锚点丢失和开头被截断。
 - **后台安静，还会自己恢复**：没任务时用事件唤醒，不空转轮询；这台手机上空闲 60 秒只消耗约 2 个 CPU tick（单核约 0.03%）。状态目录丢了会重建，队列子目录缺了会自动补齐，日志和备份都有保留上限。
 - **换环境也找得到路**：自动探测只认受信任的 DSH Go 包名，别的应用仿造目录不会被当成 DSH Go；应用目录、Ubuntu rootfs、busybox 都能自动找，也能在 `config/` 里手动指定。提示词会装进所有 DSH profile，新建 profile 也会自动补上。
 - **网页控制台，说人话**：状态、设置、日志、维护、关于五个页面；每个状态和设置旁边都有小问号说明。可以测试 root 通道、重启后台、复制诊断、撤销暂存、回滚改动；不用记一堆术语。
@@ -39,7 +39,7 @@
 
 ## 安装
 
-1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.15.1.zip`
+1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.16.0.zip`
 2. 在 KernelSU / SukiSU 里刷入
 3. 重启手机
 4. 启动或重启 DSH Go
@@ -76,12 +76,13 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 - `dsh-apply` 只处理单个文件；`stage` 只能暂存只读分区上已有的文件，不能新增文件
 - 需要装 APK 时，可以先把 APK 放到 `/data/local/tmp/`，再让智能体执行 `pm install -r`
 - 加速觉得不合适时，可以用 `dsh-run --proot -- '命令'` 强制走 proot
+- `dsh-run --root -- '命令'` 会在受限 root 的 chroot 里执行；root 探活不可用时直接报错，不会留在 proot 的假 root；`--proot` 和 `--root` 不能同时使用
 
 ## 它不做什么
 
 - **不帮你获取 root**：手机必须已经装了 KernelSU / SukiSU。
 - **不是救砖工具**：改到系统起不来时仍然需要 recovery / 救砖方案；启动保护只覆盖模块还能正常跑起来的情况。
-- **不是完整沙箱**：DSH Go 的 Ubuntu 环境默认仍是 proot；chroot 是按需加速通道，不是安全隔离盒。
+- **不是完整沙箱**：DSH Go 的 Ubuntu 环境默认仍是 proot；chroot 是按需加速通道，不是安全隔离盒。受信任 helper 只保证降权前不执行 rootfs 程序，不代表能对抗恶意 rootfs。
 - **不替你做决定**：哪些命令该跑、哪些文件该改，需要你自己或智能体判断。
 - 主要在 KernelSU / SukiSU 上验证；其他 root 管理器可以自动找 busybox，但完整行为还没全部验证。
 
@@ -109,9 +110,9 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 
 - `service.sh` 拉起一个 supervisor（用 `supervisor.lock` 保证唯一），里面的 `watchdog.sh` 再用 `worker.lock` 守住**唯一一个** `dsh-rootd.sh`；任务按 root、文件事务、chroot 的顺序从队列里取，一次只执行一个。
 - 队列在 app 私有目录的 `.dsh-root.v3/` 下，`queue/` 和 `queue-chroot/` 只表示优先级；worker 用 `inotifyd` + FIFO 事件唤醒，空闲时不做高频轮询。
-- 文件事务由 `bin/dsh-txn` 执行：先备份原文件并记录哈希、权限、属主、SELinux 上下文和 xattr，写临时文件后再原子替换；回滚前会确认目标还是本次事务写入的内容，别人改过就拒绝覆盖。
+- 文件事务由 `bin/dsh-txn` 执行：先备份原文件并记录哈希、权限、属主、SELinux 上下文和 xattr，写临时文件后再原子替换；回滚前会确认目标还是本次事务写入的内容，别人改过就拒绝覆盖。worker 启动会把停在 `prepared` 的事务按目标哈希对账（已写入就补记已提交、未写入就记未执行、其他情况保留备份并记冲突），WebUI 在事务运行时会阻止重启后台。
 - 只读分区走 Overlay 暂存：`dsh-apply stage` 把文件放进状态目录的 `overlay/files/` 并写入 `manifest`；`post-fs-data.sh` 开机挂载前先写 `pending`，`boot-confirm.sh` 等待 `sys.boot_completed=1`，超过 600 秒没确认或中途重启，下次会自动停用整批。
-- chroot 任务由 `chroot-run.sh` 在私有 mount namespace 里执行：app 模式降为 App UID；root 模式只保留 chown/dac_override/fowner/fsetid/setgid/setuid 等装包需要的能力，不挂宿主 `/proc`、`/sys`、`/sdcard`；退出后恢复文件属主和 SELinux 上下文。
+- chroot 任务由 `chroot-run.sh` 在私有 mount namespace 里执行，再由模块自带的 `bin/dsh-chroot-helper` 进入 rootfs 并降权：app 模式降为 App UID 并保留附加组；root 模式只保留 chown/dac_override/fowner/fsetid/setgid/setuid 等装包需要的能力，用 seccomp 禁止 ptrace 等操作，不挂宿主 `/proc`、`/sys`、`/sdcard`；退出后恢复文件属主和 SELinux 上下文。降权前不再执行 rootfs 里的 setpriv/env/readlink。
 - 自动加速策略只有一张表：`client/accel-policy`。shim、`dsh-run`、安装器都读它；不在表里或交互式、带管道输入的命令留在 proot。
 
 ### 路径、配置与环境变量
@@ -161,7 +162,7 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 | --- | --- |
 | `dsh-root '命令'` | 执行 Android root 命令；`--status JOB` 查任务结果 |
 | `dsh-apply replace/delete/stage/unstage/rollback` | 改文件、暂存只读分区、回滚事务 |
-| `dsh-run '命令'` | 自动在 proot / chroot 之间选路；可加 `--proot`、`--chroot`、`--root` |
+| `dsh-run '命令'` | 自动在 proot / chroot 之间选路；`--root` 强制走受限 root 的 chroot，不能和 `--proot` 同用 |
 | `dsh-chroot [--root] '命令'` | 手动走 chroot；默认 App UID，`--root` 用受限 root |
 
 | 退出码 | 含义 |
@@ -186,13 +187,14 @@ worker 会在所有找到的 `root/.dsh/profiles/*/cordis.patch.yml` 里加入�
 ### 安全边界
 
 - 这个模块的前提是 **DSH Go 这个应用里的代码可以提交 root 任务**；这是设计前提，不是沙箱边界。
-- `chroot` 的受限 root 能减少装包脚本拿到的能力，但它仍以 root 身份运行，并且会信任 rootfs 里的启动程序；不要把它当成对抗恶意 rootfs 内容的强隔离。
+- `chroot` 的受限 root 能减少装包脚本拿到的能力：降权前只执行模块自带的受信任 helper，不再执行 rootfs 里的 `setpriv`/`env`/`readlink`；它仍以 UID 0 运行，rootfs 里的 bash 在降权后执行。不要把它当成对抗恶意 rootfs 内容或恶意内核的强隔离。
 - 输入校验、rootfs 受管文件自检、可选审计哈希链和可选 `chroot-root-allow` 白名单用于防误操作、增加留痕和减少攻击面，不是沙箱。白名单是 shell 前缀检查，不是完整命令审计。
-- 审计日志默认只存命令哈希和脱敏摘要，不读环境变量、stdin 和文件内容；完整命令需要手动开启。防篡改链能发现改日志、删中间记录和锚点不一致，但拿到 root 的人也能改链状态，不是对外审计证据。
+- 审计日志默认只存命令哈希和脱敏摘要，不读环境变量、stdin 和文件内容；完整命令需要手动开启。防篡改链能发现改日志、删中间记录、缺链字段、锚点丢失、链开头被截断和轮转异常；开启前的历史未链记录按启用时间放行，关闭再开启会新起链段。拿到 root 的人也能改链状态，所以它不是对外审计证据。
 - 模块脚本不联网；WebUI 的「检查更新」只在你点击时才请求 GitHub API，更新由你在 SukiSU 里确认，不会自动安装。
 
 ### 测试与开发
 
-- 本地有 15 组 Node 测试，覆盖持久 WebUI shell、日志渲染、审计/哈希链、加速策略、队列、事务相关逻辑、启动保护、伪硬链接缓存、worker 单元、路径兼容和版本一致性等。
-- 真机脚本 `tests/device-live-check.sh` 覆盖 28 项端到端检查：单 worker、超时、取消、stdout/stderr、chroot/proot、输入限制、审计链、白名单、文件事务、路径别名、通道自愈、安全自检、cgroup 和重启恢复。
+- 本地有 19 组 Node 测试，覆盖持久 WebUI shell、日志渲染、审计/哈希链、加速策略、队列、事务对账、卸载归属、chroot 安全边界、晚起 App 附加组、启动保护、伪硬链接缓存、worker 单元、路径兼容和版本一致性等。
+- 真机脚本 `tests/device-live-check.sh` 覆盖 30 多项端到端检查：单 worker、超时、取消、stdout/stderr、chroot/proot、附加组和 `/sdcard`、`dsh-run --root`、ptrace 边界、输入限制、审计链、白名单、文件事务对账、路径别名、通道自愈、安全自检、cgroup 和重启恢复。
+- 发布包附带 `DEVELOPMENT.md` 和 `tests/`，方便自行复验。
 - 更完整的约束、真机验收清单、发布步骤和安全模型见 [DEVELOPMENT.md](DEVELOPMENT.md)。

@@ -88,6 +88,33 @@ try {
   assert.match(result.stdout + result.stderr, /hash mismatch|broken link/);
   fs.writeFileSync(logFile, original);
 
+  // A plain JSON line inserted after the chain started must be rejected, not
+  // silently skipped.
+  fs.writeFileSync(logFile, original + '{"v":1,"job":"injected"}\n');
+  result = verify();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout + result.stderr, /unchained record after chain was enabled|record without chain fields/);
+  fs.writeFileSync(logFile, original);
+
+  // The anchor file must still exist once chained records exist.
+  const chainFileEarly = path.join(state, 'audit.chain');
+  const chainStateEarly = fs.readFileSync(chainFileEarly, 'utf8');
+  fs.rmSync(chainFileEarly);
+  result = verify();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout + result.stderr, /state anchor is missing/);
+  fs.writeFileSync(chainFileEarly, chainStateEarly);
+
+  // Removing the oldest chained record is a truncation, not a normal roll.
+  {
+    const kept = original.split(/\r?\n/).filter(Boolean);
+    fs.writeFileSync(logFile, kept.slice(1).join('\n') + '\n');
+    result = verify();
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout + result.stderr, /anchor floor|broken link/);
+    fs.writeFileSync(logFile, original);
+  }
+
   // Removing a middle record breaks the sequence link.
   const lines = original.split(/\r?\n/).filter(Boolean);
   fs.writeFileSync(logFile, [lines[0], lines[2], ''].join('\n'));
@@ -104,6 +131,52 @@ try {
   assert.notEqual(result.status, 0);
   assert.match(result.stdout + result.stderr, /state anchor/);
   fs.writeFileSync(chainFile, chainOriginal);
+
+  // Rotation must advance the retained floor recorded in the anchor, so
+  // normal rotation does not look like truncation.
+  {
+    const rotRoot = path.join(tmpRoot, 'rot');
+    const rotState = path.join(rotRoot, 'state');
+    const rotConfig = path.join(rotState, 'config');
+    fs.mkdirSync(rotConfig, { recursive: true });
+    fs.writeFileSync(path.join(rotConfig, 'audit-chain'), '1\n');
+    fs.writeFileSync(path.join(rotConfig, 'audit-max-kb'), '64\n');
+    fs.writeFileSync(path.join(rotConfig, 'audit-rotations'), '1\n');
+    const rotHash = 'c'.repeat(64);
+    const rotLine = 'x'.repeat(70 * 1024) + ',"chain_seq":10,"chain_prev":"' + 'a'.repeat(64) +
+      '","chain_hash":"' + 'b'.repeat(64) + '"}\n';
+    fs.writeFileSync(path.join(rotState, 'audit.log'), rotLine);
+    fs.writeFileSync(path.join(rotState, 'audit.log.1'),
+      '{"v":1,"chain_seq":8,"chain_prev":"' + 'd'.repeat(64) + '","chain_hash":"' + 'e'.repeat(64) + '"}\n');
+    fs.writeFileSync(path.join(rotState, 'audit.chain'), '10 ' + rotHash + ' 8\n');
+    const script = `
+STATEDIR=${JSON.stringify(rotState)}
+AUDIT_LOG="$STATEDIR/audit.log"
+AUDIT_CHAIN="$STATEDIR/audit.chain"
+. "$1" || exit 1
+audit_prepare_log
+`;
+    const rot = spawnSync('/bin/sh', ['-c', script, 'dsh-audit-rot-test', auditLib], { encoding: 'utf8' });
+    assert.equal(rot.status, 0, rot.stderr || rot.stdout);
+    assert.equal(fs.readFileSync(path.join(rotState, 'audit.chain'), 'utf8').trim(),
+      '10 ' + rotHash + ' 10');
+  }
+
+  // Turning the chain off and on again starts a new segment at seq=1 instead
+  // of silently bridging an unchained gap. Legacy gaps must not break verify.
+  {
+    fs.rmSync(path.join(config, 'audit-chain'));
+    runAudit(makeJob('job-gap', 'echo gap\n'));
+    fs.writeFileSync(path.join(config, 'audit-chain'), '1\n');
+    runAudit(makeJob('job-seg2', 'echo seg2\n'));
+    const segEntries = readAudit();
+    const seg = segEntries.at(-1);
+    assert.equal(seg.chain_seq, 1);
+    assert.equal(seg.chain_prev, '-');
+    result = verify();
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /^audit-chain: ok records=4$/m);
+  }
 
   // Disabled chain keeps the legacy record shape.
   fs.rmSync(path.join(config, 'audit-chain'));

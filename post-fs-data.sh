@@ -1,5 +1,6 @@
 #!/system/bin/sh
 STATEDIR=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
+umask 077
 OVROOT="$STATEDIR/overlay"
 MANIFEST="$OVROOT/manifest"
 PENDING="$OVROOT/pending"

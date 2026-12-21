@@ -59,9 +59,10 @@ try {
       'client/accel.sh', 'client/accel-policy', 'client/dsh-accel-shim',
       'client/dsh-root', 'client/dsh-apply', 'client/dsh-chroot', 'client/dsh-run',
       'accel-install.sh', 'chroot-run.sh', 'fix-fake-links.sh', 'bin/dsh-txn',
-      'bin/dsh-done-clean', 'bin/dsh-audit',
+      'bin/dsh-done-clean', 'bin/dsh-audit', 'bin/dsh-chroot-helper',
     ];
     for (const file of modFiles) fs.writeFileSync(path.join(mod, file), file + '\n');
+    fs.chmodSync(path.join(mod, 'bin', 'dsh-chroot-helper'), 0o755);
     fs.writeFileSync(path.join(rootfs, 'usr', 'bin', 'dpkg'), 'dpkg\n');
     for (const name of ['dsh-root', 'dsh-apply', 'dsh-chroot', 'dsh-run']) {
       fs.writeFileSync(path.join(rootfs, 'usr', 'local', 'bin', name), 'x\n', { mode: 0o755 });
@@ -117,10 +118,12 @@ try {
       'install_prompt_plugin() { echo install_prompt >> "$CALLS"; }',
       'remove_agents_note() { echo remove_agents >> "$CALLS"; }',
       'detect_app_groups() { :; }',
+      'refresh_app_groups() { :; }',
       'maintain_chroot_ready() { echo maintain >> "$CALLS"; }',
       'ensure_accel_shims() { echo shims >> "$CALLS"; }',
       fn('rootfs_stamp'),
       fn('chroot_marker_ok'),
+      fn('chroot_app_marker_ok'),
       fn('maintenance_signature'),
       fn('write_maintenance_stamp'),
       fn('maintenance_stamp_matches'),
@@ -132,11 +135,11 @@ try {
       'expected=$(stat -c "%d %i" "$ROOTFS" | tr " " ":")',
       'dpkgino=$(stat -c %i "$ROOTFS/usr/bin/dpkg")',
       'echo "expected=$expected:$dpkgino"',
-      'printf "1 %s\\n" "$stamp" > "$CHROOT_READY"',
-      'printf "1 stale\\n" > "$CHROOT_ROOT_READY"',
-      'chroot_marker_ok "$CHROOT_READY" && echo "marker_ok=yes" || echo "marker_ok=no"',
+      'printf "2 %s 0\\n" "$stamp" > "$CHROOT_READY"',
+      'printf "2 stale\\n" > "$CHROOT_ROOT_READY"',
+      'chroot_app_marker_ok "$CHROOT_READY" && echo "marker_ok=yes" || echo "marker_ok=no"',
       'chroot_marker_ok "$CHROOT_ROOT_READY" && echo "stale_ok=yes" || echo "stale_ok=no"',
-      'printf "1 %s\\n" "$stamp" > "$CHROOT_ROOT_READY"',
+      'printf "2 %s\\n" "$stamp" > "$CHROOT_ROOT_READY"',
       'write_maintenance_stamp || exit 21',
       'maintenance_stamp_matches && echo "match=yes" || echo "match=no"',
       ': > "$CALLS"',

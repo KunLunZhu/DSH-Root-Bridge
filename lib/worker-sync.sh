@@ -57,7 +57,7 @@ install_prompt_plugin() {
   chown "$APP_UID:$APP_UID" "$ppp_dir" 2>/dev/null
   chcon_rootfs_paths "$ppp_dir"
   if [ "$ppp_force" = "1" ] || [ ! -f "$ppp_file" ] || \
-     ! grep -F -q 'dsh-root-bridge:v3.15.1:prompt' "$ppp_file" 2>/dev/null; then
+     ! grep -F -q 'dsh-root-bridge:v3.16.0:prompt' "$ppp_file" 2>/dev/null; then
     cp "$ppp_src" "$ppp_file.new.$$" 2>/dev/null &&
       chmod 0644 "$ppp_file.new.$$" &&
       chown "$APP_UID:$APP_UID" "$ppp_file.new.$$" 2>/dev/null &&
@@ -143,7 +143,7 @@ setup_channel() {
   case "$APP_GID" in
     ''|*[!0-9]*) APP_GID=$APP_UID ;;
   esac
-  detect_app_groups
+  refresh_app_groups
   detect_rootfs_context
 
   mkdir -p "$CHAN" "$QUEUE_ROOT" "$QUEUE_CHROOT" "$RUNNING" "$DONE" 2>/dev/null
@@ -206,6 +206,7 @@ detect_app_groups() {
   APP_GROUPS=""
   [ -x "$BB" ] || return 0
   [ -n "$APP_UID" ] || return 0
+  dsh_proc_root=${DSH_PROC_ROOT:-/proc}
   APP_GROUPS=$("$BB" awk -v uid="$APP_UID" '
     /^Uid:/ { mine = ($2 == uid) }
     mine && /^Groups:/ {
@@ -213,10 +214,32 @@ detect_app_groups() {
       for (i = 2; i <= NF; i++) s = s (i > 2 ? "," : "") $i
       if (s != "") { print s; exit }
     }
-  ' /proc/[0-9]*/status 2>/dev/null | head -n 1)
+  ' "$dsh_proc_root"/[0-9]*/status 2>/dev/null | head -n 1)
   case "$APP_GROUPS" in
     ''|*[!0-9,]*) APP_GROUPS="" ;;
   esac
+}
+
+# The app process can start after the worker (boot order, force-stop, profile
+# restart). Never keep an empty supplementary-group list forever, and force a
+# fresh app probe when the detected list changes. Keep the last known list if
+# a transient scan finds no process.
+refresh_app_groups() {
+  rag_prev=$APP_GROUPS
+  detect_app_groups
+  if [ -z "$APP_GROUPS" ] && [ -n "$rag_prev" ]; then
+    APP_GROUPS=$rag_prev
+    APP_GROUPS_NEXT_CHECK=$((SECONDS + ${DSH_GROUPS_RESCAN_SECONDS:-300}))
+    return 0
+  fi
+  if [ "$APP_GROUPS" != "$rag_prev" ]; then
+    [ -n "${CHROOT_READY:-}" ] && rm -f "$CHROOT_READY" 2>/dev/null
+    if [ -n "$APP_GROUPS" ]; then
+      log_msg "app supplementary groups detected: $APP_GROUPS"
+    fi
+  fi
+  APP_GROUPS_NEXT_CHECK=$((SECONDS + ${DSH_GROUPS_RESCAN_SECONDS:-300}))
+  return 0
 }
 
 install_chroot_layout() {
@@ -297,14 +320,29 @@ chroot_marker_ok() {
   cmo_file=$1
   cmo_value=""
   [ -r "$cmo_file" ] && IFS= read -r cmo_value < "$cmo_file" 2>/dev/null || true
-  [ -n "$cmo_value" ] && [ "$cmo_value" = "1 $(rootfs_stamp)" ]
+  [ -n "$cmo_value" ] && [ "$cmo_value" = "2 $(rootfs_stamp)" ]
+}
+
+chroot_app_marker_ok() {
+  cam_file=$1
+  cam_value=""
+  [ -r "$cam_file" ] && IFS= read -r cam_value < "$cam_file" 2>/dev/null || true
+  cam_want="2 $(rootfs_stamp)"
+  [ -n "$APP_GROUPS" ] && cam_want="$cam_want $APP_GROUPS"
+  [ -n "$cam_value" ] && [ "$cam_value" = "$cam_want" ]
 }
 
 write_chroot_marker() {
   wcm_file=$1
   wcm_stamp=$2
+  wcm_groups=${3:-}
   wcm_tmp="$CHAN/.chroot-marker.$$"
-  if printf '1 %s\n' "$wcm_stamp" > "$wcm_tmp" 2>/dev/null &&
+  if [ -n "$wcm_groups" ]; then
+    wcm_line="2 $wcm_stamp $wcm_groups"
+  else
+    wcm_line="2 $wcm_stamp"
+  fi
+  if printf '%s\n' "$wcm_line" > "$wcm_tmp" 2>/dev/null &&
      chmod 0644 "$wcm_tmp" 2>/dev/null &&
      mv -f "$wcm_tmp" "$wcm_file" 2>/dev/null; then
     return 0
@@ -380,7 +418,7 @@ probe_chroot_app() {
   fi
   pca_out_text=$(cat "$pca_out" 2>/dev/null)
   probe_log_line "app probe rc=$pca_rc ${pca_out_text}"
-  if [ "$pca_rc" -eq 0 ] && write_chroot_marker "$CHROOT_READY" "$pca_stamp"; then
+  if [ "$pca_rc" -eq 0 ] && write_chroot_marker "$CHROOT_READY" "$pca_stamp" "$APP_GROUPS"; then
     rm -f "$pca_out" "$PROBE_APP_REASON" 2>/dev/null
     PROBE_APP_FAIL_LOGGED=0
     log_msg "chroot ready app uid=$APP_UID groups=$APP_GROUPS"
@@ -466,7 +504,7 @@ probe_chroot() {
 maintain_chroot_ready() {
   mcr_need_app=0
   mcr_need_root=0
-  chroot_marker_ok "$CHROOT_READY" || mcr_need_app=1
+  chroot_app_marker_ok "$CHROOT_READY" || mcr_need_app=1
   chroot_marker_ok "$CHROOT_ROOT_READY" || mcr_need_root=1
   if [ "$mcr_need_app" = 0 ] && [ "$mcr_need_root" = 0 ]; then
     return 0
@@ -492,6 +530,7 @@ maintenance_signature() {
     "$MODDIR/client/dsh-chroot" "$MODDIR/client/dsh-run" \
     "$MODDIR/accel-install.sh" "$MODDIR/chroot-run.sh" "$MODDIR/fix-fake-links.sh" \
     "$MODDIR/bin/dsh-txn" "$MODDIR/bin/dsh-done-clean" "$MODDIR/bin/dsh-audit" \
+    "$MODDIR/bin/dsh-chroot-helper" \
     2>/dev/null)
   printf '%s\n' "$ms_out"
 }
@@ -540,6 +579,8 @@ security_self_check() {
     security_check_one "$ROOTFS/usr/local/bin/$ssc_name" "0:0 755" || \
       ssc_bad="$ssc_bad bin/$ssc_name"
   done
+  ssc_helper_meta=$(stat -c '%u:%g %a' "$MODDIR/bin/dsh-chroot-helper" 2>/dev/null)
+  [ "$ssc_helper_meta" = "0:0 755" ] || ssc_bad="$ssc_bad helper"
   for ssc_name in lib.sh accel.sh accel-policy; do
     security_check_one "$ROOTFS/usr/local/lib/dshroot/$ssc_name" "0:0 644" || \
       ssc_bad="$ssc_bad lib/$ssc_name"
@@ -572,10 +613,16 @@ run_worker_maintenance() {
   rotate_worker_log
   : > "$WORKER_MAINT_MARK" 2>/dev/null
 
+  if [ -z "$APP_GROUPS" ] || \
+     [ "$SECONDS" -ge "${APP_GROUPS_NEXT_CHECK:-0}" ]; then
+    refresh_app_groups
+  fi
+
   mrm_fast=1
   maintenance_stamp_matches || mrm_fast=0
   if [ "$mrm_fast" = 1 ]; then
-    [ -f "$CHROOT_READY" ] && [ -f "$CHROOT_ROOT_READY" ] && \
+    chroot_app_marker_ok "$CHROOT_READY" && chroot_marker_ok "$CHROOT_ROOT_READY" && \
+      [ -x "$MODDIR/bin/dsh-chroot-helper" ] && \
       [ -x "$ROOTFS/usr/local/lib/dsh-accel/shim" ] && \
       [ -f "$ROOTFS/root/.dsh/root-bridge-prompt/index.js" ] && \
       [ -x "$ROOTFS/usr/local/bin/dsh-root" ] || mrm_fast=0
@@ -586,11 +633,12 @@ run_worker_maintenance() {
   install_prompt_plugin 1
   remove_agents_note
   if [ -z "$APP_GROUPS" ]; then
-    detect_app_groups
+    refresh_app_groups
   fi
   maintain_chroot_ready
   ensure_accel_shims
   security_self_check
+  harden_state_permissions
   [ -f "$CHROOT_READY" ] && write_maintenance_stamp
   return 0
 }

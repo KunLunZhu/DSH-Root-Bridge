@@ -3,6 +3,7 @@
 # required; do not replace it with a parallel worker pool. See DEVELOPMENT.md.
 PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin:${PATH:-/usr/bin:/bin}
 STATEDIR=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
+umask 077
 case "$0" in
   */*) MODDIR=${0%/*} ;;
   *) MODDIR=/data/adb/modules/dsh-ksu-bridge ;;

@@ -3,6 +3,7 @@ unset DSH_ROOT_STATEDIR DSH_ROOT_APPDIR DSH_ROOT_ROOTFS DSH_ROOT_MODDIR \
   DSH_ROOT_CHANNEL_NAME DSH_ROOT_MAX_OUTPUT_BYTES DSH_ROOT_FILE_LIMIT_KB
 PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin
 STATEDIR=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
+umask 077
 case "$0" in
   */*) MODDIR=${0%/*} ;;
   *) MODDIR=/data/adb/modules/dsh-ksu-bridge ;;

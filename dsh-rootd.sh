@@ -5,6 +5,9 @@
 # concurrently. queue/ and queue-chroot/ only set priority. See DEVELOPMENT.md.
 
 PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin
+# Job stdout/stderr files must stay readable by the App UID; worker state files
+# are tightened explicitly. Do not inherit a stricter umask from the supervisor.
+umask 022
 STATEDIR=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
 if [ -n "${DSH_ROOT_MODDIR:-}" ]; then
   MODDIR=$DSH_ROOT_MODDIR
@@ -47,10 +50,12 @@ PROBE_ROOT_REASON="$STATEDIR/chroot-probe-root.reason"
 CURRENT_PGID=""
 APP_GID=""
 APP_GROUPS=""
+APP_GROUPS_NEXT_CHECK=0
 ROOTFS_CONTEXT=""
 NL='
 '
 JOB_FILE_LIMIT_KB=${DSH_ROOT_FILE_LIMIT_KB:-524288}
+case "$JOB_FILE_LIMIT_KB" in ''|*[!0-9]*) JOB_FILE_LIMIT_KB=524288 ;; esac
 MAX_OUTPUT_BYTES=${DSH_ROOT_MAX_OUTPUT_BYTES:-8388608}
 ERROR_LOG_LIMIT_BYTES=${DSH_ROOT_ERROR_LOG_BYTES:-262144}
 JOB_SCRIPT_MAX_BYTES=${DSH_ROOT_SCRIPT_MAX_BYTES:-1048576}
@@ -93,6 +98,7 @@ if [ -f "$LOG" ]; then
   fi
 fi
 exec >> "$LOG" 2>&1
+harden_state_permissions
 
 trap cleanup_on_exit EXIT
 trap 'exit 130' INT
@@ -140,6 +146,14 @@ probe_chroot
 security_self_check
 [ -f "$CHROOT_READY" ] && write_maintenance_stamp
 recover_stale
+if [ -f "$TXN_BIN" ]; then
+  reconcile_out=$(DSH_ROOT_STATEDIR="$STATEDIR" /system/bin/sh "$TXN_BIN" --reconcile 2>&1)
+  if [ -n "$reconcile_out" ]; then
+    printf '%s\n' "$reconcile_out" | while IFS= read -r reconcile_line; do
+      [ -n "$reconcile_line" ] && log_msg "$reconcile_line"
+    done
+  fi
+fi
 clean_done_jobs
 log_msg "worker ready uid=$(id -u) channel=$CHAN"
 confirm_overlay_boot

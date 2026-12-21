@@ -54,21 +54,65 @@ WebUI 的 shell 命令遵守以下规则：
   root 时，让长任务留在 proot（`dsh-run --proot -- <命令>` 或
   `DSH_ACCEL_DISABLE=1`），不要为此引入并发。
 
-## root-mode chroot 探活
+## chroot 探活与受信任降权（v3.16.0）
 
 - 通道目录里有两个独立就绪标记：`chroot-ready`（App UID 的 app 模式）和
-  `chroot-root-ready`（`apt` / `dpkg` 用的受限 root 模式）。标记内容包含 rootfs
-  指纹；rootfs 顶层目录或 `/usr/bin/dpkg` 换了 inode 时，worker 会自动删除旧标记并
-  重新探活。
-- root 探活由 `chroot-run.sh --probe-root` 执行，走与真实 root 任务相同的私有挂载
-  命名空间、最小 `/dev` 和 `setpriv --bounding-set`。它故意不挂宿主 `/proc`、
-  `/sys`；能力裁剪用 `setpriv --dump` 和“`chroot` 必须失败”来验证。
+  `chroot-root-ready`（`apt` / `dpkg` 用的受限 root 模式）。标记内容现在是
+  `2 <rootfs 指纹> [附加组合集]`；app 标记带附加组指纹，附加组或 rootfs
+  顶层目录/`/usr/bin/dpkg` inode 变化时都会强制重探。旧版 `1 ...` 标记会被拒绝。
+- App 附加组在 worker 启动时探测；App 进程还没起来时，每轮维护和 chroot 任务
+  开始前都会补探（有 App 后每 300 秒再复探一次），不会永久缓存空组。探测结果
+  用于 `chroot-ready` 指纹、探活脚本检查以及真实任务。App 重启导致组变化时要
+  删除旧标记并重新探活。
+- app 探活由 `chroot-run.sh --probe` 建立私有挂载世界，再经模块自带的
+  `bin/dsh-chroot-helper exec --mode app` 进入 rootfs、降为 App UID 和附加组后
+  检查：uid 匹配、`id -G` 包含全部期望附加组、`/tmp` 可写、`/proc/self/status`
+  可读，以及实际挂载了 `/sdcard` 时能 `ls /sdcard`。
+- root 探活 `--probe-root` 走同一 helper 的 `--mode root`：保留
+  chown/dac_override/fowner/fsetid/setgid/setuid 六个能力，`/proc/self/status`
+  与 `/sys/kernel` 不可见，`/dev` 为最小 tmpfs，`dpkg --version` 可用，`chroot`
+  必须失败。
+- **降权边界**：helper 在模块目录（root:root 0755），由
+  `src/dsh-chroot-helper.c` 经 `scripts/build-helper.sh` 编译（默认 musl 静态
+  aarch64 二进制）。`chroot-run.sh` 不再在降权前调用 rootfs 的 `setpriv` 或
+  `/usr/bin/env`；`accel-install.sh` 解析 rootfs 内符号链接改用 helper 的
+  `resolve` 模式，不再执行 rootfs 的 `readlink`。helper 先 chroot，再完成
+  setgroups/setgid/setuid（app）或清 ambient、丢 bounding set、capset（root），
+  最后才 exec rootfs 的 bash。
+- root 模式在 capability 裁剪后还会设置 no_new_privs、seccomp 禁止
+  `ptrace` / `process_vm_readv` / `process_vm_writev` / `kcmp` / `pidfd_getfd`，
+  并设置 `PR_SET_DUMPABLE=0`；chroot-run 处理 root 任务或 root 探活时会先通过
+  helper `protect` 重新执行自身，把父 shell 也设为不可 dump。不要把这几步删掉。
+- 测试机内核的 `unshare -p` 和 `unshare -U` 都返回 EINVAL，不能把 PID/user
+  namespace 当作验收依赖；边界依靠受信任 helper、seccomp 和 dumpable。
+  rootfs 里的 bash 仍在降权后以 UID 0 + 六个能力执行，这是 root 模式的设计权限；
+  它不是对抗恶意 rootfs 或恶意内核的强隔离。
 - 探活失败时删除对应标记，把原因写进 `chroot-probe.log` 和
   `chroot-probe-app.reason` / `chroot-probe-root.reason`。root 探活失败只影响 root
   模式：自动 `apt` / `dpkg` 回退 proot 并明确提示“root 加速不可用，装包可能失败”，
   app 模式仍可正常加速。
 - 客户端在提交 root 模式 chroot 任务前会检查 `chroot-root-ready`；worker 在真正
-  执行前会再检查一次，避免探活失败的 root 任务误走 chroot。
+  执行前会再检查一次，避免探活失败的 root 任务误走 chroot。`dsh-run --root`
+  现在强制走 chroot，探活未通过直接报错，不回落 proot；`--proot` 与 `--root`
+  是参数冲突。`security_self_check` 会检查模块 helper 的属主和权限。
+
+## 文件事务崩溃对账（v3.16.0）
+
+- `bin/dsh-txn --reconcile` 由 `dsh-rootd.sh` 在 `recover_stale` 之后、开始新任务
+  之前执行。`recover_stale` 杀运行中任务组后会等进程组退出，避免对账与旧任务竞争。
+- 处理 `prepared` 事务：替换事务的目标哈希等于 `hash_after` 就补记 `committed`
+  （可以继续回滚）；等于 `hash_before` 记 `aborted`（未执行）；目标缺失、备份缺失
+  或校验不符、目标被其他写入改动都记 `conflict` 并保留备份。删除事务的目标不存在
+  记 `committed`，仍是旧内容记 `aborted`，其他记 `conflict`。回滚途中崩溃导致
+  `committed` 但目标已回到 `hash_before` 的，补记 `rolled_back`。
+- `conflict` / `prepared` / `failed` 事务不自动清理；`aborted` 可以和
+  `committed` / `rolled_back` 一起按 `txn-keep` 清理。WebUI 会显示
+  「未执行（中断）」和「冲突（已保留备份）」。
+- 事务状态写入改为临时文件原子替换；事务运行期间 WebUI 的「重启后台」会直接拒绝
+  并显示 job 号，等任务结束或取消后再重启。
+- 回归：`tests/txn-reconcile.test.js`（状态机）、`tests/device-live-check.sh`
+  的 `transaction crash reconciliation states` 和可选重启恢复里的
+  `worker startup reconciles prepared transactions` / `reconciled transaction can be rolled back`。
 
 ## 特权任务审计日志
 
@@ -86,8 +130,16 @@ WebUI 的 shell 命令遵守以下规则：
   凭据等模式，但不能保证覆盖所有敏感参数，文档和界面都要提醒分享前检查。
 - 审计能追溯；可选的防篡改链（`config/audit-chain=1`）让每条记录带 `chain_seq` /
   `chain_prev` / `chain_hash`，`bin/dsh-audit verify` 可检查改日志、删记录和过期的
-  `audit.chain` 状态锚点。但模块把 root 权限给了 App UID，拿到 root 桥的人也能改
-  `audit.chain`，所以它不是强隔离；提交来源也是自报字段，不能做安全判断。
+  `audit.chain` 状态锚点。链锚点格式为 `<head_seq> <head_hash> <floor_seq>`：
+  `floor_seq` 是当前链段还保留着的最早序号，轮转会更新它，用来发现链开头被截断；
+  链开启后的无链记录、链锚点丢失/损坏、中间删除、改内容都会失败。关闭防篡改链
+  后再开启会开始新链段（`chain_seq=1`、`chain_prev=-`）；开启前的未链历史按
+  `config/audit-chain` 的 mtime 判定，不会整份误报，但开启后新出现的无链记录会失败。
+  但模块把 root 权限给了 App UID，拿到 root 桥的人也能改 `audit.chain`，所以它不是
+  强隔离；提交来源也是自报字段，不能做安全判断。
+- 链开启时追加失败不能静默写一条无链记录：`audit_append_chained` 在追加 log 后写
+  锚点失败会告警，`audit_job` 只有在前置状态损坏、根本没法生成链记录时才写无链
+  后备记录并告警；`audit.verify` 会把这种记录当作链异常。
 - `error.log` 仍是可选的异常详细记录（失败任务、stderr、开关在设置页）；审计日志
   是始终存在的结果摘要，二者不要混用，清空异常日志不影响审计日志。
 - WebUI 的审计页会按时间顺序合并 `audit.log.1…10` 和当前 `audit.log`，再截取最后
@@ -150,7 +202,7 @@ WebUI 的 shell 命令遵守以下规则：
   `sleep 0.1`）。真机验收用 `tests/device-idle-check.sh`（60 秒，默认阈值 0.2%
   单核；也检查是否退回轮询）。
 
-## 安全模型与威胁边界（v3.13.0）
+## 安全模型与威胁边界（v3.13.0，v3.16.0 补充）
 
 - **信任来自哪里**：root 桥让 App UID 可以提交任意 root 任务，这是功能前提，不是
   漏洞边界。通道目录在 app 私有目录、0700，只有 App UID 和 root 可访问；提交来源
@@ -169,16 +221,36 @@ WebUI 的 shell 命令遵守以下规则：
   `stat` 大小检查，超过 4096 字节直接拒绝，**不能**只检查截断后的前缀（超过截断
   长度的内容可夹带控制符）。shell 白名单无法覆盖所有绕过方式，只作为可选收紧开关。
 - **rootfs 自检**：`security_self_check` 在启动和完整维护时检查客户端脚本（root:root
-  755）、lib（root:root 644）、加速 shim（App UID 755）、prompt（App UID 644）的
-  属主、权限和上下文，结果写入 `security.state`；只检查模块管理的文件，不遍历整个
-  rootfs。
-- **审计**：默认只记摘要和哈希；可选防篡改链能发现日志内容被改、记录被删或链状态
-  不一致，但拿到 root 的人可以同时重写 `audit.chain`，且旧审计日志可能因轮转消失；
-  它面向个人自用留痕，不是对外审计证据。
+  755）、lib（root:root 644）、加速 shim（App UID 755）、prompt（App UID 644）和
+  模块自带 helper（root:root 755）的属主、权限和上下文，结果写入
+  `security.state`；只检查模块管理的文件，不遍历整个 rootfs。
+- **rootfs 程序不再先于降权执行（v3.16.0）**：chroot 的 chroot/setuid/capset 由
+  `bin/dsh-chroot-helper` 完成，降权前不执行 rootfs 的 `setpriv`、`env` 或
+  `readlink`；root 模式用 seccomp 禁止 ptrace 等进程操作，并把父 shell 设为不可
+  dump。rootfs 里的 bash 仍在降权后执行，root 模式仍是 UID 0，不是强沙箱；
+  PID/user namespace 在测试机不可用，不能作为隔离前提。
+- **审计**：默认只记摘要和哈希；可选防篡改链能发现日志内容被改、缺链字段、记录被
+  删、链开头被截断、链状态/锚点不一致以及链开启后的无链记录；正常轮转更新保留
+  下限，关闭再开启按链段处理。拿到 root 的人可以同时重写 `audit.chain`，且旧审计
+  日志可能因轮转消失；它面向个人自用留痕，不是对外审计证据。
 - **其他**：模块脚本不联网；WebUI 通过 SukiSU root shell 执行；Chroot 使用私有挂载
   命名空间，但不挂宿主 `/proc`、`/sys`；启动保护只覆盖模块能运行的情况，系统起不来
   仍需救砖。WebUI 的清理、回滚、重启后台、取消任务等破坏性操作保留二次确认；
   智能体侧 root 命令仍保持自动执行，避免破坏日常使用流程。
+
+## 权限收紧和 umask（v3.16.0）
+
+- `service.sh` / `watchdog.sh` / `post-fs-data.sh` / `boot-confirm.sh` / `action.sh`
+  使用 `umask 077` 创建日志和状态文件。`dsh-rootd.sh` 自己显式 `umask 022`，因为
+  队列里的 stdout/stderr 文件必须能被 App UID 读取；不要改成 077。
+- `harden_state_permissions` 在 worker 启动和完整维护时把状态目录、`config/`、
+  `overlay/`、`backups/`、`transactions/` 设为 0700，把状态目录顶层普通文件设为
+  0600。不要递归改 `overlay/files/` 或事务备份文件的权限：暂存文件和回滚备份要
+  保留目标原来的 mode。worker 日志轮转后也会补 `chmod 0600`。
+- `ulimit -f` 在 mksh/bash 以 512 字节块计数，`lib/worker-job.sh` 用
+  `JOB_FILE_LIMIT_KB * 2` 换算；默认 524288 KiB 对应 512 MiB。
+- 卸载脚本重写 `cordis.patch.yml` / `AGENTS.md` 时必须保留原来的属主、权限和
+  SELinux 上下文（`apply_ref_meta`）；临时文件已继承相同上下文时跳过 chcon。
 
 ## 路径兼容与自动探测
 
@@ -255,6 +327,11 @@ node scripts/check-version.js
 node tests/shell-syntax.test.js
 node tests/worker-units.test.js
 node tests/path-discovery.test.js
+node tests/app-groups.test.js
+node tests/chroot-boundary.test.js
+node tests/dsh-run-proot.test.js
+node tests/txn-reconcile.test.js
+node tests/uninstall-ownership.test.js
 node tests/version-consistency.test.js
 node tests/webui-persistent-shell.test.js
 node tests/webui-log-render.test.js
@@ -262,8 +339,7 @@ node tests/audit-log.test.js
 node tests/audit-chain.test.js
 node tests/accel-policy.test.js
 node tests/queue-lanes.test.js
-node tests/dsh-run-proot.test.js
-node tests/fake-links-cache.test.js
+node tests/fake-links-cache.test.js   # proot 下可能 EPERM，用 dsh-chroot 跑
 node tests/boot-guard.test.js
 node tests/worker-log-rotate.test.js
 node tests/worker-idle-wake.test.js
@@ -308,6 +384,13 @@ sh /path/to/tests/device-idle-check.sh 60
 - mksh/bash 语法与 shellcheck 错误级检查（`shell-syntax.test.js`）
 - watchdog 状态目录自愈（`worker-units.test.js`）、审计链校验按钮的禁用/启用分支（`webui-persistent-shell.test.js`）
 - 状态页取消命令、维护页启动保护详情/清理命令
+- 晚起 App 附加组探测、组指纹和 chroot 标记失效（`app-groups.test.js`）
+- `dsh-run --root` 强制 chroot、参数冲突、chroot 内拒绝（`dsh-run-proot.test.js`）
+- 事务 `prepared` 状态对账、回滚途中崩溃、冲突保留备份（`txn-reconcile.test.js`）
+- 卸载重写文件保留属主/权限（`uninstall-ownership.test.js`）
+- 审计链缺链字段、锚点丢失、链开头截断、关闭再开启链段、轮转更新下限（`audit-chain.test.js`）
+- chroot 降权边界静态检查（`chroot-boundary.test.js`）
+- 真机：附加组与 `/sdcard`、`dsh-run --root`、ptrace 被禁止、事务对账、重启恢复和可回滚
 
 CI 工作流 `.github/workflows/webui-tests.yml` 在每次 push（main）和 PR 时都会
 自动安装 mksh/shellcheck 并运行上述测试，不再按路径过滤，避免漏掉生命周期脚本。
@@ -344,6 +427,9 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] WebUI 状态页分开显示「Chroot（app）」和「Chroot（root）」，root 探活失败时显示失败原因，app 模式仍可用
 - [ ] root 探活失败时自动 `apt` / `dpkg` 留在 proot 并提示“root 加速不可用，装包可能失败”；`dsh-chroot --root` / `dsh-run --chroot --root` 报清楚原因
 - [ ] root 探活通过时 `dsh-chroot --root 'id'` 返回受限 root；探活没有挂载宿主 `/proc`、`/sys`
+- [ ] `dsh-chroot 'id -G'` 包含 App 的附加组、`ls /sdcard` 可读；App 进程晚于 worker 启动后也会补齐（重启 worker 验证）
+- [ ] `dsh-run --root -- 'echo $DSH_CHROOT_ACTIVE'` 输出 1；`--proot --root` 报参数冲突；受限 root 里 ptrace 父进程失败
+- [ ] rootfs 里的 `/usr/bin/setpriv` 临时替换后，新的 chroot 任务不会再执行它（真机手工验证后恢复原文件）
 - [ ] 成功 / 失败 / 超时 / 排队过期 / worker 重启恢复的 root、chroot、txn 任务都能在审计日志查到；`done` 清理后历史仍在
 - [ ] 审计日志默认不含环境变量、stdin、文件内容和敏感命令原文；打开完整命令开关后才出现原文；文件权限 0600
 - [ ] 调整审计日志大小上限和轮转份数后旧文件正确轮转、超出的旧份被删除；WebUI 审计日志可过滤、搜索、复制、清空，轮转后的旧记录仍显示
@@ -363,13 +449,15 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] chroot 任务超时后进程组、临时文件、挂载命名空间都清理干净
 - [ ] DSH Go 的 `tawcroot:link:*` 伪硬链接在 chroot 任务前可还原，Git 仓库在 proot 与 chroot 都能读
 - [ ] 连续执行 chroot 任务时，伪硬链接缓存会跳过未变化的重复扫描；新增/更新的 tawcroot 元数据或超过 TTL 后会重新扫描
-- [ ] 把「改动备份最多保留」改小后，旧 committed / rolled_back 记录会自动清理；failed / prepared / rollback_failed 记录保留
+- [ ] 把「改动备份最多保留」改小后，旧 committed / rolled_back / aborted 记录会自动清理；failed / prepared / rollback_failed / conflict 记录保留
+- [ ] 事务运行期间点「重启后台」会被挡住并显示 job 号；等事务结束再重启；启动时 `prepared` 事务按目标哈希对账，恢复出的 committed 可以回滚
+- [ ] 卸载后用 App UID 仍能原地写 `cordis.patch.yml`（属主/权限/上下文没变成 root）
 - [ ] 把任务记录保留条数改小后，旧任务自动清理；维护页「清理旧任务记录」二次确认后立即清理，数量和占用刷新正确
 - [ ] 维护页「清理事务备份」二次确认后立即按当前保留数量清理一次，数量刷新正确
 - [ ] 卸载模块后 `.dsh-root.v3` 通道目录被清理，`transactions/` 仍保留
 - [ ] 空闲时 worker 不再 0.1 秒轮询、CPU 接近 0，提交 root / chroot 任务能立即唤醒；`inotifyd` 退出或不可用时能重启监听或退回每秒轮询
 - [ ] 运行 `tests/device-idle-check.sh 60`：唤醒方式为 `event`，单核占比低于 0.2%，维护没有频繁起子进程
-- [ ] 运行 `tests/device-live-check.sh`（可选加 `DSH_DEVICE_TEST_RESTART=1`），单 worker、超时、取消、chroot/proot、job 输入限制、审计链校验、chroot root 白名单（含超长命令）、文件事务 replace/rollback/delete/stage/unstage、安全自检、worker/watchdog 不在 App cgroup、重启恢复全部通过
+- [ ] 运行 `tests/device-live-check.sh`（可选加 `DSH_DEVICE_TEST_RESTART=1`），单 worker、超时、取消、chroot/proot、附加组和 `/sdcard`、`dsh-run --root`、ptrace 边界、job 输入限制、审计链校验、chroot root 白名单（含超长命令）、文件事务 replace/rollback/delete/stage/unstage/对账、安全自检、worker/watchdog 不在 App cgroup、重启恢复全部通过
 - [ ] 手工验证路径兼容：状态目录的 `channel`/`rootfs`/`busybox` 别名指向正确；删除空的 `queue-chroot` 后提交一个 root 任务，目录能自动重建；新增一个带 `cordis.patch.yml` 的 profile 后，完整维护（或重启 worker）会给它补上提示词插件
 - [ ] 浅色和深色主题都实际打开看一遍：顶部标题、状态条、底部导航与背景协调，文字/状态色/心跳线清晰
 - [ ] 状态页显示事件唤醒 / 维护间隔 / 上次维护时间 / 安全自检正常；设置页可开关「审计日志防篡改链」，开启后 `dsh-audit verify` 通过，改一行日志会报错
@@ -391,6 +479,10 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] `node tests/shell-syntax.test.js`（mksh/bash/shellcheck）
 - [ ] `node tests/worker-units.test.js`
 - [ ] `node tests/path-discovery.test.js`
+- [ ] `node tests/app-groups.test.js`
+- [ ] `node tests/chroot-boundary.test.js`
+- [ ] `node tests/txn-reconcile.test.js`
+- [ ] `node tests/uninstall-ownership.test.js`
 - [ ] `node tests/version-consistency.test.js`
 - [ ] `node scripts/check-version.js`
 - [ ] `node tests/webui-persistent-shell.test.js`
@@ -405,8 +497,8 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] `node tests/worker-log-rotate.test.js`
 - [ ] `node tests/worker-idle-wake.test.js`
 - [ ] `mksh -n` / `bash -n` 全部脚本（`tests/shell-syntax.test.js` 会自动做）
-- [ ] 按上一版相同的文件列表打包 zip，校验 zip 完整性
-- [ ] 新增的 `lib/paths.sh`、`lib/worker-core.sh`、`lib/worker-sync.sh`、`lib/worker-job.sh`（644）和 `chroot-run.sh`、`accel-install.sh`、`fix-fake-links.sh`、`bin/`、`client/` 文件都已包含在 zip 中
+- [ ] 打包 zip：37 个运行时文件 + `bin/dsh-chroot-helper`（755）+ `DEVELOPMENT.md` + `tests/` + `scripts/`（3 个）+ `src/dsh-chroot-helper.c`；校验 zip 完整性和权限
+- [ ] 新增的 `lib/paths.sh`、`lib/worker-core.sh`、`lib/worker-sync.sh`、`lib/worker-job.sh`（644）、helper（755）和 `chroot-run.sh`、`accel-install.sh`、`fix-fake-links.sh`、`bin/`、`client/` 文件都已包含在 zip 中
 - [ ] 发布前安装到手机完成真机验收
 - [ ] 提交、打 tag、推送，创建 GitHub Release 并上传 zip
 - [ ] 验证 Release 资产 SHA-256、远端 `update.json` 和 purge 工作流

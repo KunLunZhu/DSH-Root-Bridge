@@ -1,5 +1,6 @@
 #!/system/bin/sh
 STATEDIR=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
+umask 077
 PENDING="$STATEDIR/overlay/pending"
 TIMEOUT="$STATEDIR/overlay/pending.timeout"
 LOG="$STATEDIR/overlay/boot.log"
