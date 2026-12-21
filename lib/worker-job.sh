@@ -25,6 +25,20 @@ pick_next_job() {
   return 0
 }
 
+# Remove symlinks for every control file the worker may read or write. Used
+# before recovery writes its own rc/stderr and before invalid jobs are moved
+# out of the queue, so a tampered job directory can never redirect a root
+# write to another file.
+sanitize_job_links() {
+  sjl_dir=$1
+  [ -n "$sjl_dir" ] || return 0
+  for sjl_name in kind timeout deadline mode cwd op target txid allow_empty source \
+      script env payload started ended rc stdout stderr pgid owner-marker cancel; do
+    [ -L "$sjl_dir/$sjl_name" ] && rm -f "$sjl_dir/$sjl_name" 2>/dev/null
+  done
+  return 0
+}
+
 validate_job_file() {
   vjf_file=$1
   vjf_max=$2
@@ -86,6 +100,7 @@ chroot_root_allowed() {
   cra_job=$1
   cra_cfg="$STATEDIR/config/chroot-root-allow"
   CHROOT_ROOT_ALLOW_ERROR=""
+  CHROOT_ROOT_ALLOW_ACTIVE=0
   [ -f "$cra_cfg" ] || return 0
   # Only treat the allowlist as active when it has at least one usable rule.
   # An absent/empty/comment-only file keeps the original "no restriction"
@@ -103,6 +118,7 @@ chroot_root_allowed() {
     break
   done < "$cra_cfg"
   [ "$cra_has" -eq 1 ] || return 0
+  CHROOT_ROOT_ALLOW_ACTIVE=1
 
   # Check the whole script up to a hard cap. Never inspect a truncated prefix:
   # padding past the cap could otherwise hide shell control operators.
@@ -194,7 +210,16 @@ move_to_done() {
   mv "$mv_done_src" "$DONE/$mv_done_id" 2>/dev/null
 }
 
+worker_self_pgid() {
+  wsp_line=""
+  IFS= read -r wsp_line < /proc/self/stat 2>/dev/null || return 1
+  wsp_rest=${wsp_line##*) }
+  set -- $wsp_rest
+  printf '%s\n' "${3:-}"
+}
+
 recover_stale() {
+  self_pgid=$(worker_self_pgid 2>/dev/null) || self_pgid=""
   for queue_dir in "$QUEUE_ROOT" "$QUEUE_CHROOT"; do
     for job in "$queue_dir"/*; do
       [ -d "$job" ] || continue
@@ -203,6 +228,11 @@ recover_stale() {
       case "$id" in
         ''|*[!A-Za-z0-9._-]*) rm -rf "$job"; continue ;;
       esac
+      if ! validate_job_inputs "$job"; then
+        sanitize_job_links "$job"
+        finish_bad_job "$job" 2 "dsh-root: $VJI_ERROR" invalid invalid_job
+        continue
+      fi
       printf '%s\n' "126" > "$job/rc"
       printf '%s\n' "dsh-root: worker restarted before execution; job was not run" >> "$job/stderr"
       audit_job "$job" 126 "not_executed" "worker_restart_queued" 0 0 0 1 1
@@ -215,11 +245,16 @@ recover_stale() {
     [ -d "$job" ] || continue
     [ -L "$job" ] && continue
     id=${job##*/}
+    sanitize_job_links "$job"
     pgid=$(cat "$job/pgid" 2>/dev/null)
     case "$pgid" in
       ''|*[!0-9]*) ;;
       *)
-        if kill -0 -- "-$pgid" 2>/dev/null; then
+        # Only kill a plausible process group, and never the worker's own
+        # group. The pgid file lives in an app-writable job directory.
+        if [ "${#pgid}" -le 9 ] && [ "$pgid" -ge 2 ] &&
+           { [ -z "$self_pgid" ] || [ "$pgid" != "$self_pgid" ]; } &&
+           kill -0 -- "-$pgid" 2>/dev/null; then
           kill -TERM -- "-$pgid" 2>/dev/null
           sleep 0.2
           kill -KILL -- "-$pgid" 2>/dev/null
@@ -283,9 +318,10 @@ terminate_group() {
 
 output_limit_exceeded() {
   ole_job=$1
-  for ole_file in "$ole_job/stdout" "$ole_job/stderr"; do
-    [ -f "$ole_file" ] || continue
-    ole_size=$(stat -c %s "$ole_file" 2>/dev/null)
+  # One stat process checks both streams; this runs every 100ms while a job is
+  # active, so avoid two forks per check.
+  ole_sizes=$(stat -c %s "$ole_job/stdout" "$ole_job/stderr" 2>/dev/null)
+  for ole_size in $ole_sizes; do
     case "$ole_size" in
       ''|*[!0-9]*) continue ;;
     esac
@@ -312,9 +348,7 @@ run_job() {
   jobdir=$1
   id=${jobdir##*/}
   if ! validate_job_inputs "$jobdir"; then
-    for vrf_name in rc stderr stdout started ended pgid owner-marker cancel; do
-      [ -L "$jobdir/$vrf_name" ] && rm -f "$jobdir/$vrf_name" 2>/dev/null
-    done
+    sanitize_job_links "$jobdir"
     finish_bad_job "$jobdir" 2 "dsh-root: $VJI_ERROR" invalid invalid_job
     return
   fi
@@ -354,9 +388,13 @@ run_job() {
     return
   fi
   remaining=$((deadline - now))
+  # Absolute deadline expressed with the shell's builtin SECONDS counter, so
+  # the per-tick timeout check does not fork date(1).
+  monitor_deadline=$((SECONDS + remaining))
 
   chroot_mode=""
   chroot_cwd=""
+  chroot_skip_env=0
   case "$kind" in
     shell)
       if [ ! -f "$jobdir/script" ]; then
@@ -413,11 +451,17 @@ run_job() {
           failed root_not_ready
         return
       fi
-      if [ "$chroot_mode" = "root" ] && ! chroot_root_allowed "$jobdir"; then
-        finish_bad_job "$jobdir" 126 \
-          "dsh-chroot: ${CHROOT_ROOT_ALLOW_ERROR:-root 模式命令不在允许列表内（检查 /data/adb/dsh-ksu-bridge/config/chroot-root-allow）}" \
-          failed not_allowed
-        return
+      if [ "$chroot_mode" = "root" ]; then
+        if ! chroot_root_allowed "$jobdir"; then
+          finish_bad_job "$jobdir" 126 \
+            "dsh-chroot: ${CHROOT_ROOT_ALLOW_ERROR:-root 模式命令不在允许列表内（检查 /data/adb/dsh-ksu-bridge/config/chroot-root-allow）}" \
+            failed not_allowed
+          return
+        fi
+        # The env file is sourced by the rootfs bash. When the allowlist is
+        # active, ignore it so env assignment cannot execute commands that
+        # bypass the script prefix check.
+        [ "${CHROOT_ROOT_ALLOW_ACTIVE:-0}" = "1" ] && chroot_skip_env=1
       fi
       ;;
     *)
@@ -455,13 +499,14 @@ run_job() {
     # keep the worker or supervisor lock alive after the worker is killed.
     close_lock_fds all
     { exec 3>&-; } 2>/dev/null
+    { exec 4>&-; } 2>/dev/null
     # ulimit -f counts 512-byte blocks in mksh; *_KB is in KiB.
     ulimit -f "$((JOB_FILE_LIMIT_KB * 2))" 2>/dev/null
     if [ "$kind" = "txn" ]; then
       exec /system/bin/setsid /system/bin/sh "$TXN_BIN" "$jobdir"
     elif [ "$kind" = "chroot" ]; then
       exec /system/bin/setsid /system/bin/sh "$MODDIR/chroot-run.sh" \
-        "$jobdir" "$ROOTFS" "$APP_UID" "$APP_GID" "$APP_GROUPS"
+        "$jobdir" "$ROOTFS" "$APP_UID" "$APP_GID" "$APP_GROUPS" "$chroot_skip_env"
     else
       exec /system/bin/setsid /system/bin/sh "$jobdir/script"
     fi
@@ -481,7 +526,7 @@ run_job() {
       break
     fi
     if [ $((monitor_tick % 2)) -eq 0 ]; then
-      if [ "$(date +%s)" -ge "$deadline" ]; then
+      if [ "$SECONDS" -ge "$monitor_deadline" ]; then
         timed_out=1
         break
       fi
@@ -491,7 +536,7 @@ run_job() {
       fi
     fi
     monitor_tick=$((monitor_tick + 1))
-    sleep 0.05
+    monitor_sleep 0.05
   done
 
   if [ "$timed_out" = "1" ] || [ "$output_limited" = "1" ] || [ "$cancelled" = "1" ]; then

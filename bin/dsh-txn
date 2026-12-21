@@ -147,11 +147,23 @@ apply_meta() {
 }
 
 create_tx() {
-  TXID=$(new_txid)
-  TX="$TXROOT/$TXID"
-  mkdir -p "$TX" 2>/dev/null || return 1
-  chmod 0700 "$TX" 2>/dev/null
-  return 0
+  ct_attempt=0
+  while [ "$ct_attempt" -lt 5 ]; do
+    TXID=$(new_txid)
+    case "$TXID" in
+      ''|*[!A-Za-z0-9._-]*)
+        ct_attempt=$((ct_attempt + 1))
+        continue
+        ;;
+    esac
+    TX="$TXROOT/$TXID"
+    if [ ! -e "$TX" ] && mkdir "$TX" 2>/dev/null; then
+      chmod 0700 "$TX" 2>/dev/null
+      return 0
+    fi
+    ct_attempt=$((ct_attempt + 1))
+  done
+  return 1
 }
 
 write_tx_field() {
@@ -359,7 +371,11 @@ validate_payload() {
   case "$vp_size" in
     ''|*[!0-9]*) fail "invalid payload size" ;;
   esac
-  [ "$vp_size" -le 134217728 ] || fail "payload is larger than 128 MiB"
+  vp_max=${DSH_ROOT_PAYLOAD_MAX_BYTES:-134217728}
+  case "$vp_max" in
+    ''|*[!0-9]*) vp_max=134217728 ;;
+  esac
+  [ "$vp_size" -le "$vp_max" ] || fail "payload is larger than $vp_max bytes"
   [ "$allow_empty" -eq 1 ] || [ "$vp_size" -gt 0 ] || fail "empty payload; pass --allow-empty only when intended"
 }
 
@@ -527,6 +543,18 @@ do_delete() {
   backup_target || fail "backup/verify failed; target unchanged"
   write_status "prepared"
   sync
+  CUR_HASH=$(hash_file "$TARGET") || {
+    write_status "failed"
+    fail "cannot re-hash target before delete"
+  }
+  if [ "$CUR_HASH" != "$HASH_BEFORE" ]; then
+    write_status "failed"
+    fail "target changed before delete; no removal"
+  fi
+  if ! meta_matches "$TARGET"; then
+    write_status "failed"
+    fail "target metadata changed before delete; no removal"
+  fi
   if ! rm -f "$TARGET" 2>/dev/null; then
     write_status "failed"
     fail "delete failed; target unchanged"

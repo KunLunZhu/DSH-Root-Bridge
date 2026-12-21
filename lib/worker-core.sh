@@ -35,6 +35,34 @@ harden_state_permissions() {
   return 0
 }
 
+# A FIFO opened read/write lets the job monitor wait with the shell builtin
+# read -t instead of forking /system/bin/sleep every 50ms. It is opened once by
+# the worker and inherited only by the monitor; job and wake-helper children
+# close fd 4 explicitly.
+open_monitor_tick() {
+  MONITOR_TICK_FD=0
+  mtf_fifo=${TICK_FIFO:-$STATEDIR/worker.tick}
+  rm -f "$mtf_fifo" 2>/dev/null
+  if mkfifo "$mtf_fifo" 2>/dev/null &&
+     chmod 0600 "$mtf_fifo" 2>/dev/null &&
+     exec 4<> "$mtf_fifo" 2>/dev/null; then
+    MONITOR_TICK_FD=1
+  else
+    rm -f "$mtf_fifo" 2>/dev/null
+  fi
+  return 0
+}
+
+monitor_sleep() {
+  ms_seconds=${1:-0.05}
+  if [ "${MONITOR_TICK_FD:-0}" = 1 ]; then
+    read -r -t "$ms_seconds" ms_tick <&4 2>/dev/null || true
+  else
+    sleep "$ms_seconds"
+  fi
+  return 0
+}
+
 rotate_worker_log() {
   [ -f "$LOG" ] || return 0
   load_worker_log_limit
@@ -103,6 +131,8 @@ append_error_log() {
 
 cleanup_on_exit() {
   stop_wake_helpers 2>/dev/null
+  { exec 4>&-; } 2>/dev/null
+  [ -n "${TICK_FIFO:-}" ] && rm -f "$TICK_FIFO" 2>/dev/null
   if [ -n "$CURRENT_PGID" ]; then
     kill -TERM -- "-$CURRENT_PGID" 2>/dev/null
     sleep 0.2
@@ -173,6 +203,7 @@ start_wake_helpers() {
   (
     close_lock_fds all
     { exec 3>&-; } 2>/dev/null
+    { exec 4>&-; } 2>/dev/null
     exec >/dev/null 2>&1
     export DSH_WAKE_FIFO="$WAKE_FIFO"
     export DSH_WAKE_Q1="$QUEUE_ROOT:mnyd"

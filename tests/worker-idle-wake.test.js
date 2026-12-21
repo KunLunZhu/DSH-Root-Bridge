@@ -18,6 +18,7 @@ const workerSource = [
   fs.readFileSync(path.join(repoRoot, 'lib', 'worker-sync.sh'), 'utf8'),
   fs.readFileSync(path.join(repoRoot, 'lib', 'worker-job.sh'), 'utf8'),
 ].join('\n');
+const idleCheckSource = fs.readFileSync(path.join(repoRoot, 'tests', 'device-idle-check.sh'), 'utf8');
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-worker-idle-test-'));
 
 function extractFunction(name) {
@@ -45,6 +46,22 @@ try {
   assert.equal(/loop_count/.test(mainLoop), false, 'old loop_count maintenance is back');
   assert.match(mainLoop, /start_wake_helpers/);
   assert.match(workerSource, /inotifyd/);
+  // The job monitor must not fork sleep/date per 50ms tick. It waits with the
+  // builtin read -t on fd 4, uses SECONDS for the deadline, and checks both
+  // output files with a single stat.
+  assert.match(workerSource, /open_monitor_tick\(\)/);
+  assert.match(workerSource, /monitor_sleep\(\)/);
+  assert.match(workerSource, /read -r -t "\$ms_seconds" ms_tick <&4/);
+  assert.match(workerSource, /monitor_deadline=\$\(\(SECONDS \+ remaining\)\)/);
+  assert.match(workerSource, /stat -c %s "\$ole_job\/stdout" "\$ole_job\/stderr"/);
+  assert.equal(/(^|\n)[ \t]*sleep 0\.05/.test(workerSource), false, 'job monitor still forks sleep 0.05');
+  assert.match(workerEntry, /open_monitor_tick/);
+  // The idle check must detach when launched through dsh-root, otherwise it
+  // measures the worker's per-job monitor loop and reports a false failure.
+  assert.match(idleCheckSource, /DSH_JOB_DIR/);
+  assert.match(idleCheckSource, /DSH_CHROOT_ACTIVE/);
+  assert.match(idleCheckSource, /DSH_IDLE_DETACHED/);
+  assert.match(idleCheckSource, /setsid/);
 
   {
     const root = path.join(tmpRoot, 'wake');

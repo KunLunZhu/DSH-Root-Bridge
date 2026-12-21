@@ -1,14 +1,63 @@
 #!/system/bin/sh
 # Device-side idle acceptance check for the root worker.
-# Run from an Android root shell (for example via dsh-root), not inside proot:
+# Run from an Android root shell, not inside proot:
 #   sh /path/to/device-idle-check.sh [seconds]
 # It samples the live worker tree for N seconds (default 60), reports CPU ticks
 # and context switches, and fails when the worker was polling or spent more
 # than 0.2% of one CPU core on average while idle.
+#
+# dsh-root is supported: when launched as a shell job the script detects
+# DSH_JOB_DIR, re-launches itself in a detached session after the job returns,
+# and writes the report to /data/local/tmp/dsh-idle-check.out (override with
+# DSH_IDLE_OUT). This avoids measuring the worker's per-job monitor loop.
+# Do not use dsh-chroot: the chroot view cannot see the Android worker PIDs.
 
 SECS=${1:-60}
 case "$SECS" in ''|*[!0-9]*) echo "usage: $0 [seconds]" >&2; exit 2 ;; esac
 [ "$SECS" -ge 10 ] && [ "$SECS" -le 600 ] || { echo "seconds must be 10..600" >&2; exit 2; }
+
+if [ "${DSH_CHROOT_ACTIVE:-0}" = 1 ]; then
+  echo "FAIL: run this check outside chroot (use dsh-root, not dsh-chroot)" >&2
+  exit 2
+fi
+
+if [ -n "${DSH_JOB_DIR:-}" ] && [ "${DSH_IDLE_DETACHED:-0}" != 1 ]; then
+  SELF=$0
+  case "$SELF" in
+    /*) ;;
+    *) SELF="$(cd "$(dirname "$SELF")" 2>/dev/null && pwd)/$(basename "$SELF")" ;;
+  esac
+  [ -r "$SELF" ] || { echo "FAIL: cannot locate $0" >&2; exit 2; }
+  SETSID=$(command -v setsid 2>/dev/null) || SETSID=""
+  [ -n "$SETSID" ] || { echo "FAIL: setsid not found; run this outside the bridge job" >&2; exit 2; }
+  OUT=${DSH_IDLE_OUT:-/data/local/tmp/dsh-idle-check.out}
+  case "$OUT" in
+    /*) ;;
+    *) OUT="/data/local/tmp/$OUT" ;;
+  esac
+  mkdir -p "${OUT%/*}" 2>/dev/null
+  rm -f "$OUT" 2>/dev/null
+  (
+    umask 077
+    unset DSH_JOB_DIR DSH_CHROOT_ACTIVE
+    DSH_IDLE_DETACHED=1
+    export DSH_IDLE_DETACHED
+    exec "$SETSID" sh "$SELF" "$SECS" >"$OUT" 2>&1 </dev/null
+  ) &
+  # Keep the job shell alive briefly so the child can enter its new session
+  # before the worker sweeps leftover processes in the job's process group.
+  sleep 0.5
+  echo "dsh-idle-check: launched from a root-bridge job; measuring in the background."
+  echo "result=$OUT"
+  exit 0
+fi
+
+# Give the enclosing job and the worker's monitor loop time to stop before
+# taking the "before" snapshot.
+if [ "${DSH_IDLE_DETACHED:-0}" = 1 ]; then
+  sleep 2
+fi
+
 STATE=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
 HZ=100
 MAX_TICKS=$((SECS * HZ / 500))   # 0.2% of one core for SECS seconds

@@ -1,5 +1,29 @@
 # 更新日志
 
+## v3.16.1 — 长任务监控降耗与恢复、事务加固
+
+这次主要把长任务运行期间 worker 监控循环的 CPU 开销压下来，同时补上几处重启恢复和文件事务的边界检查。
+
+### ⚙️ 监控和功耗
+
+- 任务监控改用 shell 内建 `read -t` 等待（`worker.tick` FIFO + fd 4），用内建 `SECONDS` 检查超时，一次 `stat` 同时检查 stdout/stderr；完成/取消仍每 50ms 检测，超时和输出上限仍每 100ms 检查，响应周期不变。
+- 15 秒长任务实测 worker 监控开销从约 42% 单核降到约 13.5%；空闲仍接近 0。
+- job 和 wake-helper 子进程显式关闭 fd 4；卸载时清理 `worker.tick`。
+- `tests/device-idle-check.sh` 通过 `dsh-root` 运行时自动脱离 job 再测量，结果写到 `/data/local/tmp/dsh-idle-check.out`，避免把任务监控轮询算成空闲开销；在 `dsh-chroot` 里运行会直接提示改用 `dsh-root`。
+
+### 🛡️ 安全、恢复和事务
+
+- worker 重启恢复先校验排队任务，再清理控制文件符号链接才写 `rc`/`stderr`；运行中任务的 `pgid` 只接受合理范围，并避开 worker 自己的进程组。
+- 启用 `chroot-root-allow` 时，root 模式 chroot 忽略提交的 env 文件，只保留最小 PATH/HOME 和 `DEBIAN_FRONTEND=noninteractive`，避免 env 绕过脚本白名单。
+- `dsh-txn` 的 `delete` 在备份后、删除前重新核对内容哈希及权限/属主/上下文；`create_tx` 改用非递归 `mkdir` 并重试，避免事务号碰撞覆盖已有事务；payload 上限统一读取 `DSH_ROOT_PAYLOAD_MAX_BYTES`。
+- 更正说明：rootfs 属主恢复里的 `find -newercm` 比较的是文件 ctime 与 marker 的 mtime，原本就能覆盖保留时间戳的写入，这次没有改它。
+
+### 🧪 测试和文档
+
+- 补充 Node 回归：恢复阶段符号链接/pgid、白名单启用标记、env 跳过静态边界、delete 竞态、事务号碰撞、payload 上限、监控循环内建替换和合并 `stat`。
+- 真机 `device-live-check.sh` 新增“白名单启用时提交的 env 不执行”检查，发布前 36 项全部通过（含重启恢复、事务对账和回滚）。
+- README / README_EN / DEVELOPMENT 同步更新；CI 补跑此前遗漏的 4 个测试套件。
+
 ## v3.16.0 — 安全边界、崩溃恢复和更严格的审计
 
 这次修掉了几个在真机上能复现的问题：App 进程晚启动时 chroot 附加组一直是空、`dsh-run --root` 看起来是 root 其实留在 proot、受限 root 还会先执行 rootfs 里的程序；同时补上了事务崩溃对账、卸载保留归属、审计链严格校验和发布包内容。

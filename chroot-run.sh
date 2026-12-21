@@ -220,6 +220,7 @@ run_job_inner() {
   job_uid=$3
   job_gid=$4
   job_groups=$5
+  job_skip_env=${6:-0}
 
   job_id=${job_dir##*/}
   case "$job_id" in
@@ -231,6 +232,11 @@ run_job_inner() {
     app|root) ;;
     *) fail "invalid chroot mode" ;;
   esac
+  case "$job_skip_env" in
+    0|1) ;;
+    *) fail "invalid env mode" ;;
+  esac
+  [ "$mode" = root ] || job_skip_env=0
   case "$cwd" in
     /*) ;;
     *) fail "invalid cwd" ;;
@@ -269,9 +275,13 @@ run_job_inner() {
 
   trap 'rm -f "$host_script" "$host_env" 2>/dev/null' EXIT
 
-  inner='set -a
+  inner='if [ "$4" != 1 ]; then
+set -a
 . "$1" || exit 126
 set +a
+else
+export DEBIAN_FRONTEND=noninteractive
+fi
 [ -n "${HOME:-}" ] || export HOME=/root
 [ -n "${PATH:-}" ] || export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export DSH_CHROOT_ACTIVE=1
@@ -284,11 +294,11 @@ exec /bin/bash --noprofile --norc "$3"'
     # CAP_SYS_ADMIN/CAP_SYS_PTRACE/CAP_SYS_CHROOT a script cannot mount proc/sys,
     # inspect host processes, or escape the chroot.
     "$HELPER" exec --mode root --rootfs "$job_root" \
-      -- /bin/bash --noprofile --norc -c "$inner" bash "$guest_env" "$cwd" "$guest_script" || rc=$?
+      -- /bin/bash --noprofile --norc -c "$inner" bash "$guest_env" "$cwd" "$guest_script" "$job_skip_env" || rc=$?
   else
     "$HELPER" exec --mode app --rootfs "$job_root" \
       --uid "$job_uid" --gid "$job_gid" --groups "$job_groups" \
-      -- /bin/bash --noprofile --norc -c "$inner" bash "$guest_env" "$cwd" "$guest_script" || rc=$?
+      -- /bin/bash --noprofile --norc -c "$inner" bash "$guest_env" "$cwd" "$guest_script" "$job_skip_env" || rc=$?
   fi
   rm -f "$host_script" "$host_env" 2>/dev/null
   exit "$rc"
@@ -316,12 +326,12 @@ fi
 
 if [ "${1:-}" = "--inner" ]; then
   shift
-  run_job_inner "$1" "$2" "$3" "$4" "${5:-}"
+  run_job_inner "$1" "$2" "$3" "$4" "${5:-}" "${6:-0}"
   exit $?
 fi
 
 if [ "$#" -lt 5 ]; then
-  fail "usage: chroot-run.sh JOB_DIR ROOTFS APP_UID APP_GID APP_GROUPS"
+  fail "usage: chroot-run.sh JOB_DIR ROOTFS APP_UID APP_GID APP_GROUPS [SKIP_ENV]"
 fi
 exec "$BB" unshare -m --propagation private /system/bin/sh "$SELF" \
-  --inner "$1" "$2" "$3" "$4" "${5:-}"
+  --inner "$1" "$2" "$3" "$4" "${5:-}" "${6:-0}"

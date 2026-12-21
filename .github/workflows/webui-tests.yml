@@ -52,3 +52,11 @@ jobs:
         run: node tests/worker-log-rotate.test.js
       - name: Run worker idle wake test
         run: node tests/worker-idle-wake.test.js
+      - name: Run app supplementary groups test
+        run: node tests/app-groups.test.js
+      - name: Run chroot boundary test
+        run: node tests/chroot-boundary.test.js
+      - name: Run transaction reconciliation test
+        run: node tests/txn-reconcile.test.js
+      - name: Run uninstall ownership test
+        run: node tests/uninstall-ownership.test.js

@@ -197,9 +197,16 @@ WebUI 的 shell 命令遵守以下规则：
   队列协议和客户端不需要改。监听 helper 必须在自己的进程组里，启动前关闭 worker /
   supervisor 锁 fd 和 wake FIFO fd；停止时先按 `worker.wake.pid` 校验命令行里的
   `dsh-wake-helper` 再终止，避免 PID 复用误杀。
+- 任务运行期间也不能用每 50ms 一次的 `sleep`/`date`/两次 `stat` 轮询：worker 启动时
+  用 `open_monitor_tick` 建好 `worker.tick` FIFO（fd 4），`monitor_sleep` 用内建
+  `read -t` 等待；超时用 `monitor_deadline` + 内建 `SECONDS` 比较；输出上限用一次
+  `stat -c %s` 同时查 stdout/stderr。job 和 wake-helper 子进程要显式关闭 fd 4。
+  这样保持 50ms 的完成/取消检测周期和 100ms 的输出检查周期，却不会为每个 tick
+  启动多个子进程。
 - 这些约束由 `tests/worker-idle-wake.test.js`、`tests/worker-units.test.js` 回归
   （唤醒 helper 启停、加速入口条件安装、维护签名快路径、主循环不能出现
-  `sleep 0.1`）。真机验收用 `tests/device-idle-check.sh`（60 秒，默认阈值 0.2%
+  `sleep 0.1`、任务监控不能出现 `sleep 0.05`/`date` 轮询）。真机验收用
+  `tests/device-idle-check.sh`（60 秒，默认阈值 0.2%
   单核；也检查是否退回轮询）。
 
 ## 安全模型与威胁边界（v3.13.0，v3.16.0 补充）
@@ -214,12 +221,16 @@ WebUI 的 shell 命令遵守以下规则：
   `config/app-data-dir`。
 - **输入校验**：worker 执行前检查 job 文件不是符号链接、类型正确；脚本 ≤ 1 MiB、
   env ≤ 1 MiB、元数据 ≤ 64 KiB、txn payload ≤ 128 MiB（`DSH_ROOT_*_MAX_BYTES`
-  可调），超限按无效任务拒绝。它防误操作和明显异常输入，不是沙箱。
+  可调），超限按无效任务拒绝。worker 重启恢复时也先校验排队任务，再清理所有
+  控制文件的符号链接，最后才写 `rc`/`stderr`；运行中任务的 `pgid` 只接受合理范围
+  且不会杀掉 worker 自己的进程组。它防误操作和明显异常输入，不是沙箱。
 - **chroot root 模式**：默认保持原有行为；在 `config/chroot-root-allow` 写入非注释
   的命令前缀后，root 模式只执行单行、不含分号、管道、后台符号、反引号、
   `$(`、重定向等 shell 控制符且前缀匹配的脚本。启用白名单时，脚本文件必须先按
   `stat` 大小检查，超过 4096 字节直接拒绝，**不能**只检查截断后的前缀（超过截断
-  长度的内容可夹带控制符）。shell 白名单无法覆盖所有绕过方式，只作为可选收紧开关。
+  长度的内容可夹带控制符）。启用白名单时，root 模式 chroot 不再 source 任务提交的
+  env 文件，只保留最小 PATH/HOME 和 `DEBIAN_FRONTEND=noninteractive`，避免 env
+  成为绕过脚本检查的入口。shell 白名单无法覆盖所有绕过方式，只作为可选收紧开关。
 - **rootfs 自检**：`security_self_check` 在启动和完整维护时检查客户端脚本（root:root
   755）、lib（root:root 644）、加速 shim（App UID 755）、prompt（App UID 644）和
   模块自带 helper（root:root 755）的属主、权限和上下文，结果写入
@@ -352,11 +363,14 @@ bash tests/device-live-check.sh
 DSH_DEVICE_TEST_RESTART=1 bash tests/device-live-check.sh   # 包含杀 worker + watchdog 重启恢复
 ```
 
-空闲测量脚本在 Android root shell 里跑（可用 `dsh-root` 调用，把脚本路径换成
-rootfs 里的绝对路径）：
+空闲测量脚本在 Android root shell 里跑（把脚本路径换成 rootfs 里的绝对路径）。
+如果通过 `dsh-root` 调用，脚本会检测到自己在桥任务里，自动在后台脱离 job 测量，
+结果写到 `/data/local/tmp/dsh-idle-check.out`（可用 `DSH_IDLE_OUT` 指定路径）：
 
 ```sh
 sh /path/to/tests/device-idle-check.sh 60
+# 通过 dsh-root 调用时等任务返回后读取结果：
+cat /data/local/tmp/dsh-idle-check.out
 ```
 
 测试会从 `webroot/app.js` 提取实际的 WebUI shell 命令，在**同一个长期存活的
@@ -377,7 +391,7 @@ sh /path/to/tests/device-idle-check.sh 60
 - 启动保护的确认、超时、中断、迟到确认、历史记录、计数、旧停用清单清理（`boot-guard.test.js`）
 - worker.log 阈值、非法配置回退、动态调整和留一份旧日志（`worker-log-rotate.test.js`）
 - 事件唤醒 helper 启停、加速入口按条件安装、主循环不再 0.1 秒轮询（`worker-idle-wake.test.js`）
-- 维护签名快路径、rootfs 指纹、job 输入校验/大小限制、队列优先级、chroot root 白名单（含 4096 字节边界；`worker-units.test.js`，mksh）
+- 维护签名快路径、rootfs 指纹、job 输入校验/大小限制、队列优先级、chroot root 白名单（含 4096 字节边界及启用标记）、重启恢复不跟随控制文件符号链接（`worker-units.test.js`，mksh）
 - DSH Go 应用目录/busybox 探测、配置和环境变量覆盖、状态路径别名、多 profile 提示词注入（`path-discovery.test.js`）
 - 审计 hash 链、校验命令、篡改或状态锚点不一致检测（`audit-chain.test.js`）
 - 版本号在所有运行时/文档位置一致及 `set-version.js`（`version-consistency.test.js`）
@@ -386,7 +400,7 @@ sh /path/to/tests/device-idle-check.sh 60
 - 状态页取消命令、维护页启动保护详情/清理命令
 - 晚起 App 附加组探测、组指纹和 chroot 标记失效（`app-groups.test.js`）
 - `dsh-run --root` 强制 chroot、参数冲突、chroot 内拒绝（`dsh-run-proot.test.js`）
-- 事务 `prepared` 状态对账、回滚途中崩溃、冲突保留备份（`txn-reconcile.test.js`）
+- 事务 `prepared` 状态对账、回滚途中崩溃、冲突保留备份、delete 前复核、事务号碰撞和 payload 上限（`txn-reconcile.test.js`）
 - 卸载重写文件保留属主/权限（`uninstall-ownership.test.js`）
 - 审计链缺链字段、锚点丢失、链开头截断、关闭再开启链段、轮转更新下限（`audit-chain.test.js`）
 - chroot 降权边界静态检查（`chroot-boundary.test.js`）
@@ -456,12 +470,13 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] 维护页「清理事务备份」二次确认后立即按当前保留数量清理一次，数量刷新正确
 - [ ] 卸载模块后 `.dsh-root.v3` 通道目录被清理，`transactions/` 仍保留
 - [ ] 空闲时 worker 不再 0.1 秒轮询、CPU 接近 0，提交 root / chroot 任务能立即唤醒；`inotifyd` 退出或不可用时能重启监听或退回每秒轮询
-- [ ] 运行 `tests/device-idle-check.sh 60`：唤醒方式为 `event`，单核占比低于 0.2%，维护没有频繁起子进程
+- [ ] 运行 `tests/device-idle-check.sh 60`（直接 root shell，或通过 `dsh-root` 后读 `/data/local/tmp/dsh-idle-check.out`）：唤醒方式为 `event`，单核占比低于 0.2%，维护没有频繁起子进程
 - [ ] 运行 `tests/device-live-check.sh`（可选加 `DSH_DEVICE_TEST_RESTART=1`），单 worker、超时、取消、chroot/proot、附加组和 `/sdcard`、`dsh-run --root`、ptrace 边界、job 输入限制、审计链校验、chroot root 白名单（含超长命令）、文件事务 replace/rollback/delete/stage/unstage/对账、安全自检、worker/watchdog 不在 App cgroup、重启恢复全部通过
 - [ ] 手工验证路径兼容：状态目录的 `channel`/`rootfs`/`busybox` 别名指向正确；删除空的 `queue-chroot` 后提交一个 root 任务，目录能自动重建；新增一个带 `cordis.patch.yml` 的 profile 后，完整维护（或重启 worker）会给它补上提示词插件
 - [ ] 浅色和深色主题都实际打开看一遍：顶部标题、状态条、底部导航与背景协调，文字/状态色/心跳线清晰
 - [ ] 状态页显示事件唤醒 / 维护间隔 / 上次维护时间 / 安全自检正常；设置页可开关「审计日志防篡改链」，开启后 `dsh-audit verify` 通过，改一行日志会报错
-- [ ] job 输入校验和大小限制生效（符号链接脚本、超大脚本被拒绝并写清原因）；`chroot-root-allow` 配置后不匹配的 root chroot 命令被拒绝
+- [ ] job 输入校验和大小限制生效（符号链接脚本、超大脚本被拒绝并写清原因）；`chroot-root-allow` 配置后不匹配的 root chroot 命令被拒绝，且启用白名单时在 env 文件中塞命令不会执行
+- [ ] 带 `stderr` 符号链接的排队任务在 worker 重启恢复时被判为无效，目标文件不被追加内容
 - [ ] rootfs 自检：受管文件正常时显示正常；人为改坏一个受管文件权限或属主后能显示告警
 - [ ] 状态页、设置项、日志/维护/关于页的说明文案可读；点「看不懂每一项是什么意思？」能跳到帮助；「校验链」按钮的提示和结果正确
 - [ ] 删除状态目录后（测试环境）watchdog 能自动重建目录并拉起 worker

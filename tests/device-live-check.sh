@@ -269,6 +269,37 @@ if [ "$allow_pad_rc" -eq 126 ] && echo "$allow_pad" | grep -q '超过白名单�
 else
   fail "chroot-root allowlist padded rc=$allow_pad_rc out=$allow_pad"
 fi
+# 9a) allowlisted root chroot must not source the submitted environment file.
+env_job="allow-env-$(date +%s)-$$"
+env_new="$CHAN/.new.$env_job"
+env_pwn_marker="/tmp/dsh-env-pwned-$env_job"
+if mkdir -p "$env_new" 2>/dev/null &&
+   printf 'chroot\n' > "$env_new/kind" &&
+   printf 'root\n' > "$env_new/mode" &&
+   printf '/\n' > "$env_new/cwd" &&
+   printf '%s\n' "$(( $(date +%s) + 30 ))" > "$env_new/deadline" &&
+   printf 'dpkg --version\n' > "$env_new/script" &&
+   printf 'export DSH_ENV_PWNED=$(touch %s)\n' "$env_pwn_marker" > "$env_new/env" &&
+   printf 'test\n' > "$env_new/source" &&
+   mv "$env_new" "$CHAN/queue/$env_job"; then
+  i=0
+  while [ "$i" -lt 200 ] && [ ! -f "$CHAN/done/$env_job/rc" ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  env_rc=$(cat "$CHAN/done/$env_job/rc" 2>/dev/null || echo missing)
+  env_out=$(cat "$CHAN/done/$env_job/stdout" 2>/dev/null || true)
+  env_pwn=$(dsh-root "test -e '/data/adb/dsh-ksu-bridge/rootfs$env_pwn_marker' && echo yes || echo no" 2>/dev/null)
+  if [ "$env_rc" = "0" ] && echo "$env_out" | grep -q 'dpkg' && [ "$env_pwn" = "no" ]; then
+    pass "chroot-root allowlist ignores submitted env file"
+  else
+    fail "chroot-root allowlist env rc=$env_rc out=[$env_out] pwn=$env_pwn err=$(cat "$CHAN/done/$env_job/stderr" 2>/dev/null)"
+  fi
+  dsh-root "rm -rf '$ANDROID_CHAN/done/$env_job' '/data/adb/dsh-ksu-bridge/rootfs$env_pwn_marker'" >/dev/null 2>&1 || true
+else
+  fail "could not create allowlist env test job"
+  rm -rf "$env_new" 2>/dev/null || true
+fi
 if [ "$allow_before" = "ABSENT" ]; then
   dsh-root 'rm -f /data/adb/dsh-ksu-bridge/config/chroot-root-allow' >/dev/null 2>&1
 else

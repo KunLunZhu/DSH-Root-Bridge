@@ -17,10 +17,19 @@ const runner = read('chroot-run.sh');
 assert.match(runner, /HELPER="\$CR_MODDIR\/bin\/dsh-chroot-helper"/);
 assert.match(runner, /"\$HELPER" exec --mode app --rootfs/);
 assert.match(runner, /"\$HELPER" exec --mode root --rootfs/);
+assert.match(runner, /job_skip_env=\$\{6:-0\}/);
+assert.match(runner, /if \[ "\$4" != 1 \]; then/);
+assert.match(runner, /DEBIAN_FRONTEND=noninteractive/);
 assert.doesNotMatch(runner, /setpriv/);
 assert.doesNotMatch(runner, /\/usr\/bin\/env/);
 assert.doesNotMatch(runner, /chroot "\$probe_root"/);
 assert.match(runner, /"\$HELPER" protect -- \/system\/bin\/sh/);
+
+const workerJob = read('lib/worker-job.sh');
+assert.match(workerJob, /CHROOT_ROOT_ALLOW_ACTIVE=0/);
+assert.match(workerJob, /CHROOT_ROOT_ALLOW_ACTIVE=1/);
+assert.match(workerJob, /chroot_skip_env=1/);
+assert.match(workerJob, /"\$chroot_skip_env"/);
 
 const helper = read('src/dsh-chroot-helper.c');
 assert.match(helper, /PR_SET_NO_NEW_PRIVS/);

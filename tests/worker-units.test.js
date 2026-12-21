@@ -247,14 +247,17 @@ try {
       `validate_job_inputs ${JSON.stringify(bigJob)} && echo "big_valid=yes" || echo "big_valid=no err=$VJI_ERROR"`,
       `validate_job_inputs ${JSON.stringify(badKind)} && echo "badkind=yes" || echo "badkind=no"`,
       'chroot_root_allowed ' + JSON.stringify(croot) + ' && echo "allow_default=yes"',
+      'echo "allow_active_default=$CHROOT_ROOT_ALLOW_ACTIVE"',
       'printf "apt-get \\n" > "$STATEDIR/config/chroot-root-allow"',
       'chroot_root_allowed ' + JSON.stringify(croot) + ' && echo "allow_prefix=yes" || echo "allow_prefix=no"',
+      'echo "allow_active_prefix=$CHROOT_ROOT_ALLOW_ACTIVE"',
       'chroot_root_allowed ' + JSON.stringify(exactLimitJob) + ' && echo "allow_exact=yes" || echo "allow_exact=no"',
       'chroot_root_allowed ' + JSON.stringify(paddedJob) + ' && echo "allow_pad=yes" || echo "allow_pad=no err=$CHROOT_ROOT_ALLOW_ERROR"',
       'chroot_root_allowed ' + JSON.stringify(semicolonJob) + ' && echo "semicolon=yes" || echo "semicolon=no"',
       'chroot_root_allowed ' + JSON.stringify(otherJob) + ' && echo "other=yes" || echo "other=no"',
       'printf "# only a comment\\n" > "$STATEDIR/config/chroot-root-allow"',
       'chroot_root_allowed ' + JSON.stringify(otherJob) + ' && echo "empty_allow=yes" || echo "empty_allow=no"',
+      'echo "allow_active_empty=$CHROOT_ROOT_ALLOW_ACTIVE"',
       '',
     ].join('\n'));
     const out = runFile(script);
@@ -266,12 +269,124 @@ try {
     assert.match(out, /^big_valid=no err=script is larger than 100 bytes$/m);
     assert.match(out, /^badkind=no$/m);
     assert.match(out, /^allow_default=yes$/m);
+    assert.match(out, /^allow_active_default=0$/m);
     assert.match(out, /^allow_prefix=yes$/m);
+    assert.match(out, /^allow_active_prefix=1$/m);
     assert.match(out, /^allow_exact=yes$/m);
     assert.match(out, /^allow_pad=no err=.*超过白名单允许的 4096 字节$/m);
     assert.match(out, /^semicolon=no$/m);
     assert.match(out, /^other=no$/m);
     assert.match(out, /^empty_allow=yes$/m);
+    assert.match(out, /^allow_active_empty=0$/m);
+  }
+
+  // 2b) Restart recovery must reject symlinked control files before writing
+  // rc/stderr, and must not trust an implausible pgid.
+  {
+    const root = path.join(tmpRoot, 'recover');
+    const qRoot = path.join(root, 'queue');
+    const qChroot = path.join(root, 'queue-chroot');
+    const running = path.join(root, 'running');
+    const doneDir = path.join(root, 'done');
+    const state = path.join(root, 'state');
+    for (const dir of [qRoot, qChroot, running, doneDir, state]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    const victimQueued = path.join(root, 'victim-queued');
+    const victimRunning = path.join(root, 'victim-running');
+    fs.writeFileSync(victimQueued, 'ORIGINAL-QUEUED\n');
+    fs.writeFileSync(victimRunning, 'ORIGINAL-RUNNING\n');
+
+    const badQueued = path.join(qRoot, 'queued-bad');
+    fs.mkdirSync(badQueued);
+    fs.writeFileSync(path.join(badQueued, 'kind'), 'shell\n');
+    fs.writeFileSync(path.join(badQueued, 'timeout'), '30\n');
+    fs.writeFileSync(path.join(badQueued, 'script'), 'echo queued\n');
+    fs.symlinkSync(victimQueued, path.join(badQueued, 'stderr'));
+
+    const goodQueued = path.join(qRoot, 'queued-good');
+    fs.mkdirSync(goodQueued);
+    fs.writeFileSync(path.join(goodQueued, 'kind'), 'shell\n');
+    fs.writeFileSync(path.join(goodQueued, 'timeout'), '30\n');
+    fs.writeFileSync(path.join(goodQueued, 'script'), 'echo good\n');
+
+    const badRunning = path.join(running, 'run-bad');
+    fs.mkdirSync(badRunning);
+    fs.writeFileSync(path.join(badRunning, 'kind'), 'shell\n');
+    fs.writeFileSync(path.join(badRunning, 'started'), '1\n');
+    fs.symlinkSync(victimRunning, path.join(badRunning, 'stderr'));
+    fs.writeFileSync(path.join(root, 'pgid-value'), '999999\n');
+    fs.symlinkSync(path.join(root, 'pgid-value'), path.join(badRunning, 'pgid'));
+
+    const script = path.join(root, 'harness.sh');
+    fs.writeFileSync(script, [
+      `QUEUE_ROOT=${JSON.stringify(qRoot)}`,
+      `QUEUE_CHROOT=${JSON.stringify(qChroot)}`,
+      `RUNNING=${JSON.stringify(running)}`,
+      `DONE=${JSON.stringify(doneDir)}`,
+      `STATEDIR=${JSON.stringify(state)}`,
+      'JOB_SCRIPT_MAX_BYTES=1048576',
+      'JOB_ENV_MAX_BYTES=1048576',
+      'JOB_META_MAX_BYTES=65536',
+      'JOB_PAYLOAD_MAX_BYTES=134217728',
+      'log_msg() { :; }',
+      'audit_job() { :; }',
+      'append_error_log() { :; }',
+      'wait_group_gone() { :; }',
+      'cleanup_chroot_tmp() { :; }',
+      'cleanup_chroot_owner() { :; }',
+      fn('sanitize_job_links'),
+      fn('validate_job_file'),
+      fn('validate_job_inputs'),
+      fn('finish_bad_job'),
+      fn('move_to_done'),
+      fn('worker_self_pgid'),
+      fn('recover_stale'),
+      'recover_stale',
+      `echo "queued_bad_rc=$(cat ${JSON.stringify(path.join(doneDir, 'queued-bad', 'rc'))} 2>/dev/null)"`,
+      `echo "queued_bad_err=$(cat ${JSON.stringify(path.join(doneDir, 'queued-bad', 'stderr'))} 2>/dev/null)"`,
+      `echo "queued_good_rc=$(cat ${JSON.stringify(path.join(doneDir, 'queued-good', 'rc'))} 2>/dev/null)"`,
+      `echo "run_bad_rc=$(cat ${JSON.stringify(path.join(doneDir, 'run-bad', 'rc'))} 2>/dev/null)"`,
+      `echo "run_bad_err=$(cat ${JSON.stringify(path.join(doneDir, 'run-bad', 'stderr'))} 2>/dev/null)"`,
+      `[ -L ${JSON.stringify(path.join(doneDir, 'run-bad', 'stderr'))} ] && echo "run_bad_stderr_link=yes" || echo "run_bad_stderr_link=no"`,
+      '',
+    ].join('\n'));
+    const out = runFile(script);
+    assert.match(out, /^queued_bad_rc=2$/m);
+    assert.match(out, /^queued_bad_err=dsh-root: stderr must not be a symlink$/m);
+    assert.match(out, /^queued_good_rc=126$/m);
+    assert.match(out, /^run_bad_rc=125$/m);
+    assert.match(out, /^run_bad_err=dsh-root: worker restarted while this job was running; state is unknown$/m);
+    assert.match(out, /^run_bad_stderr_link=no$/m);
+    assert.equal(fs.readFileSync(victimQueued, 'utf8'), 'ORIGINAL-QUEUED\n');
+    assert.equal(fs.readFileSync(victimRunning, 'utf8'), 'ORIGINAL-RUNNING\n');
+  }
+
+  // 2c) output_limit_exceeded checks both streams with one stat call and
+  // tolerates missing output files.
+  {
+    const root = path.join(tmpRoot, 'outlimit');
+    const job = path.join(root, 'job');
+    fs.mkdirSync(job, { recursive: true });
+    fs.writeFileSync(path.join(job, 'stdout'), '12345');
+    fs.writeFileSync(path.join(job, 'stderr'), '12345');
+    const script = path.join(root, 'harness.sh');
+    fs.writeFileSync(script, [
+      `JOB=${JSON.stringify(job)}`,
+      'MAX_OUTPUT_BYTES=10',
+      fn('output_limit_exceeded'),
+      'if output_limit_exceeded "$JOB"; then echo "limit_small=yes"; else echo "limit_small=no"; fi',
+      'printf "12345678901" > "$JOB/stderr"',
+      'if output_limit_exceeded "$JOB"; then echo "limit_big=yes"; else echo "limit_big=no"; fi',
+      'rm -f "$JOB/stdout" "$JOB/stderr"',
+      'if output_limit_exceeded "$JOB"; then echo "limit_missing=yes"; else echo "limit_missing=no"; fi',
+      '',
+    ].join('\n'));
+    const out = runFile(script);
+    assert.match(out, /^limit_small=no$/m);
+    assert.match(out, /^limit_big=yes$/m);
+    assert.match(out, /^limit_missing=no$/m);
   }
 
   // 3) channel_layout_ok requires every queue subdirectory.

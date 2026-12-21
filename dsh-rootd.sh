@@ -25,6 +25,7 @@ WORKER_MAINT_MARK="$STATEDIR/worker.maint"
 SECURITY_STATE="$STATEDIR/security.state"
 WAKE_FIFO="$STATEDIR/worker.wake"
 WAKE_PIDFILE="$STATEDIR/worker.wake.pid"
+TICK_FIFO="$STATEDIR/worker.tick"
 WAKE_HELPER_PID=""
 WAKE_MODE=poll
 WAKE_INOTIFYD=${DSH_ROOT_INOTIFYD:-/system/bin/inotifyd}
@@ -105,6 +106,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
+open_monitor_tick
 close_lock_fds supervisor
 
 # Resolve DSH Go app data and busybox paths. The package name is not hardcoded:

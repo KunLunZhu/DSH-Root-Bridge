@@ -164,7 +164,8 @@ rm -f "$STATEDIR/channel" "$STATEDIR/busybox" "$STATEDIR/rootfs"
 rm -f "$STATEDIR/fake-links.marker"
 rm -f "$STATEDIR/supervisor.lock" "$STATEDIR/worker.lock" \
   "$STATEDIR/service.log" "$STATEDIR/worker.log" "$STATEDIR/watchdog.log" \
-  "$STATEDIR/worker.wake" "$STATEDIR/worker.wake.pid" "$STATEDIR/worker.state" \
+  "$STATEDIR/worker.wake" "$STATEDIR/worker.wake.pid" "$STATEDIR/worker.tick" \
+  "$STATEDIR/worker.state" \
   "$STATEDIR/worker.maint" "$STATEDIR/maintenance.stamp" \
   "$STATEDIR/accel-install.stamp" "$STATEDIR/security.state"
 exit 0

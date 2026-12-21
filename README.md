@@ -9,9 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#安装)
 
-作者：渣男 · 当前版本：v3.16.0
+作者：渣男 · 当前版本：v3.16.1
 
-> **v3.16.0 更新：** chroot 重新探测附加组、`dsh-run --root` 真正走 chroot、受限 root 改用模块自带的受信任 helper；文件事务可自动对账恢复，卸载保留文件归属，审计防篡改链更严格，发布包附带测试和开发文档。
+> **v3.16.1 更新：** 长任务运行时的监控循环改用 shell 内建等待/计时与一次 `stat`，CPU 开销大幅下降；空闲检查脚本通过 `dsh-root` 运行时自动脱离并输出结果；重启恢复、root chroot 白名单 env、文件事务删除前复核、事务号碰撞和 payload 上限也一起加固。
 
 ## 它能帮你做什么
 
@@ -32,14 +32,14 @@
 - **改文件有退路**：`dsh-apply` 改前先备份，写入前核对权限、属主和安全标签，替换后再验一遍；不满意可以按事务号回滚。只读分区可以只做「暂存」，等下次开机生效；如果开不了机，下次会自动停用整批改动。后台被杀后重启会按内容哈希自动对账没写完的事务，正在跑事务时 WebUI 会阻止直接重启后台。
 - **重活自动加速**：装包、编译、跑测试自动走 chroot 快车道；普通命令、交互终端、管道输入继续留在 proot。两边共用同一套 Ubuntu 目录，加速不可用时会退回 proot，不影响正常使用。App 进程晚于 worker 启动也会补齐附加组，chroot 里能正常访问 `/sdcard`。
 - **出错看得见，事后查得到**：命令自己打印的错误输出现在会正常显示，也会进异常日志；每次 root、加速、文件事务任务都会留下审计摘要，日志可以筛选、搜索、复制，还能选开防篡改链。链校验会检查缺链记录、锚点丢失和开头被截断。
-- **后台安静，还会自己恢复**：没任务时用事件唤醒，不空转轮询；这台手机上空闲 60 秒只消耗约 2 个 CPU tick（单核约 0.03%）。状态目录丢了会重建，队列子目录缺了会自动补齐，日志和备份都有保留上限。
+- **后台安静，还会自己恢复**：没任务时用事件唤醒，不空转轮询；这台手机上空闲 60 秒只消耗约 2 个 CPU tick（单核约 0.03%）。任务运行期间也尽量走 shell 内建等待/计时，每 100ms 只用一次 `stat` 检查 stdout/stderr 上限，不再每轮 fork `sleep`/`date`。状态目录丢了会重建，队列子目录缺了会自动补齐，日志和备份都有保留上限。
 - **换环境也找得到路**：自动探测只认受信任的 DSH Go 包名，别的应用仿造目录不会被当成 DSH Go；应用目录、Ubuntu rootfs、busybox 都能自动找，也能在 `config/` 里手动指定。提示词会装进所有 DSH profile，新建 profile 也会自动补上。
 - **网页控制台，说人话**：状态、设置、日志、维护、关于五个页面；每个状态和设置旁边都有小问号说明。可以测试 root 通道、重启后台、复制诊断、撤销暂存、回滚改动；不用记一堆术语。
 - **本机运行，不偷偷联网**：模块脚本不联网，也不会自己升级；更新只在页面里提示，由你去 SukiSU 确认。
 
 ## 安装
 
-1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.16.0.zip`
+1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.16.1.zip`
 2. 在 KernelSU / SukiSU 里刷入
 3. 重启手机
 4. 启动或重启 DSH Go
@@ -142,7 +142,7 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 | `txn-keep` / `done-keep` / `done-max-mb` | 事务备份条数、任务记录条数和占用上限 |
 | `audit-max-kb` / `audit-rotations` / `audit-full-cmd` / `audit-chain` | 审计日志大小、轮转、完整命令和防篡改链 |
 | `worker-log-kb` / `error-log` | worker 日志上限、异常日志开关 |
-| `chroot-root-allow` | 可选的 root-chroot 命令前缀白名单；启用后单条脚本最长 4096 字节 |
+| `chroot-root-allow` | 可选的 root-chroot 命令前缀白名单；启用后单条脚本最长 4096 字节，且 root 任务不加载提交的环境变量 |
 
 环境变量：`DSH_ROOT_TIMEOUT`（根命令超时，默认 300 秒，排队不算）、`DSH_CHROOT_TIMEOUT`（chroot 超时，默认 3600 秒）、`DSH_ACCEL_DISABLE=1`（单次留在 proot）、`DSH_ROOT_STATEDIR`、`DSH_ROOT_CHANNEL_NAME`、以及下面几个路径覆盖变量：
 
@@ -188,13 +188,13 @@ worker 会在所有找到的 `root/.dsh/profiles/*/cordis.patch.yml` 里加入�
 
 - 这个模块的前提是 **DSH Go 这个应用里的代码可以提交 root 任务**；这是设计前提，不是沙箱边界。
 - `chroot` 的受限 root 能减少装包脚本拿到的能力：降权前只执行模块自带的受信任 helper，不再执行 rootfs 里的 `setpriv`/`env`/`readlink`；它仍以 UID 0 运行，rootfs 里的 bash 在降权后执行。不要把它当成对抗恶意 rootfs 内容或恶意内核的强隔离。
-- 输入校验、rootfs 受管文件自检、可选审计哈希链和可选 `chroot-root-allow` 白名单用于防误操作、增加留痕和减少攻击面，不是沙箱。白名单是 shell 前缀检查，不是完整命令审计。
+- 输入校验、rootfs 受管文件自检、可选审计哈希链和可选 `chroot-root-allow` 白名单用于防误操作、增加留痕和减少攻击面，不是沙箱。白名单是 shell 前缀检查，不是完整命令审计；白名单启用时 root 模式 chroot 不加载提交的环境变量（只保留最小 PATH/HOME 和 `DEBIAN_FRONTEND=noninteractive`），避免 env 成为绕过脚本检查的入口。
 - 审计日志默认只存命令哈希和脱敏摘要，不读环境变量、stdin 和文件内容；完整命令需要手动开启。防篡改链能发现改日志、删中间记录、缺链字段、锚点丢失、链开头被截断和轮转异常；开启前的历史未链记录按启用时间放行，关闭再开启会新起链段。拿到 root 的人也能改链状态，所以它不是对外审计证据。
 - 模块脚本不联网；WebUI 的「检查更新」只在你点击时才请求 GitHub API，更新由你在 SukiSU 里确认，不会自动安装。
 
 ### 测试与开发
 
-- 本地有 19 组 Node 测试，覆盖持久 WebUI shell、日志渲染、审计/哈希链、加速策略、队列、事务对账、卸载归属、chroot 安全边界、晚起 App 附加组、启动保护、伪硬链接缓存、worker 单元、路径兼容和版本一致性等。
+- 本地有 19 组 Node 测试，覆盖持久 WebUI shell、日志渲染、审计/哈希链、加速策略、队列、事务对账和删除竞态、卸载归属、chroot 安全边界、晚起 App 附加组、启动保护、伪硬链接缓存、worker 单元和恢复校验、路径兼容和版本一致性等。
 - 真机脚本 `tests/device-live-check.sh` 覆盖 30 多项端到端检查：单 worker、超时、取消、stdout/stderr、chroot/proot、附加组和 `/sdcard`、`dsh-run --root`、ptrace 边界、输入限制、审计链、白名单、文件事务对账、路径别名、通道自愈、安全自检、cgroup 和重启恢复。
 - 发布包附带 `DEVELOPMENT.md` 和 `tests/`，方便自行复验。
 - 更完整的约束、真机验收清单、发布步骤和安全模型见 [DEVELOPMENT.md](DEVELOPMENT.md)。

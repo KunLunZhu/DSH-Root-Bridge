@@ -9,9 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
 
-Author: KunLunZhu (渣男) · Current version: v3.16.0
+Author: KunLunZhu (渣男) · Current version: v3.16.1
 
-> **v3.16.0 update:** late-starting App processes now refresh supplementary groups, `dsh-run --root` really uses the restricted-root chroot, and restricted root drops privileges through a trusted helper shipped with the module. Transactions reconcile after a crash, uninstall keeps file ownership, audit-chain verification is stricter, and the release zip includes tests and development docs.
+> **v3.16.1 update:** the job monitor now uses shell built-ins for waiting/timing and a single `stat`, cutting CPU use during long jobs. The idle-check script detaches itself when launched through `dsh-root`, and recovery, root-chroot allowlist environment handling, delete re-checks, transaction-ID collisions, and payload limits are hardened.
 
 ## What it lets you do
 
@@ -32,14 +32,14 @@ In one sentence: it gives the agent a **root operator that queues work, keeps a 
 - **A way back for edits**: `dsh-apply` backs up before changing, checks permissions, owner, and security label before writing, verifies after replacing, and supports rollback by transaction ID. Read-only files can be staged for the next boot; if boot fails, the next boot disables the whole staged batch. After a worker crash, startup reconciles unfinished transactions by target hash; the WebUI blocks restart while a transaction is running.
 - **Heavy work gets a fast lane**: package installs, builds, and tests automatically use chroot; ordinary commands, interactive terminals, and piped input stay on proot. Both share the same Ubuntu tree, and if chroot is unavailable the command falls back to proot without breaking normal use. Supplementary groups are rediscovered if the App starts after the worker, so `/sdcard` works in chroot.
 - **Visible errors and history**: error output written by a command is now shown and recorded in the error log. Every root, chroot, and file-transaction job leaves an audit summary; logs can be filtered, searched, and copied, and an optional hash chain is available. Verification now catches missing chain fields, a missing anchor, and truncated chain starts.
-- **Quiet background that recovers**: an idle worker sleeps on events instead of polling; on this phone, 60 idle seconds used about 2 CPU ticks (about 0.03% of one core). A missing state directory or channel subdirectory is rebuilt, and logs, backups, and job records have retention limits.
+- **Quiet background that recovers**: an idle worker sleeps on events instead of polling; on this phone, 60 idle seconds used about 2 CPU ticks (about 0.03% of one core). While a job runs, the monitor uses shell built-ins for waiting/timing and one `stat` per 100ms for both stdout/stderr caps instead of forking `sleep`/`date` every tick. A missing state directory or channel subdirectory is rebuilt, and logs, backups, and job records have retention limits.
 - **Finds its way in a new environment**: auto-detection only trusts known DSH Go package names, so another app cannot impersonate DSH Go by faking directories. The app data directory, Ubuntu rootfs, and busybox are auto-detected and can be configured under `config/`. The prompt is installed in every DSH profile, including profiles created later.
 - **A plain-language web console**: Status, Settings, Logs, Maintenance, and About pages, with a small question-mark help button for each status and setting. Test the root bridge, restart the service, copy diagnostics, undo a staged file, or roll back a change without learning jargon.
 - **Local first, nothing sneaky**: module scripts do not access the network and never self-upgrade. Updates are only suggested in the UI and are applied by you in SukiSU.
 
 ## Installation
 
-1. Download `DSH-Root-Bridge-v3.16.0.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
+1. Download `DSH-Root-Bridge-v3.16.1.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
 2. Flash it in KernelSU / SukiSU
 3. Reboot the phone
 4. Start or restart DSH Go
@@ -142,7 +142,7 @@ Common configuration under `/data/adb/dsh-ksu-bridge/config/`:
 | `txn-keep` / `done-keep` / `done-max-mb` | Transaction backup count, task-record count and size limits |
 | `audit-max-kb` / `audit-rotations` / `audit-full-cmd` / `audit-chain` | Audit size, rotation, full commands, hash chain |
 | `worker-log-kb` / `error-log` | Worker log cap and error logging toggle |
-| `chroot-root-allow` | Optional root-chroot command-prefix allowlist; scripts are capped at 4096 bytes when active |
+| `chroot-root-allow` | Optional root-chroot command-prefix allowlist; scripts are capped at 4096 bytes and submitted environment variables are ignored for root jobs when active |
 
 Environment: `DSH_ROOT_TIMEOUT` (root job timeout, default 300 s, queue time excluded), `DSH_CHROOT_TIMEOUT` (chroot timeout, default 3600 s), `DSH_ACCEL_DISABLE=1` (stay on proot for one run), `DSH_ROOT_STATEDIR`, `DSH_ROOT_CHANNEL_NAME`, plus the path overrides and limits below:
 
@@ -188,13 +188,13 @@ The worker adds a reference to it in every found `root/.dsh/profiles/*/cordis.pa
 
 - The premise of this module is that **code inside the DSH Go app can submit root jobs**. That is a design premise, not a sandbox boundary.
 - Restricted root in chroot reduces what package scripts can do: before the drop it runs only the trusted helper shipped with the module, not rootfs `setpriv`/`env`/`readlink`; it still runs as UID 0 and executes rootfs bash after the drop. Do not treat it as strong isolation against a malicious rootfs or kernel.
-- Input validation, the managed-file self-check, the optional audit hash chain, and the optional `chroot-root-allow` allowlist reduce accidents and add traceability; they are not a sandbox. The allowlist is a shell prefix check, not a complete command audit.
+- Input validation, the managed-file self-check, the optional audit hash chain, and the optional `chroot-root-allow` allowlist reduce accidents and add traceability; they are not a sandbox. The allowlist is a shell prefix check, not a complete command audit; while it is active, root-mode chroot jobs ignore the submitted environment file and keep only a minimal PATH/HOME plus `DEBIAN_FRONTEND=noninteractive`, so environment assignments cannot bypass the script check.
 - By default the audit log stores only a command hash and redacted summary, without environment variables, stdin, or file contents; full commands require opting in. The hash chain detects edits, missing chain fields, middle-record deletion, a missing anchor, a truncated chain start, and rotation anomalies; legacy unchained records before enabling are allowed by enable time, and re-enabling starts a new segment. Someone with root can rewrite the chain state, so it is not external audit evidence.
 - Module scripts do not access the network. The WebUI’s update check only requests the GitHub API when clicked; updates are confirmed by you in SukiSU and never installed automatically.
 
 ### Tests and development
 
-- There are 19 local Node test suites covering the persistent WebUI shell, log rendering, audit and hash chain, acceleration policy, queues, transaction reconciliation, uninstall ownership, the chroot security boundary, late-starting App groups, boot guard, fake-link cache, worker units, path compatibility, and version consistency.
+- There are 19 local Node test suites covering the persistent WebUI shell, log rendering, audit and hash chain, acceleration policy, queues, transaction reconciliation and delete races, uninstall ownership, the chroot security boundary, late-starting App groups, boot guard, fake-link cache, worker units and recovery validation, path compatibility, and version consistency.
 - The on-device script `tests/device-live-check.sh` covers 30-plus end-to-end checks: single worker, timeout, cancel, stdout/stderr, chroot/proot, supplementary groups and `/sdcard`, `dsh-run --root`, ptrace boundaries, input limits, audit chain, allowlist, transaction reconciliation, path aliases, channel self-heal, security self-check, cgroup, and restart recovery.
 - The release zip includes `DEVELOPMENT.md` and `tests/` for local verification.
 - See [DEVELOPMENT.md](DEVELOPMENT.md) for constraints, the full device acceptance checklist, release steps, and the security model.
