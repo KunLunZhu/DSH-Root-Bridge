@@ -462,7 +462,9 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] 交互终端、管道输入、`DSH_ACCEL_DISABLE=1`、关闭自动加速时不切 chroot
 - [ ] chroot 任务超时后进程组、临时文件、挂载命名空间都清理干净
 - [ ] DSH Go 的 `tawcroot:link:*` 伪硬链接在 chroot 任务前可还原，Git 仓库在 proot 与 chroot 都能读
-- [ ] 连续执行 chroot 任务时，伪硬链接缓存会跳过未变化的重复扫描；新增/更新的 tawcroot 元数据或超过 TTL 后会重新扫描
+- [ ] 连续执行 chroot 任务时，伪硬链接缓存会跳过未变化的重复扫描；新增/更新的 tawcroot 元数据、tawcroot 崩溃恢复状态或 rootfs 被替换后会重新扫描（不再依赖 TTL/boot_id）
+- [ ] worker 启动和探活不会做全盘伪硬链接扫描；第一次 chroot 任务才修复，探活只修 `/bin/sh`、`bash`、`id`、`ls`、`dpkg` 等自身用到的路径
+- [ ] 大 rootfs 下由 `bin/dsh-chroot-helper fix-links` 批量转换；helper 不可用时仍能回退 shell，且不留下 marker.tmp、临时链接列表或 `.dshfix.*`
 - [ ] 把「改动备份最多保留」改小后，旧 committed / rolled_back / aborted 记录会自动清理；failed / prepared / rollback_failed / conflict 记录保留
 - [ ] 事务运行期间点「重启后台」会被挡住并显示 job 号；等事务结束再重启；启动时 `prepared` 事务按目标哈希对账，恢复出的 committed 可以回滚
 - [ ] 卸载后用 App UID 仍能原地写 `cordis.patch.yml`（属主/权限/上下文没变成 root）

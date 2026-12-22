@@ -9,9 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
 
-Author: KunLunZhu (渣男) · Current version: v3.16.1
+Author: KunLunZhu (渣男) · Current version: v3.16.2
 
-> **v3.16.1 update:** the job monitor now uses shell built-ins for waiting/timing and a single `stat`, cutting CPU use during long jobs. The idle-check script detaches itself when launched through `dsh-root`, and recovery, root-chroot allowlist environment handling, delete re-checks, transaction-ID collisions, and payload limits are hardened.
+> **v3.16.2 update:** the fake-link repair no longer scans the whole rootfs before worker ready, so a large rootfs cannot block the root channel. It runs lazily on the first chroot job and keeps a long-lived cache. A bundled static helper converts the links in bulk instead of spawning a shell process for every link.
 
 ## What it lets you do
 
@@ -39,7 +39,7 @@ In one sentence: it gives the agent a **root operator that queues work, keeps a 
 
 ## Installation
 
-1. Download `DSH-Root-Bridge-v3.16.1.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
+1. Download `DSH-Root-Bridge-v3.16.2.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
 2. Flash it in KernelSU / SukiSU
 3. Reboot the phone
 4. Start or restart DSH Go

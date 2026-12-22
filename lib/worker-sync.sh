@@ -57,7 +57,7 @@ install_prompt_plugin() {
   chown "$APP_UID:$APP_UID" "$ppp_dir" 2>/dev/null
   chcon_rootfs_paths "$ppp_dir"
   if [ "$ppp_force" = "1" ] || [ ! -f "$ppp_file" ] || \
-     ! grep -F -q 'dsh-root-bridge:v3.16.1:prompt' "$ppp_file" 2>/dev/null; then
+     ! grep -F -q 'dsh-root-bridge:v3.16.2:prompt' "$ppp_file" 2>/dev/null; then
     cp "$ppp_src" "$ppp_file.new.$$" 2>/dev/null &&
       chmod 0644 "$ppp_file.new.$$" &&
       chown "$APP_UID:$APP_UID" "$ppp_file.new.$$" 2>/dev/null &&
@@ -296,6 +296,13 @@ fix_rootfs_fake_links() {
     "$STATEDIR/fake-links.marker" >>"$LOG" 2>&1
 }
 
+fix_probe_fake_links() {
+  [ -d "$ROOTFS" ] || return 0
+  [ -f "$MODDIR/fix-fake-links.sh" ] || return 0
+  DSH_FIX_PROBE_PATHS=1 /system/bin/sh "$MODDIR/fix-fake-links.sh" \
+    "$ROOTFS" "$APP_UID" "$APP_GID" "$STATEDIR/fake-links.marker" >>"$LOG" 2>&1
+}
+
 rootfs_stamp() {
   rfs_out=$(stat -c '%d %i' "$ROOTFS" "$ROOTFS/usr/bin/dpkg" 2>/dev/null)
   rfs_root=${rfs_out%%"$NL"*}
@@ -397,7 +404,11 @@ probe_chroot_prepare() {
     probe_log_line "layout failed: accel-install.sh --layout-only failed"
     return 1
   fi
-  fix_rootfs_fake_links
+  # Never run the full rootfs scan while probing: worker ready and the root
+  # channel must not wait for a large tawcroot store. Only fix the handful of
+  # paths this probe itself executes; the full scan runs on the first chroot
+  # job and is then cached long-term.
+  fix_probe_fake_links
   return 0
 }
 

@@ -387,10 +387,6 @@ run_job() {
     move_to_done "$jobdir"
     return
   fi
-  remaining=$((deadline - now))
-  # Absolute deadline expressed with the shell's builtin SECONDS counter, so
-  # the per-tick timeout check does not fork date(1).
-  monitor_deadline=$((SECONDS + remaining))
 
   chroot_mode=""
   chroot_cwd=""
@@ -438,6 +434,16 @@ run_job() {
       if [ -z "$APP_GROUPS" ]; then
         refresh_app_groups
       fi
+      # tawcroot's full-rootfs link scan is deliberately lazy: worker ready
+      # must not wait for it. The first chroot job repairs the links and then
+      # caches the result long-term; every later job is a cheap metadata check.
+      fix_start=$SECONDS
+      fix_rootfs_fake_links
+      fix_elapsed=$((SECONDS - fix_start))
+      if [ "$fix_elapsed" -gt 0 ]; then
+        # Module-internal repair must not consume the user's job timeout.
+        deadline=$((deadline + fix_elapsed))
+      fi
       if ! chroot_app_marker_ok "$CHROOT_READY" || \
          { [ "$chroot_mode" = "root" ] && ! chroot_marker_ok "$CHROOT_ROOT_READY"; }; then
         # rootfs may have been replaced while the worker was idle; repair the
@@ -470,8 +476,14 @@ run_job() {
       ;;
   esac
 
+  now=$(date +%s)
+  remaining=$((deadline - now))
+  [ "$remaining" -gt 0 ] || remaining=0
+  # Absolute deadline expressed with the shell's builtin SECONDS counter, so
+  # the per-tick timeout check does not fork date(1).
+  monitor_deadline=$((SECONDS + remaining))
+
   if [ "$kind" = "chroot" ]; then
-    fix_rootfs_fake_links
     : > "$jobdir/owner-marker" || {
       finish_bad_job "$jobdir" 2 "dsh-chroot: cannot create ownership marker"
       return

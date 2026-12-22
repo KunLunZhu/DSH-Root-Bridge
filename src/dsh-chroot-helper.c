@@ -11,10 +11,13 @@
  *   exec    --mode app|root --rootfs DIR -- [PROGRAM [ARGS...]]
  *           Optional: --uid U --gid G --groups CSV --report
  *   resolve --rootfs DIR --path GUEST_PATH
+ *   fix-links --rootfs DIR [--uid U --gid G]
+ *           Convert tawcroot token symlinks in the rootfs to real hard links.
  *   protect -- PROGRAM [ARGS...]
  */
 
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -32,6 +35,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef SECCOMP_RET_KILL_PROCESS
@@ -45,6 +49,8 @@
 #endif
 
 #define DSH_HELPER_PREFIX "dsh-chroot-helper: "
+#define DSH_TAWCROOT_LINK_PREFIX "tawcroot:link:"
+#define DSH_TAWCROOT_LINK_PREFIX_LEN (sizeof(DSH_TAWCROOT_LINK_PREFIX) - 1)
 
 #if defined(__aarch64__)
 #define DSH_AUDIT_ARCH AUDIT_ARCH_AARCH64
@@ -387,6 +393,262 @@ static int parse_resolve(int argc, char **argv) {
   return 0;
 }
 
+struct fix_link_stats {
+  unsigned long fixed;
+  unsigned long missing;
+  unsigned long errors;
+  unsigned long unreadable;
+  unsigned long cleaned;
+};
+
+static int fix_token_ok(const char *token) {
+  const unsigned char *p = (const unsigned char *)token;
+  if (!token || !*token) return 0;
+  if (strcmp(token, ".") == 0 || strcmp(token, "..") == 0) return 0;
+  for (; *p; p++) {
+    if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+        (*p >= '0' && *p <= '9') || *p == '.' || *p == '_' || *p == '-') {
+      continue;
+    }
+    return 0;
+  }
+  return 1;
+}
+
+static int fix_temp_name(const char *name) {
+  const char *p;
+  if (strncmp(name, ".dshfix.", 8) != 0) return 0;
+  p = name + 8;
+  if (!(*p >= '0' && *p <= '9')) return 0;
+  while (*p >= '0' && *p <= '9') p++;
+  if (*p != '.') return 0;
+  p++;
+  if (!(*p >= '0' && *p <= '9')) return 0;
+  while (*p >= '0' && *p <= '9') p++;
+  return *p == '\0';
+}
+
+static void make_fix_temp(char *buf, size_t len, unsigned long *counter) {
+  snprintf(buf, len, ".dshfix.%ld.%lu", (long)getpid(), (*counter)++);
+}
+
+static int copy_fix_fallback(int dirfd, const char *name, int backfd, const char *token,
+                             const struct stat *bst, int have_ids, uid_t uid, gid_t gid,
+                             unsigned long *counter) {
+  char tmp[64];
+  int attempts = 0;
+
+  for (;;) {
+    int fd;
+    make_fix_temp(tmp, sizeof(tmp), counter);
+    if (S_ISLNK(bst->st_mode)) {
+      char target[PATH_MAX];
+      ssize_t n = readlinkat(backfd, token, target, sizeof(target) - 1);
+      if (n < 0) return -1;
+      target[n] = '\0';
+      if (symlinkat(target, dirfd, tmp) != 0) {
+        if (errno == EEXIST && ++attempts < 1000) continue;
+        return -1;
+      }
+      if (renameat(dirfd, tmp, dirfd, name) != 0) {
+        unlinkat(dirfd, tmp, 0);
+        return -1;
+      }
+      return 0;
+    }
+    if (!S_ISREG(bst->st_mode)) return -1;
+    fd = openat(backfd, token, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    for (;;) {
+      int out = openat(dirfd, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+      if (out >= 0) {
+        char buf[65536];
+        ssize_t got;
+        int failed = 0;
+        while ((got = read(fd, buf, sizeof(buf))) > 0) {
+          ssize_t done = 0;
+          while (done < got) {
+            ssize_t n = write(out, buf + done, (size_t)(got - done));
+            if (n <= 0) { failed = 1; break; }
+            done += n;
+          }
+          if (failed) break;
+        }
+        if (got < 0) failed = 1;
+        (void)fchown(out, have_ids ? uid : bst->st_uid, have_ids ? gid : bst->st_gid);
+        if (!failed && fchmod(out, bst->st_mode & 07777) != 0) failed = 1;
+        {
+          struct timespec times[2];
+          times[0] = bst->st_atim;
+          times[1] = bst->st_mtim;
+          if (!failed && futimens(out, times) != 0) failed = 1;
+        }
+        if (close(out) != 0) failed = 1;
+        if (failed) {
+          unlinkat(dirfd, tmp, 0);
+          close(fd);
+          return -1;
+        }
+        break;
+      }
+      if (errno == EEXIST && ++attempts < 1000) continue;
+      close(fd);
+      return -1;
+    }
+    close(fd);
+    if (renameat(dirfd, tmp, dirfd, name) != 0) {
+      unlinkat(dirfd, tmp, 0);
+      return -1;
+    }
+    return 0;
+  }
+}
+
+static int convert_fix_link(int dirfd, const char *name, int backfd, const char *token,
+                            const struct stat *bst, int have_ids, uid_t uid, gid_t gid,
+                            unsigned long *counter) {
+  char tmp[64];
+  int attempts = 0;
+
+  for (;;) {
+    make_fix_temp(tmp, sizeof(tmp), counter);
+    if (linkat(backfd, token, dirfd, tmp, 0) == 0) break;
+    if (errno == EEXIST && ++attempts < 1000) continue;
+    return copy_fix_fallback(dirfd, name, backfd, token, bst, have_ids, uid, gid, counter);
+  }
+  if (renameat(dirfd, tmp, dirfd, name) != 0) {
+    unlinkat(dirfd, tmp, 0);
+    return -1;
+  }
+  return 0;
+}
+
+static void walk_fix_links(int dirfd, dev_t rootdev, int backfd, int have_ids,
+                           uid_t uid, gid_t gid, unsigned long *counter,
+                           struct fix_link_stats *stats) {
+  DIR *dir;
+  struct dirent *entry;
+
+  dir = fdopendir(dup(dirfd));
+  if (!dir) {
+    stats->unreadable++;
+    return;
+  }
+  errno = 0;
+  while ((entry = readdir(dir)) != NULL) {
+    const char *name = entry->d_name;
+    struct stat sb;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+    if (fstatat(dirfd, name, &sb, AT_SYMLINK_NOFOLLOW) != 0) {
+      if (errno != ENOENT) stats->errors++;
+      continue;
+    }
+    if (S_ISDIR(sb.st_mode)) {
+      int sub;
+      if (sb.st_dev != rootdev) continue;
+      sub = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      if (sub < 0) {
+        if (errno != ENOENT) stats->unreadable++;
+        continue;
+      }
+      walk_fix_links(sub, rootdev, backfd, have_ids, uid, gid, counter, stats);
+      close(sub);
+      continue;
+    }
+    if (fix_temp_name(name)) {
+      if ((S_ISREG(sb.st_mode) || S_ISLNK(sb.st_mode)) &&
+          unlinkat(dirfd, name, 0) == 0) {
+        stats->cleaned++;
+      }
+      continue;
+    }
+    if (!S_ISLNK(sb.st_mode)) continue;
+    {
+      char target[PATH_MAX];
+      const char *token;
+      struct stat bst;
+      ssize_t n = readlinkat(dirfd, name, target, sizeof(target) - 1);
+      if (n < 0) {
+        if (errno != ENOENT) stats->errors++;
+        continue;
+      }
+      target[n] = '\0';
+      if (strncmp(target, DSH_TAWCROOT_LINK_PREFIX, DSH_TAWCROOT_LINK_PREFIX_LEN) != 0) continue;
+      token = target + DSH_TAWCROOT_LINK_PREFIX_LEN;
+      if (!fix_token_ok(token)) continue;
+      if (fstatat(backfd, token, &bst, AT_SYMLINK_NOFOLLOW) != 0) {
+        if (errno == ENOENT) stats->missing++;
+        else stats->errors++;
+        continue;
+      }
+      if (!S_ISREG(bst.st_mode) && !S_ISLNK(bst.st_mode)) {
+        stats->missing++;
+        continue;
+      }
+      if (convert_fix_link(dirfd, name, backfd, token, &bst, have_ids, uid, gid, counter) == 0) {
+        stats->fixed++;
+      } else {
+        stats->errors++;
+      }
+    }
+  }
+  closedir(dir);
+}
+
+static int parse_fix_links(int argc, char **argv) {
+  const char *rootfs = NULL;
+  unsigned long uid = 0, gid = 0;
+  int have_uid = 0, have_gid = 0;
+  char root[PATH_MAX];
+  char backing[PATH_MAX];
+  int rootfd, backfd;
+  struct stat rst;
+  struct fix_link_stats stats;
+  unsigned long counter = 0;
+  int i;
+
+  for (i = 2; i < argc; i++) {
+    if (strcmp(argv[i], "--rootfs") == 0 && i + 1 < argc) {
+      rootfs = argv[++i];
+    } else if (strcmp(argv[i], "--uid") == 0 && i + 1 < argc) {
+      if (parse_ulong(argv[++i], &uid) != 0 || uid > 65535) die("invalid --uid");
+      have_uid = 1;
+    } else if (strcmp(argv[i], "--gid") == 0 && i + 1 < argc) {
+      if (parse_ulong(argv[++i], &gid) != 0 || gid > 65535) die("invalid --gid");
+      have_gid = 1;
+    } else {
+      die("usage: fix-links --rootfs DIR [--uid N --gid N]");
+    }
+  }
+  if (!rootfs || rootfs[0] != '/') die("fix-links: --rootfs must be absolute");
+  if (have_uid != have_gid) die("fix-links: --uid and --gid must be used together");
+  if (strlen(rootfs) >= sizeof(root)) die("fix-links: rootfs path too long");
+  strcpy(root, rootfs);
+  while (strlen(root) > 1 && root[strlen(root) - 1] == '/') root[strlen(root) - 1] = '\0';
+  if (strcmp(root, "/") == 0) die("fix-links: refusing the root filesystem");
+  if (snprintf(backing, sizeof(backing), "%s/../tawcroot/link", root) >= (int)sizeof(backing)) {
+    die("fix-links: backing path too long");
+  }
+  rootfd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (rootfd < 0) die_errno("fix-links: open rootfs");
+  if (fstat(rootfd, &rst) != 0) die_errno("fix-links: stat rootfs");
+  backfd = open(backing, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (backfd < 0) {
+    if (errno == ENOENT) {
+      close(rootfd);
+      return 0;
+    }
+    die_errno("fix-links: open backing store");
+  }
+  memset(&stats, 0, sizeof(stats));
+  walk_fix_links(rootfd, rst.st_dev, backfd, have_uid, (uid_t)uid, (gid_t)gid, &counter, &stats);
+  close(backfd);
+  close(rootfd);
+  printf("fix-links: fixed=%lu missing=%lu errors=%lu cleaned=%lu unreadable=%lu\n",
+         stats.fixed, stats.missing, stats.errors, stats.cleaned, stats.unreadable);
+  return (stats.unreadable || stats.errors || stats.missing) ? 1 : 0;
+}
+
 static int parse_protect(int argc, char **argv) {
   int i;
   for (i = 2; i < argc; i++) {
@@ -403,14 +665,15 @@ static int parse_protect(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
-  if (argc < 2) die("usage: exec|resolve|protect ...");
+  if (argc < 2) die("usage: exec|resolve|fix-links|protect ...");
   if (strcmp(argv[1], "--version") == 0) {
-    printf("dsh-chroot-helper 1\n");
+    printf("dsh-chroot-helper 2\n");
     return 0;
   }
   if (strcmp(argv[1], "exec") == 0) return parse_exec(argc, argv);
   if (strcmp(argv[1], "resolve") == 0) return parse_resolve(argc, argv);
+  if (strcmp(argv[1], "fix-links") == 0) return parse_fix_links(argc, argv);
   if (strcmp(argv[1], "protect") == 0) return parse_protect(argc, argv);
-  die("unknown command (expected exec, resolve or protect)");
+  die("unknown command (expected exec, resolve, fix-links or protect)");
   return 2;
 }

@@ -499,6 +499,7 @@ fi
 # 12) optional restart recovery (kills the worker; watchdog must restart it)
 if [ "${DSH_DEVICE_TEST_RESTART:-0}" = "1" ]; then
   old_pid=$(dsh-root "ps -A -o PID,ARGS | awk '\$2==\"sh\" && \$3==\"/data/adb/modules/dsh-ksu-bridge/dsh-rootd.sh\" {print \$1; exit}'" 2>/dev/null)
+  marker_before=$(dsh-root "stat -c '%Y %s' /data/adb/dsh-ksu-bridge/fake-links.marker 2>/dev/null" 2>/dev/null || true)
 
   # Put real prepared transactions in the real state directory, then kill the
   # worker. Startup reconcile must turn one into committed (rollback-able) and
@@ -578,6 +579,12 @@ EOS
     pass "worker restart recovery (pid $old_pid -> $new_pid)"
   else
     fail "worker restart recovery failed (back=$back old=$old_pid new=${new_pid:-none})"
+  fi
+  marker_after=$(dsh-root "stat -c '%Y %s' /data/adb/dsh-ksu-bridge/fake-links.marker 2>/dev/null" 2>/dev/null || true)
+  if [ "$marker_before" = "$marker_after" ]; then
+    pass "worker restart does not rescan fake links"
+  else
+    fail "worker restart rescan detected: marker $marker_before -> $marker_after"
   fi
 
   st1=$(dsh-root "cat '/data/adb/dsh-ksu-bridge/transactions/$rec_tx1/status' 2>/dev/null" 2>/dev/null)

@@ -1,5 +1,40 @@
 # 更新日志
 
+## v3.16.2 — 启动不再被伪硬链接全盘扫描拖住
+
+这次修的是大 rootfs 用户会遇到的卡顿：worker 还没 ready 就先全盘找 `tawcroot:link:*` 伪硬链接并逐条替换，13GB 的 Ubuntu 环境能卡四十多分钟，连 `dsh-root` 的普通 shell 测试命令都被堵住。
+
+### 🚀 启动和 root 通道
+
+- worker 启动 / 探活不再调用全盘伪硬链接扫描；探活只顺手修复它自己会执行的少量路径（`/bin/sh`、`bash`、`dash`、`id`、`ls`、`dpkg`、`env`），启动后 root 通道立刻可用。
+- 全量修复延迟到第一次 chroot 任务开始前执行，并排在探活和就绪标记检查之前，修复完仍走原来的 chroot 探活。
+- 修复耗时不计入任务超时：扫描结束后把这段时间加回 chroot 任务的 deadline，避免第一次大扫描把命令直接判 124。
+- 自动加速在 chroot 未就绪时继续退回 proot，显式 `dsh-chroot` 仍会报未就绪，不会让普通任务跟着干等。
+
+### ⚡ 大 rootfs 的修复速度
+
+- 给模块自带的静态 helper 增加 `fix-links` 模式：在 C 里一次遍历，用 `linkat` + `renameat` 批量把 token 符号链接换成真实硬链接；跨文件系统或权限不允许时才回退复制。
+- shell 版逻辑只在 helper 不可用或版本过旧时兜底，不再让每条链接都起 `rm` / `ln` / `mv` 子进程。
+- 修复过程会顺手清理以前中断留下的 `.dshfix.*` 临时文件；旧版留下的 `fake-links.marker.tmp.<pid>` 和 `/data/local/tmp/dsh-fake-links.*` 临时列表也会在后续运行时清理。
+- 只清理模块自己生成的 `.dshfix.<pid>.<counter>` 临时文件，不会误删 rootfs 里名字里恰好带 `.dshfix.` 的正常文件。
+
+### 🗄️ 长期有效的缓存
+
+- 缓存 marker 改为记录 rootfs 指纹（rootfs 和 `usr/bin/dpkg` 的 dev:inode），不再依赖 boot_id 或 10 分钟 TTL；重启手机、超过十分钟都不会因为时间原因重扫。
+- 失效条件改为真实的 tawcroot 变化：`tawcroot/link` 目录、`*.cnt` 计数文件、`intent` / `work` / `tmp` 崩溃恢复状态，以及 rootfs 被替换。
+- marker 以扫描开始时创建的纳秒参考文件回填 mtime，扫描期间新出现的链接会在下一次检查时触发重扫，而不是被刚写下的 marker 掩盖。
+- marker 仍原子写入；扫描失败或被中断不会覆盖旧 marker，临时文件由 trap 和下次启动清理。
+- helper 扫描遇到缺失对象、读取/转换错误或不可读目录时不写成功 marker；没有可写临时目录时也不缓存，下一轮 chroot 任务会重试。
+- 探活专用路径补充 `/usr/sbin/chroot`、`/sbin/chroot`、`/bin/true`、`/usr/bin/true`，覆盖 root 探活实际执行的命令。
+
+### 🧪 测试和文档
+
+- `tests/fake-links-cache.test.js` 覆盖长期有效（旧 marker 不因 TTL 重扫）、`.cnt` 变化、新 token、`intent` 恢复、rootfs 替换、残留临时文件清理和探活专用路径模式。
+- `tests/chroot-boundary.test.js` 固定“全盘修复只能在 chroot 任务路径调用、不能出现在探活里”和 helper 的 `fix-links` 能力。
+- README / README_EN / DEVELOPMENT 同步更新。
+
+从 v3.9.0 / v3.16.1 升级：旧版 `fake-links.marker`（boot_id + uptime 格式）会被当作失效，在第一次 chroot 任务时自动重建成新格式；旧 `chroot-ready` 标记仍由启动探活重写。v3.9.0 用户建议直接升到 v3.16.2，不要只升到 v3.16.1（后者仍会在启动时全盘扫描）。
+
 ## v3.16.1 — 长任务监控降耗与恢复、事务加固
 
 这次主要把长任务运行期间 worker 监控循环的 CPU 开销压下来，同时补上几处重启恢复和文件事务的边界检查。

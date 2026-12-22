@@ -9,9 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#安装)
 
-作者：渣男 · 当前版本：v3.16.1
+作者：渣男 · 当前版本：v3.16.2
 
-> **v3.16.1 更新：** 长任务运行时的监控循环改用 shell 内建等待/计时与一次 `stat`，CPU 开销大幅下降；空闲检查脚本通过 `dsh-root` 运行时自动脱离并输出结果；重启恢复、root chroot 白名单 env、文件事务删除前复核、事务号碰撞和 payload 上限也一起加固。
+> **v3.16.2 更新：** 伪硬链接修复不再在 worker 启动时全盘扫描，root 通道不会被大 rootfs 的预热扫描堵住；第一次 chroot 任务才按需修复，缓存长期有效。修复改用模块自带的静态 helper 批量转换，大容器不用再逐条起 shell 进程。
 
 ## 它能帮你做什么
 
@@ -39,7 +39,7 @@
 
 ## 安装
 
-1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.16.1.zip`
+1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.16.2.zip`
 2. 在 KernelSU / SukiSU 里刷入
 3. 重启手机
 4. 启动或重启 DSH Go
