@@ -17,7 +17,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=3.17.0">
+  <link rel="stylesheet" href="style.css?v=3.17.1">
 </head>
 <body>
   <div class="wrap">
@@ -35,7 +35,7 @@
           <h1 id="moduleTitle">DSH Root Bridge</h1>
           <p class="sub">让智能体安全用 root · 看状态 / 查日志</p>
         </div>
-        <span class="badge" id="versionBadge">v3.17.0</span>
+        <span class="badge" id="versionBadge">v3.17.1</span>
       </div>
     </header>
 
@@ -750,9 +750,9 @@
       <p><b>检查更新：</b>只查询 GitHub 上的版本信息，不会自动下载或安装；是否升级仍由你在 SukiSU 里决定。</p>
     </div>
     <div id="help-timeout" data-title="命令超时时间">
-      <p><b>作用：</b>限制一次 root 命令开始执行后最多跑多久。</p>
-      <p><b>影响：</b>超时会强制结束命令（退出码 124），但排队等待不算时间；只影响需要 root 的任务。</p>
-      <p><b>建议：</b>保持默认 300 秒；遇到确实很慢的任务再调大。</p>
+      <p><b>作用：</b>限制一次 root 命令（<code>dsh-root</code> / <code>dsh-apply</code>）开始执行后最多跑多久。</p>
+      <p><b>影响：</b>超时会强制结束命令（退出码 124），但排队等待不算时间；chroot 任务有自己的默认 3600 秒，不受这个设置影响。</p>
+      <p><b>建议：</b>保持默认 300 秒；遇到确实很慢的 root 命令再调大。</p>
     </div>
     <div id="help-accel" data-title="自动加速">
       <p><b>作用：</b>把装包、编译、跑测试、<code>python -m pip</code> 这类重活送进 chroot 加速。</p>
@@ -873,6 +873,6 @@
     </button>
   </nav>
 
-  <script src="app.js?v=3.17.0"></script>
+  <script src="app.js?v=3.17.1"></script>
 </body>
 </html>

@@ -9,7 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
 
-Author: KunLunZhu (渣男) · Current version: v3.17.0
+Author: KunLunZhu (渣男) · Current version: v3.17.1
+
+> **v3.17.1 update:** the prompt no longer repeats the “default 300s timeout” text; the timeout is configured in the WebUI, so each turn carries a little less. The WebUI timeout help now also states that this setting only affects `dsh-root` / `dsh-apply`; chroot jobs keep their own 3600s default.
 
 > **v3.17.0 update:** commands wait less: input checks are batched into one pass, results are handed back before the audit record is written, and app-mode chroot jobs run in the App's own SELinux domain so the whole rootfs no longer has to be relabelled after every job. On the test phone, an ordinary root command went from about 0.3s to 0.2s and an Ubuntu chroot job from about 0.8s to 0.5s. The prompt now reads a text file, so editing it no longer needs a DSH engine restart; automatic acceleration also recognizes common compilers such as gcc, rustc, and javac.
 
@@ -39,7 +41,7 @@ In one sentence: it gives the agent a **root operator that queues work, keeps a 
 
 ## Installation
 
-1. Download `DSH-Root-Bridge-v3.17.0.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
+1. Download `DSH-Root-Bridge-v3.17.1.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
 2. Flash it in KernelSU / SukiSU
 3. Reboot the phone
 4. Start or restart DSH Go

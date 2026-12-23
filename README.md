@@ -9,7 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#安装)
 
-作者：渣男 · 当前版本：v3.17.0
+作者：渣男 · 当前版本：v3.17.1
+
+> **v3.17.1 更新：** 提示词里不再重复写“默认 300 秒超时”，超时统一在 WebUI 设置，每轮少带一点内容；WebUI 的超时帮助也说明清楚了，只影响 `dsh-root` / `dsh-apply`，chroot 任务默认 3600 秒不受影响。
 
 > **v3.17.0 更新：** 命令等得更少了：输入检查合并成一次，结果先交给你再写审计，Ubuntu 快车道能直接按 App 自己的身份跑，不再每次全盘改文件标签；实测普通 root 命令约 0.3 秒降到 0.2 秒，Ubuntu 快车道约 0.8 秒降到 0.5 秒。提示词改成读文本文件，改一句不用重启 DSH 引擎；自动加速多认了 gcc、rustc、javac 等常见编译命令。
 
@@ -39,7 +41,7 @@
 
 ## 安装
 
-1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.17.0.zip`
+1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.17.1.zip`
 2. 在 KernelSU / SukiSU 里刷入
 3. 重启手机
 4. 启动或重启 DSH Go
