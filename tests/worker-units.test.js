@@ -20,9 +20,13 @@ const sourceFiles = [
   'lib/worker-sync.sh',
   'lib/worker-job.sh',
 ].map((file) => fs.readFileSync(path.join(repoRoot, file), 'utf8')).join('\n');
+const workerJobSource = fs.readFileSync(path.join(repoRoot, 'lib/worker-job.sh'), 'utf8');
 
 assert.ok(!sourceFiles.includes('exec 3>&- 2>/dev/null'),
   'worker sources must not redirect subsequent job stderr to /dev/null');
+assert.match(workerJobSource,
+  /printf '%s %s %s %s %s %s\\n' "\$rc" "\$audit_status" "\$\{audit_reason:-none\}"/,
+  'audit-pending marker must keep a non-empty reason field');
 
 function fn(name) {
   const match = sourceFiles.match(new RegExp(name + '\\(\\) \\{[\\s\\S]*?\\n\\}'));
@@ -55,7 +59,7 @@ try {
 
     const modFiles = [
       'module.prop', 'dsh-rootd.sh', 'lib/paths.sh', 'lib/worker-core.sh', 'lib/worker-sync.sh',
-      'lib/worker-job.sh', 'share/root-bridge-prompt.js', 'client/lib.sh',
+      'lib/worker-job.sh', 'share/root-bridge-prompt.js', 'share/root-bridge-prompt.txt', 'client/lib.sh',
       'client/accel.sh', 'client/accel-policy', 'client/dsh-accel-shim',
       'client/dsh-root', 'client/dsh-apply', 'client/dsh-chroot', 'client/dsh-run',
       'accel-install.sh', 'chroot-run.sh', 'fix-fake-links.sh', 'bin/dsh-txn',
@@ -74,8 +78,10 @@ try {
     }
     fs.writeFileSync(path.join(rootfs, 'usr', 'local', 'lib', 'dsh-accel', 'shim'), 'x\n', { mode: 0o755 });
     fs.chmodSync(path.join(rootfs, 'usr', 'local', 'lib', 'dsh-accel', 'shim'), 0o755);
-    fs.writeFileSync(path.join(rootfs, 'root', '.dsh', 'root-bridge-prompt', 'index.js'), 'x\n', { mode: 0o644 });
-    fs.chmodSync(path.join(rootfs, 'root', '.dsh', 'root-bridge-prompt', 'index.js'), 0o644);
+    fs.writeFileSync(path.join(rootfs, 'root', '.dsh', 'root-bridge-prompt', 'index-v2.js'), 'x\n', { mode: 0o644 });
+    fs.chmodSync(path.join(rootfs, 'root', '.dsh', 'root-bridge-prompt', 'index-v2.js'), 0o644);
+    fs.writeFileSync(path.join(rootfs, 'root', '.dsh', 'root-bridge-prompt', 'prompt.txt'), 'x\n', { mode: 0o644 });
+    fs.chmodSync(path.join(rootfs, 'root', '.dsh', 'root-bridge-prompt', 'prompt.txt'), 0o644);
     const cready = path.join(state, 'chroot-ready');
     const crready = path.join(state, 'chroot-root-ready');
     fs.writeFileSync(cready, 'old\n');
@@ -387,6 +393,64 @@ try {
     assert.match(out, /^limit_small=no$/m);
     assert.match(out, /^limit_big=yes$/m);
     assert.match(out, /^limit_missing=no$/m);
+  }
+
+  // 2d) validation uses one batched stat, and completed jobs left with an
+  // audit-pending marker are audited again after a worker restart.
+  {
+    const root = path.join(tmpRoot, 'pending-audit');
+    const doneDir = path.join(root, 'done');
+    const job = path.join(root, 'job');
+    fs.mkdirSync(job, { recursive: true });
+    fs.writeFileSync(path.join(job, 'kind'), 'shell\n');
+    fs.writeFileSync(path.join(job, 'script'), 'true\n');
+    fs.writeFileSync(path.join(job, 'source'), 'cli\n');
+    for (const id of ['job-a', 'job-b', 'job-c']) {
+      const dir = path.join(doneDir, id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'kind'), 'shell\n');
+      fs.writeFileSync(path.join(dir, 'script'), 'true\n');
+      const pending = id === 'job-a' ? '0 ok none 0 0 0\n'
+        : id === 'job-b' ? '7 failed exit 0 0 0\n'
+        : '0 ok 0 0 0\n';
+      fs.writeFileSync(path.join(dir, 'audit-pending'), pending);
+    }
+    const calls = path.join(root, 'calls');
+    const statCalls = path.join(root, 'stat-calls');
+    fs.writeFileSync(calls, '');
+    fs.writeFileSync(statCalls, '');
+    const script = path.join(root, 'harness.sh');
+    fs.writeFileSync(script, [
+      `DONE=${JSON.stringify(doneDir)}`,
+      `CALLS=${JSON.stringify(calls)}`,
+      `STAT_CALLS=${JSON.stringify(statCalls)}`,
+      'JOB_META_MAX_BYTES=65536',
+      'JOB_SCRIPT_MAX_BYTES=1048576',
+      'JOB_ENV_MAX_BYTES=1048576',
+      'JOB_PAYLOAD_MAX_BYTES=134217728',
+      'stat() { printf "x\\n" >> "$STAT_CALLS"; /usr/bin/stat "$@"; }',
+      fn('validate_job_file'),
+      fn('validate_job_inputs'),
+      fn('audit_pending_jobs'),
+      'audit_job() { printf "%s|%s|%s|%s\\n" "${1##*/}" "$2" "$3" "$4" >> "$CALLS"; }',
+      `validate_job_inputs ${JSON.stringify(job)} && echo "valid=yes" || echo "valid=no"`,
+      'echo "stat_calls=$(wc -l < "$STAT_CALLS" | tr -d " ")"',
+      'audit_pending_jobs',
+      'cat "$CALLS"',
+      `echo "pending_a=$([ -f ${JSON.stringify(path.join(doneDir, 'job-a', 'audit-pending'))} ] && echo yes || echo no)"`,
+      `echo "pending_b=$([ -f ${JSON.stringify(path.join(doneDir, 'job-b', 'audit-pending'))} ] && echo yes || echo no)"`,
+      `echo "pending_c=$([ -f ${JSON.stringify(path.join(doneDir, 'job-c', 'audit-pending'))} ] && echo yes || echo no)"`,
+      '',
+    ].join('\n'));
+    const out = runFile(script);
+    assert.match(out, /^valid=yes$/m);
+    assert.match(out, /^stat_calls=1$/m);
+    assert.match(out, /^job-a\|0\|ok\|none$/m);
+    assert.match(out, /^job-b\|7\|failed\|exit$/m);
+    assert.match(out, /^job-c\|0\|ok\|none$/m);
+    assert.match(out, /^pending_a=no$/m);
+    assert.match(out, /^pending_b=no$/m);
+    assert.match(out, /^pending_c=no$/m);
   }
 
   // 3) channel_layout_ok requires every queue subdirectory.

@@ -48,6 +48,7 @@ try {
     'log_msg() { :; }',
     'rootfs_stamp() { echo "stamp1"; }',
     fn('detect_app_groups'),
+    fn('detect_app_context'),
     fn('refresh_app_groups'),
     fn('chroot_marker_ok'),
     fn('chroot_app_marker_ok'),
@@ -80,6 +81,17 @@ try {
     `rm -rf ${JSON.stringify(procRoot)}/*`,
     'refresh_app_groups',
     'echo "kept_groups=${APP_GROUPS}"',
+    // App SELinux context: only usable when the categories match the rootfs.
+    'ROOTFS_CONTEXT="u:object_r:app_data_file:s0:c77,c257,c512,c768"',
+    'APP_PID=5151',
+    'APP_CONTEXT=""',
+    `mkdir -p ${JSON.stringify(path.join(procRoot, '5151', 'attr'))}`,
+    `printf 'u:r:untrusted_app_27:s0:c77,c257,c512,c768' > ${JSON.stringify(path.join(procRoot, '5151', 'attr', 'current'))}`,
+    'detect_app_context && echo "ctx_app=$APP_CONTEXT" || echo "ctx_app=none"',
+    `printf 'u:r:ksu:s0:c77,c257,c512,c768' > ${JSON.stringify(path.join(procRoot, '5151', 'attr', 'current'))}`,
+    'detect_app_context && echo "ctx_ksu=$APP_CONTEXT" || echo "ctx_ksu=none"',
+    `printf 'u:r:untrusted_app_27:s0:c1' > ${JSON.stringify(path.join(procRoot, '5151', 'attr', 'current'))}`,
+    'detect_app_context && echo "ctx_mismatch=$APP_CONTEXT" || echo "ctx_mismatch=none"',
     '',
   ].join('\n');
   const script = path.join(tmpRoot, 'harness.sh');
@@ -95,6 +107,9 @@ try {
   assert.match(out, /^changed_groups=1079,9997,20333$/m);
   assert.match(out, /^marker_after_change=gone$/m);
   assert.match(out, /^kept_groups=1079,9997,20333$/m);
+  assert.match(out, /^ctx_app=u:r:untrusted_app_27:s0:c77,c257,c512,c768$/m);
+  assert.match(out, /^ctx_ksu=none$/m);
+  assert.match(out, /^ctx_mismatch=none$/m);
   console.log('passed app supplementary group and marker checks (' + shell + ')');
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });

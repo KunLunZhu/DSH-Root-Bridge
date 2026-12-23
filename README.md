@@ -9,9 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#安装)
 
-作者：渣男 · 当前版本：v3.16.2
+作者：渣男 · 当前版本：v3.17.0
 
-> **v3.16.2 更新：** 伪硬链接修复不再在 worker 启动时全盘扫描，root 通道不会被大 rootfs 的预热扫描堵住；第一次 chroot 任务才按需修复，缓存长期有效。修复改用模块自带的静态 helper 批量转换，大容器不用再逐条起 shell 进程。
+> **v3.17.0 更新：** 命令等得更少了：输入检查合并成一次，结果先交给你再写审计，Ubuntu 快车道能直接按 App 自己的身份跑，不再每次全盘改文件标签；实测普通 root 命令约 0.3 秒降到 0.2 秒，Ubuntu 快车道约 0.8 秒降到 0.5 秒。提示词改成读文本文件，改一句不用重启 DSH 引擎；自动加速多认了 gcc、rustc、javac 等常见编译命令。
 
 ## 它能帮你做什么
 
@@ -39,7 +39,7 @@
 
 ## 安装
 
-1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.16.2.zip`
+1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.17.0.zip`
 2. 在 KernelSU / SukiSU 里刷入
 3. 重启手机
 4. 启动或重启 DSH Go
@@ -51,7 +51,7 @@
 - 已安装 DSH Go，且至少初始化了一个 profile；如果刷模块时还没初始化，等 DSH Go 启动后再重启一次
 - 模块会自动探测受信任 DSH Go 包的应用目录、rootfs 和 busybox。改过包名的版本、有多个 DSH Go 目录或自定义路径时，用 `config/app-package`、`config/app-data-dir`、`config/rootfs-dir`、`config/busybox` 指定
 
-装好后如果新对话里还没有 root 提示词，重启一次 DSH Go 引擎（或重启手机）即可。
+装好后通常不用重启：worker 会把提示词插件写进所有 profile，DSH 的热加载会接上。如果新对话里还没有 root 提示词，再重启一次 DSH Go 引擎（或重启手机）即可。
 
 ## 平时怎么用
 
@@ -90,7 +90,7 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 
 - **通道没就绪 / 测试失败**：在 WebUI 点「重启后台」；还不行就重启手机。
 - **加速显示不可用**：看状态条下面的原因或 `/data/adb/dsh-ksu-bridge/chroot-probe.log`；重命令会自动留在 proot，`dsh-root` 仍然可用。
-- **新对话里没有 root 提示词**：重启一次 DSH Go 引擎；提示词会在所有 `profiles/*/cordis.patch.yml` 里生效。
+- **新对话里没有 root 提示词**：先确认 `profiles/*/cordis.patch.yml` 已指向 `index-v2.js`；还不行就重启一次 DSH Go 引擎。
 - **检查更新看不到新版本**：在 SukiSU 里下拉刷新模块列表；刚发布时可能有缓存，可以清一下 SukiSU 的缓存（不是数据）。
 - **Overlay 没生效**：确认重启过手机；如果触发过启动保护，整批暂存会被停用，需要重新 `stage`。
 - **改坏了想回滚**：在 WebUI 的「维护」页找改动记录，或者用 `dsh-apply rollback TXID`。
@@ -112,7 +112,7 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 - 队列在 app 私有目录的 `.dsh-root.v3/` 下，`queue/` 和 `queue-chroot/` 只表示优先级；worker 用 `inotifyd` + FIFO 事件唤醒，空闲时不做高频轮询。
 - 文件事务由 `bin/dsh-txn` 执行：先备份原文件并记录哈希、权限、属主、SELinux 上下文和 xattr，写临时文件后再原子替换；回滚前会确认目标还是本次事务写入的内容，别人改过就拒绝覆盖。worker 启动会把停在 `prepared` 的事务按目标哈希对账（已写入就补记已提交、未写入就记未执行、其他情况保留备份并记冲突），WebUI 在事务运行时会阻止重启后台。
 - 只读分区走 Overlay 暂存：`dsh-apply stage` 把文件放进状态目录的 `overlay/files/` 并写入 `manifest`；`post-fs-data.sh` 开机挂载前先写 `pending`，`boot-confirm.sh` 等待 `sys.boot_completed=1`，超过 600 秒没确认或中途重启，下次会自动停用整批。
-- chroot 任务由 `chroot-run.sh` 在私有 mount namespace 里执行，再由模块自带的 `bin/dsh-chroot-helper` 进入 rootfs 并降权：app 模式降为 App UID 并保留附加组；root 模式只保留 chown/dac_override/fowner/fsetid/setgid/setuid 等装包需要的能力，用 seccomp 禁止 ptrace 等操作，不挂宿主 `/proc`、`/sys`、`/sdcard`；退出后恢复文件属主和 SELinux 上下文。降权前不再执行 rootfs 里的 setpriv/env/readlink。
+- chroot 任务由 `chroot-run.sh` 在私有 mount namespace 里执行，再由模块自带的 `bin/dsh-chroot-helper` 进入 rootfs 并降权：app 模式降为 App UID 并保留附加组，能拿到 App 的 SELinux 域时切到 App 域（切不了会自动退回，退出后仍补文件上下文）；root 模式只保留 chown/dac_override/fowner/fsetid/setgid/setuid 等装包需要的能力，用 seccomp 禁止 ptrace 等操作，不挂宿主 `/proc`、`/sys`、`/sdcard`；root 模式退出后恢复文件属主和 SELinux 上下文。降权前不再执行 rootfs 里的 setpriv/env/readlink。
 - 自动加速策略只有一张表：`client/accel-policy`。shim、`dsh-run`、安装器都读它；不在表里或交互式、带管道输入的命令留在 proot。
 
 ### 路径、配置与环境变量
@@ -176,13 +176,14 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 
 ### 提示词注入
 
-提示词插件只有一份：
+提示词插件只有一份，提示词正文放在旁边的 `prompt.txt`：
 
 ```text
-/root/.dsh/root-bridge-prompt/index.js
+/root/.dsh/root-bridge-prompt/index-v2.js
+/root/.dsh/root-bridge-prompt/prompt.txt
 ```
 
-worker 会在所有找到的 `root/.dsh/profiles/*/cordis.patch.yml` 里加入同一个插件引用（每个 profile 只加一次，已有 `dsh-root-bridge-prompt` 就跳过），备份放在 `/data/adb/dsh-ksu-bridge/backups/`。新建 profile 或 profile 配置变化会触发完整维护补齐；卸载时会从所有 profile 移除。一个对话只加载当前 profile，不会把多个 profile 的提示词叠在一起。
+插件每次组装系统提示词时读取 `prompt.txt`，所以改提示词不用重启引擎。worker 会在所有找到的 `root/.dsh/profiles/*/cordis.patch.yml` 里加入同一个插件引用（每个 profile 只加一次；旧版 `index.js` 引用会原地换成 `index-v2.js`，DSH 热加载会接管），备份放在 `/data/adb/dsh-ksu-bridge/backups/`。新建 profile 或 profile 配置变化会触发完整维护补齐；卸载时会从所有 profile 移除，并保留 profile 里的其他配置。一个对话只加载当前 profile，不会把多个 profile 的提示词叠在一起。
 
 ### 安全边界
 
@@ -194,7 +195,7 @@ worker 会在所有找到的 `root/.dsh/profiles/*/cordis.patch.yml` 里加入�
 
 ### 测试与开发
 
-- 本地有 19 组 Node 测试，覆盖持久 WebUI shell、日志渲染、审计/哈希链、加速策略、队列、事务对账和删除竞态、卸载归属、chroot 安全边界、晚起 App 附加组、启动保护、伪硬链接缓存、worker 单元和恢复校验、路径兼容和版本一致性等。
+- 本地有 20 组 Node 测试，覆盖持久 WebUI shell、日志渲染、审计/哈希链、加速策略、队列、事务对账和删除竞态、卸载归属、chroot 安全边界、晚起 App 附加组和 App 上下文匹配、启动保护、伪硬链接缓存、worker 单元和恢复校验、路径兼容、提示词热加载和版本一致性等。
 - 真机脚本 `tests/device-live-check.sh` 覆盖 30 多项端到端检查：单 worker、超时、取消、stdout/stderr、chroot/proot、附加组和 `/sdcard`、`dsh-run --root`、ptrace 边界、输入限制、审计链、白名单、文件事务对账、路径别名、通道自愈、安全自检、cgroup 和重启恢复。
 - 发布包附带 `DEVELOPMENT.md` 和 `tests/`，方便自行复验。
 - 更完整的约束、真机验收清单、发布步骤和安全模型见 [DEVELOPMENT.md](DEVELOPMENT.md)。

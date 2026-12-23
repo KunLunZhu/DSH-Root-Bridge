@@ -33,7 +33,8 @@ sanitize_job_links() {
   sjl_dir=$1
   [ -n "$sjl_dir" ] || return 0
   for sjl_name in kind timeout deadline mode cwd op target txid allow_empty source \
-      script env payload started ended rc stdout stderr pgid owner-marker cancel; do
+      script env payload started ended rc stdout stderr pgid owner-marker cancel \
+      app-context rootfs-context context-status audit-pending; do
     [ -L "$sjl_dir/$sjl_name" ] && rm -f "$sjl_dir/$sjl_name" 2>/dev/null
   done
   return 0
@@ -41,8 +42,7 @@ sanitize_job_links() {
 
 validate_job_file() {
   vjf_file=$1
-  vjf_max=$2
-  vjf_label=$3
+  vjf_label=$2
   if [ -L "$vjf_file" ]; then
     VJI_ERROR="$vjf_label must not be a symlink"
     return 1
@@ -51,19 +51,6 @@ validate_job_file() {
   if [ ! -f "$vjf_file" ]; then
     VJI_ERROR="$vjf_label is not a regular file"
     return 1
-  fi
-  if [ -n "$vjf_max" ]; then
-    vjf_size=$(stat -c %s "$vjf_file" 2>/dev/null)
-    case "$vjf_size" in
-      ''|*[!0-9]*)
-        VJI_ERROR="$vjf_label has an invalid size"
-        return 1
-        ;;
-    esac
-    if [ "$vjf_size" -gt "$vjf_max" ]; then
-      VJI_ERROR="$vjf_label is larger than $vjf_max bytes"
-      return 1
-    fi
   fi
   return 0
 }
@@ -74,7 +61,7 @@ validate_job_inputs() {
   VJI_KIND=""
   for vji_name in kind timeout deadline mode cwd op target txid allow_empty source \
       started ended rc stdout stderr pgid owner-marker cancel; do
-    validate_job_file "$vji_dir/$vji_name" "${JOB_META_MAX_BYTES:-65536}" "$vji_name" || return 1
+    validate_job_file "$vji_dir/$vji_name" "$vji_name" || return 1
   done
   if [ ! -r "$vji_dir/kind" ]; then
     VJI_ERROR="missing job kind"
@@ -88,11 +75,49 @@ validate_job_inputs() {
       return 1
       ;;
   esac
-  validate_job_file "$vji_dir/script" "$JOB_SCRIPT_MAX_BYTES" "script" || return 1
-  validate_job_file "$vji_dir/env" "$JOB_ENV_MAX_BYTES" "env" || return 1
+  validate_job_file "$vji_dir/script" "script" || return 1
+  validate_job_file "$vji_dir/env" "env" || return 1
   if [ "$VJI_KIND" = "txn" ]; then
-    validate_job_file "$vji_dir/payload" "${JOB_PAYLOAD_MAX_BYTES:-134217728}" "payload" || return 1
+    validate_job_file "$vji_dir/payload" "payload" || return 1
   fi
+
+  # One stat for every existing control file. A per-file stat loop costs
+  # ~7ms per file on Android and sat on the critical path of every job.
+  set -- "$vji_dir/kind" "$vji_dir/timeout" "$vji_dir/deadline" "$vji_dir/mode" \
+    "$vji_dir/cwd" "$vji_dir/op" "$vji_dir/target" "$vji_dir/txid" \
+    "$vji_dir/allow_empty" "$vji_dir/source" "$vji_dir/started" "$vji_dir/ended" \
+    "$vji_dir/rc" "$vji_dir/stdout" "$vji_dir/stderr" "$vji_dir/pgid" \
+    "$vji_dir/owner-marker" "$vji_dir/cancel" "$vji_dir/script" "$vji_dir/env"
+  [ "$VJI_KIND" = "txn" ] && set -- "$@" "$vji_dir/payload"
+  vji_sizes=$(stat -c '%s %n' "$@" 2>/dev/null) || :
+  if [ -e "$vji_dir/kind" ] && [ -z "$vji_sizes" ]; then
+    VJI_ERROR="cannot stat job files"
+    return 1
+  fi
+  while IFS= read -r vji_line; do
+    [ -n "$vji_line" ] || continue
+    vji_size=${vji_line%% *}
+    vji_path=${vji_line#* }
+    vji_name=${vji_path##*/}
+    case "$vji_name" in
+      script) vji_max=$JOB_SCRIPT_MAX_BYTES ;;
+      env) vji_max=$JOB_ENV_MAX_BYTES ;;
+      payload) vji_max=${JOB_PAYLOAD_MAX_BYTES:-134217728} ;;
+      *) vji_max=${JOB_META_MAX_BYTES:-65536} ;;
+    esac
+    case "$vji_size" in
+      ''|*[!0-9]*)
+        VJI_ERROR="$vji_name has an invalid size"
+        return 1
+        ;;
+    esac
+    if [ "$vji_size" -gt "$vji_max" ]; then
+      VJI_ERROR="$vji_name is larger than $vji_max bytes"
+      return 1
+    fi
+  done <<EOF
+$vji_sizes
+EOF
   return 0
 }
 
@@ -165,6 +190,14 @@ cleanup_chroot_owner() {
   cco_marker="$cco_job/owner-marker"
   [ -f "$cco_marker" ] || return 0
   cco_mode=$(cat "$cco_job/mode" 2>/dev/null)
+  if [ "$cco_mode" = "app" ] && [ -f "$cco_job/context-status" ]; then
+    cco_status=""
+    IFS= read -r cco_status < "$cco_job/context-status" 2>/dev/null || true
+    if [ "$cco_status" = "app" ]; then
+      rm -f "$cco_marker" 2>/dev/null
+      return 0
+    fi
+  fi
   [ -n "$ROOTFS_CONTEXT" ] || detect_rootfs_context
   cco_rc=0
   if [ "$cco_mode" = "root" ] && [ -n "$ROOTFS_CONTEXT" ]; then
@@ -210,6 +243,29 @@ move_to_done() {
   mv "$mv_done_src" "$DONE/$mv_done_id" 2>/dev/null
 }
 
+# A completed job is published before its audit record is appended so the
+# client does not wait for audit I/O. The marker lets a worker restart finish
+# the record instead of losing it.
+audit_pending_jobs() {
+  for apj_file in "$DONE"/*/audit-pending; do
+    [ -f "$apj_file" ] || continue
+    apj_job=${apj_file%/*}
+    apj_line=""
+    IFS= read -r apj_line < "$apj_file" 2>/dev/null || continue
+    set -- $apj_line
+    case "$#" in
+      6) audit_job "$apj_job" "$1" "$2" "$3" "$4" "$5" "$6" 0 0 ;;
+      5) audit_job "$apj_job" "$1" "$2" none "$3" "$4" "$5" 0 0 ;;
+      *)
+        rm -f "$apj_file" 2>/dev/null
+        continue
+        ;;
+    esac
+    rm -f "$apj_file" 2>/dev/null
+  done
+  return 0
+}
+
 worker_self_pgid() {
   wsp_line=""
   IFS= read -r wsp_line < /proc/self/stat 2>/dev/null || return 1
@@ -233,6 +289,7 @@ recover_stale() {
         finish_bad_job "$job" 2 "dsh-root: $VJI_ERROR" invalid invalid_job
         continue
       fi
+      rm -rf "$job/audit-pending" 2>/dev/null
       printf '%s\n' "126" > "$job/rc"
       printf '%s\n' "dsh-root: worker restarted before execution; job was not run" >> "$job/stderr"
       audit_job "$job" 126 "not_executed" "worker_restart_queued" 0 0 0 1 1
@@ -265,7 +322,9 @@ recover_stale() {
     if [ "$(head -n 1 "$job/kind" 2>/dev/null)" = "chroot" ]; then
       cleanup_chroot_tmp "$job"
       cleanup_chroot_owner "$job"
+      rm -rf "$job/app-context" "$job/rootfs-context" "$job/context-status" 2>/dev/null
     fi
+    rm -rf "$job/audit-pending" 2>/dev/null
     printf '%s\n' "125" > "$job/rc"
     printf '%s\n' "dsh-root: worker restarted while this job was running; state is unknown" >> "$job/stderr"
     audit_job "$job" 125 "unknown" "worker_restart_running" 0 0 0 1 0
@@ -285,6 +344,7 @@ finish_bad_job() {
   bad_msg=$3
   bad_status=${4:-invalid}
   bad_reason=${5:-invalid_job}
+  rm -rf "$bad_job/audit-pending" 2>/dev/null
   printf '%s\n' "$bad_rc" > "$bad_job/rc"
   printf '%s\n' "$bad_msg" >> "$bad_job/stderr"
   audit_job "$bad_job" "$bad_rc" "$bad_status" "$bad_reason" 0 0 0 0 0
@@ -434,6 +494,19 @@ run_job() {
       if [ -z "$APP_GROUPS" ]; then
         refresh_app_groups
       fi
+      if [ "$chroot_mode" = "app" ]; then
+        if [ -n "${APP_CONTEXT:-}" ] && [ -n "${ROOTFS_CONTEXT:-}" ]; then
+          app_ctx_cat=${APP_CONTEXT#*:s0}
+          root_ctx_cat=${ROOTFS_CONTEXT#*:s0}
+          [ "$app_ctx_cat" = "$root_ctx_cat" ] || APP_CONTEXT=""
+        fi
+        [ -n "${APP_CONTEXT:-}" ] || detect_app_context || true
+        if [ -n "${APP_CONTEXT:-}" ] && [ -n "${ROOTFS_CONTEXT:-}" ]; then
+          rm -rf "$jobdir/app-context" "$jobdir/rootfs-context" 2>/dev/null
+          printf '%s\n' "$APP_CONTEXT" > "$jobdir/app-context" 2>/dev/null
+          printf '%s\n' "$ROOTFS_CONTEXT" > "$jobdir/rootfs-context" 2>/dev/null
+        fi
+      fi
       # tawcroot's full-rootfs link scan is deliberately lazy: worker ready
       # must not wait for it. The first chroot job repairs the links and then
       # caches the result long-term; every later job is a cheap metadata check.
@@ -537,7 +610,20 @@ run_job() {
       rm -f "$jobdir/cancel" 2>/dev/null
       break
     fi
-    if [ $((monitor_tick % 2)) -eq 0 ]; then
+    # Poll quickly at first so short jobs do not sit behind a 50ms sleep, then
+    # settle to the low-CPU cadence for long builds. The limit check stays at
+    # roughly 100ms in every phase.
+    if [ "$monitor_tick" -lt 20 ]; then
+      monitor_interval=0.01
+      monitor_check_every=10
+    elif [ "$monitor_tick" -lt 60 ]; then
+      monitor_interval=0.02
+      monitor_check_every=5
+    else
+      monitor_interval=0.05
+      monitor_check_every=2
+    fi
+    if [ $((monitor_tick % monitor_check_every)) -eq 0 ]; then
       if [ "$SECONDS" -ge "$monitor_deadline" ]; then
         timed_out=1
         break
@@ -548,7 +634,7 @@ run_job() {
       fi
     fi
     monitor_tick=$((monitor_tick + 1))
-    monitor_sleep 0.05
+    monitor_sleep "$monitor_interval"
   done
 
   if [ "$timed_out" = "1" ] || [ "$output_limited" = "1" ] || [ "$cancelled" = "1" ]; then
@@ -589,6 +675,7 @@ run_job() {
   if [ "$kind" = "chroot" ]; then
     cleanup_chroot_tmp "$jobdir"
     cleanup_chroot_owner "$jobdir"
+    rm -rf "$jobdir/app-context" "$jobdir/rootfs-context" "$jobdir/context-status" 2>/dev/null
   fi
 
   printf '%s\n' "$(date +%s)" > "$jobdir/ended"
@@ -610,9 +697,17 @@ run_job() {
   elif [ "$output_truncated" = "1" ]; then
     audit_reason=output_truncated
   fi
-  audit_job "$jobdir" "$rc" "$audit_status" "$audit_reason" \
-    "$timed_out" "$output_limited" "$output_truncated" 0 0
+  rm -rf "$jobdir/audit-pending" 2>/dev/null
+  printf '%s %s %s %s %s %s\n' "$rc" "$audit_status" "${audit_reason:-none}" \
+    "$timed_out" "$output_limited" "$output_truncated" > "$jobdir/audit-pending" 2>/dev/null
   log_msg "end job=$id rc=$rc"
+  move_to_done "$jobdir"
+  audit_dir="$DONE/$id"
+  [ -d "$audit_dir" ] || audit_dir="$jobdir"
+  if [ -d "$audit_dir" ]; then
+    audit_job "$audit_dir" "$rc" "$audit_status" "$audit_reason" \
+      "$timed_out" "$output_limited" "$output_truncated" 0 0
+  fi
   if [ "$rc" -ne 0 ] || [ "$output_limited" = "1" ] || [ "$output_truncated" = "1" ]; then
     if [ "$timed_out" = "1" ]; then
       log_reason=timeout
@@ -625,7 +720,12 @@ run_job() {
     else
       log_reason=failed
     fi
-    append_error_log "$log_reason" "$jobdir" "$rc"
+    if [ -d "$audit_dir" ]; then
+      append_error_log "$log_reason" "$audit_dir" "$rc"
+    fi
   fi
-  move_to_done "$jobdir"
+  if [ -d "$audit_dir" ]; then
+    rm -rf "$audit_dir/audit-pending" 2>/dev/null
+  fi
+  return 0
 }

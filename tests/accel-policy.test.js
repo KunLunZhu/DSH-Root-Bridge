@@ -24,6 +24,14 @@ const cases = [
   ['dpkg -i /tmp/x.deb', 'chroot', '1'],
   ['make -n', 'proot', '0'],
   ['make', 'chroot', '0'],
+  ['gcc -c main.c', 'chroot', '0'],
+  ['gcc --version', 'proot', '0'],
+  ['g++ -O2 main.cpp', 'chroot', '0'],
+  ['rustc main.rs', 'chroot', '0'],
+  ['javac Main.java', 'chroot', '0'],
+  ['tsc -p .', 'chroot', '0'],
+  ['gradle build', 'chroot', '0'],
+  ['mvn package', 'chroot', '0'],
   ['git status', 'proot', '0'],
   ['git diff --stat', 'proot', '0'],
   ['git log -1 --oneline', 'proot', '0'],
@@ -188,7 +196,7 @@ assert.equal(new Set(policyNames).size, policyNames.length, 'duplicate command i
 for (const line of policyLines) {
   const fields = line.split('|');
   assert.ok(fields.length >= 3 && fields.length <= 5, 'bad accel-policy row: ' + line);
-  assert.match(fields[0], /^[A-Za-z0-9._-]+$/, 'bad command name: ' + fields[0]);
+  assert.match(fields[0], /^[A-Za-z0-9._+-]+$/, 'bad command name: ' + fields[0]);
   assert.ok(fields[1] === '0' || fields[1] === '1', 'bad root flag: ' + line);
   assert.ok(['subcommand', 'any', 'options', 'module'].includes(fields[2]), 'bad rule: ' + line);
 }

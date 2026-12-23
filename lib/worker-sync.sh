@@ -45,19 +45,43 @@ install_clients() {
   fi
 }
 
+preserve_install_meta() {
+  pim_tmp=$1
+  pim_ref=$2
+  pim_uid=$(stat -c %u "$pim_ref" 2>/dev/null) || return 1
+  pim_gid=$(stat -c %g "$pim_ref" 2>/dev/null) || return 1
+  pim_mode=$(stat -c %a "$pim_ref" 2>/dev/null) || return 1
+  pim_ctx=$(stat -c %C "$pim_ref" 2>/dev/null) || pim_ctx=""
+  chown "$pim_uid:$pim_gid" "$pim_tmp" 2>/dev/null || return 1
+  chmod "$pim_mode" "$pim_tmp" 2>/dev/null || return 1
+  case "$pim_ctx" in
+    ''|'?') ;;
+    *)
+      pim_tmp_ctx=$(stat -c %C "$pim_tmp" 2>/dev/null) || pim_tmp_ctx=""
+      if [ "$pim_tmp_ctx" != "$pim_ctx" ] && [ -x /system/bin/chcon ]; then
+        /system/bin/chcon -h "$pim_ctx" "$pim_tmp" 2>/dev/null || return 1
+      fi
+      ;;
+  esac
+  return 0
+}
+
 install_prompt_plugin() {
   ppp_force=${1:-0}
   [ -d "$ROOTFS/root/.dsh" ] || return 0
   ppp_src="$MODDIR/share/root-bridge-prompt.js"
+  ppp_text_src="$MODDIR/share/root-bridge-prompt.txt"
   [ -f "$ppp_src" ] || return 0
 
   ppp_dir="$ROOTFS/root/.dsh/root-bridge-prompt"
-  ppp_file="$ppp_dir/index.js"
+  ppp_file="$ppp_dir/index-v2.js"
+  ppp_text="$ppp_dir/prompt.txt"
+  ppp_old_file="$ppp_dir/index.js"
   mkdir -p "$ppp_dir" 2>/dev/null || return 0
   chown "$APP_UID:$APP_UID" "$ppp_dir" 2>/dev/null
   chcon_rootfs_paths "$ppp_dir"
   if [ "$ppp_force" = "1" ] || [ ! -f "$ppp_file" ] || \
-     ! grep -F -q 'dsh-root-bridge:v3.16.2:prompt' "$ppp_file" 2>/dev/null; then
+     ! grep -F -q 'dsh-root-bridge:v3.17.0:prompt' "$ppp_file" 2>/dev/null; then
     cp "$ppp_src" "$ppp_file.new.$$" 2>/dev/null &&
       chmod 0644 "$ppp_file.new.$$" &&
       chown "$APP_UID:$APP_UID" "$ppp_file.new.$$" 2>/dev/null &&
@@ -66,8 +90,24 @@ install_prompt_plugin() {
   fi
   [ -f "$ppp_file" ] || return 0
 
+  if [ -f "$ppp_text_src" ]; then
+    ppp_need_text=0
+    [ "$ppp_force" = "1" ] && ppp_need_text=1
+    [ -f "$ppp_text" ] || ppp_need_text=1
+    [ "$ppp_need_text" = 0 ] && ! cmp -s "$ppp_text_src" "$ppp_text" 2>/dev/null && ppp_need_text=1
+    if [ "$ppp_need_text" = 1 ]; then
+      cp "$ppp_text_src" "$ppp_text.new.$$" 2>/dev/null &&
+        chmod 0644 "$ppp_text.new.$$" &&
+        chown "$APP_UID:$APP_UID" "$ppp_text.new.$$" 2>/dev/null &&
+        mv -f "$ppp_text.new.$$" "$ppp_text" 2>/dev/null
+      chcon_rootfs_paths "$ppp_text"
+    fi
+  fi
+
   # Patch every existing profile, not only "web". A new profile changes the
   # profiles directory mtime, which is part of maintenance_signature().
+  # The plugin id/path change is deliberate: HMR watches patch files, and a
+  # new id/path makes it replace the old in-memory plugin without a restart.
   ppp_installed=0
   for ppp_profile_dir in "$ROOTFS/root/.dsh/profiles"/*; do
     [ -d "$ppp_profile_dir" ] || continue
@@ -75,8 +115,17 @@ install_prompt_plugin() {
     [ -n "$ppp_profile" ] || continue
     ppp_patch="$ppp_profile_dir/cordis.patch.yml"
     [ -f "$ppp_patch" ] || continue
-    if grep -F -q 'dsh-root-bridge-prompt' "$ppp_patch" 2>/dev/null; then
-      continue
+
+    ppp_has_new=0
+    ppp_has_old=0
+    grep -F -q 'id: dsh-root-bridge-prompt-v2' "$ppp_patch" 2>/dev/null && ppp_has_new=1
+    if grep -E -q '^[[:space:]]*- id: dsh-root-bridge-prompt[[:space:]]*$' "$ppp_patch" 2>/dev/null || \
+       grep -F -q 'name: /root/.dsh/root-bridge-prompt/index.js' "$ppp_patch" 2>/dev/null; then
+      ppp_has_old=1
+    fi
+    if [ "$ppp_has_new" = 1 ]; then
+      # Already on the new entry. A leftover old path is still rewritten.
+      [ "$ppp_has_old" = 0 ] && continue
     fi
 
     mkdir -p "$STATEDIR/backups" 2>/dev/null
@@ -84,12 +133,34 @@ install_prompt_plugin() {
     cp -p "$ppp_patch" "$STATEDIR/backups/cordis.patch.yml.$ppp_backup_name.before-root-bridge" 2>/dev/null
     ppp_tmp="$ppp_patch.dsh-new.$$"
     cp -p "$ppp_patch" "$ppp_tmp" 2>/dev/null || cp "$ppp_patch" "$ppp_tmp" 2>/dev/null || continue
-    printf '\n# dsh-root-bridge:v3.6:begin\n- insert:\n    - id: dsh-root-bridge-prompt\n      name: /root/.dsh/root-bridge-prompt/index.js\n# dsh-root-bridge:v3.6:end\n' >> "$ppp_tmp" 2>/dev/null || {
+
+    if [ "$ppp_has_old" = 1 ]; then
+      ppp_rewrite="$ppp_tmp.dsh-rw.$$"
+      sed -e 's#^\([[:space:]]*\)- id: dsh-root-bridge-prompt[[:space:]]*$#\1- id: dsh-root-bridge-prompt-v2#' \
+          -e 's#^\([[:space:]]*\)name: /root/.dsh/root-bridge-prompt/index\.js[[:space:]]*$#\1name: /root/.dsh/root-bridge-prompt/index-v2.js#' \
+          "$ppp_tmp" > "$ppp_rewrite" 2>/dev/null || {
+        rm -f "$ppp_tmp" "$ppp_rewrite"
+        continue
+      }
+      mv -f "$ppp_rewrite" "$ppp_tmp" 2>/dev/null || {
+        rm -f "$ppp_tmp" "$ppp_rewrite"
+        continue
+      }
+      if ! grep -F -q 'id: dsh-root-bridge-prompt-v2' "$ppp_tmp" 2>/dev/null || \
+         ! grep -F -q 'name: /root/.dsh/root-bridge-prompt/index-v2.js' "$ppp_tmp" 2>/dev/null; then
+        rm -f "$ppp_tmp"
+        continue
+      fi
+    else
+      printf '\n# dsh-root-bridge:v3.17:begin\n- insert:\n    - id: dsh-root-bridge-prompt-v2\n      name: /root/.dsh/root-bridge-prompt/index-v2.js\n# dsh-root-bridge:v3.17:end\n' >> "$ppp_tmp" 2>/dev/null || {
+        rm -f "$ppp_tmp"
+        continue
+      }
+    fi
+    preserve_install_meta "$ppp_tmp" "$ppp_patch" || {
       rm -f "$ppp_tmp"
       continue
     }
-    chown "$APP_UID:$APP_UID" "$ppp_tmp" 2>/dev/null
-    chmod 0644 "$ppp_tmp" 2>/dev/null
     mv -f "$ppp_tmp" "$ppp_patch" 2>/dev/null || {
       rm -f "$ppp_tmp"
       continue
@@ -97,6 +168,21 @@ install_prompt_plugin() {
     chcon_rootfs_paths "$ppp_patch"
     ppp_installed=1
   done
+
+  # Drop the old plugin file only after no profile references it.
+  ppp_old_ref=0
+  for ppp_profile_dir in "$ROOTFS/root/.dsh/profiles"/*; do
+    ppp_patch="$ppp_profile_dir/cordis.patch.yml"
+    [ -f "$ppp_patch" ] || continue
+    if grep -E -q '^[[:space:]]*- id: dsh-root-bridge-prompt[[:space:]]*$' "$ppp_patch" 2>/dev/null || \
+       grep -F -q 'name: /root/.dsh/root-bridge-prompt/index.js' "$ppp_patch" 2>/dev/null; then
+      ppp_old_ref=1
+      break
+    fi
+  done
+  if [ "$ppp_old_ref" = 0 ] && [ -f "$ppp_old_file" ]; then
+    rm -f "$ppp_old_file" 2>/dev/null
+  fi
   [ "$ppp_installed" = 1 ] && log_msg "prompt plugin installed"
   return 0
 }
@@ -204,20 +290,55 @@ refresh_accel_channel() {
 
 detect_app_groups() {
   APP_GROUPS=""
+  APP_PID=""
   [ -x "$BB" ] || return 0
   [ -n "$APP_UID" ] || return 0
   dsh_proc_root=${DSH_PROC_ROOT:-/proc}
-  APP_GROUPS=$("$BB" awk -v uid="$APP_UID" '
+  dsh_groups_out=$("$BB" awk -v uid="$APP_UID" '
     /^Uid:/ { mine = ($2 == uid) }
     mine && /^Groups:/ {
       s = ""
       for (i = 2; i <= NF; i++) s = s (i > 2 ? "," : "") $i
-      if (s != "") { print s; exit }
+      if (s != "") { print FILENAME ";" s; exit }
     }
   ' "$dsh_proc_root"/[0-9]*/status 2>/dev/null | head -n 1)
+  case "$dsh_groups_out" in
+    *";"*)
+      APP_PID=${dsh_groups_out%%;*}
+      APP_PID=${APP_PID%/*}
+      APP_PID=${APP_PID##*/}
+      APP_GROUPS=${dsh_groups_out#*;}
+      ;;
+  esac
+  case "$APP_PID" in ''|*[!0-9]*) APP_PID="" ;; esac
   case "$APP_GROUPS" in
     ''|*[!0-9,]*) APP_GROUPS="" ;;
   esac
+}
+
+detect_app_context() {
+  APP_CONTEXT=""
+  [ -n "$APP_PID" ] || return 1
+  dsh_ctx_root=${DSH_PROC_ROOT:-/proc}
+  dsh_ctx_file="$dsh_ctx_root/$APP_PID/attr/current"
+  [ -r "$dsh_ctx_file" ] || return 1
+  dsh_ctx=""
+  # /proc/<pid>/attr/current has no trailing newline; read returns 1 at EOF.
+  IFS= read -r dsh_ctx < "$dsh_ctx_file" 2>/dev/null || true
+  [ -n "$dsh_ctx" ] || return 1
+  case "$dsh_ctx" in
+    u:r:*:s0*) ;;
+    *) return 1 ;;
+  esac
+  case "$dsh_ctx" in
+    u:r:ksu:s0*) return 1 ;;
+  esac
+  [ -n "$ROOTFS_CONTEXT" ] || detect_rootfs_context
+  dsh_ctx_cat=${dsh_ctx#*:s0}
+  dsh_root_cat=${ROOTFS_CONTEXT#*:s0}
+  [ "$dsh_ctx_cat" = "$dsh_root_cat" ] || return 1
+  APP_CONTEXT=$dsh_ctx
+  return 0
 }
 
 # The app process can start after the worker (boot order, force-stop, profile
@@ -226,13 +347,16 @@ detect_app_groups() {
 # a transient scan finds no process.
 refresh_app_groups() {
   rag_prev=$APP_GROUPS
+  rag_prev_pid=$APP_PID
   detect_app_groups
   if [ -z "$APP_GROUPS" ] && [ -n "$rag_prev" ]; then
     APP_GROUPS=$rag_prev
+    APP_PID=$rag_prev_pid
     APP_GROUPS_NEXT_CHECK=$((SECONDS + ${DSH_GROUPS_RESCAN_SECONDS:-300}))
     return 0
   fi
   if [ "$APP_GROUPS" != "$rag_prev" ]; then
+    APP_CONTEXT=""
     [ -n "${CHROOT_READY:-}" ] && rm -f "$CHROOT_READY" 2>/dev/null
     if [ -n "$APP_GROUPS" ]; then
       log_msg "app supplementary groups detected: $APP_GROUPS"
@@ -535,7 +659,7 @@ maintenance_signature() {
     "$ROOTFS"/root/.dsh/profiles/*/cordis.patch.yml \
     "$MODDIR/module.prop" "$MODDIR/dsh-rootd.sh" \
     "$MODDIR/lib/paths.sh" "$MODDIR/lib/worker-core.sh" "$MODDIR/lib/worker-sync.sh" "$MODDIR/lib/worker-job.sh" \
-    "$MODDIR/share/root-bridge-prompt.js" \
+    "$MODDIR/share/root-bridge-prompt.js" "$MODDIR/share/root-bridge-prompt.txt" \
     "$MODDIR/client/lib.sh" "$MODDIR/client/accel.sh" "$MODDIR/client/accel-policy" \
     "$MODDIR/client/dsh-accel-shim" "$MODDIR/client/dsh-root" "$MODDIR/client/dsh-apply" \
     "$MODDIR/client/dsh-chroot" "$MODDIR/client/dsh-run" \
@@ -598,8 +722,10 @@ security_self_check() {
   done
   security_check_one "$ROOTFS/usr/local/lib/dsh-accel/shim" "$APP_UID:$APP_GID 755" || \
     ssc_bad="$ssc_bad accel-shim"
-  security_check_one "$ROOTFS/root/.dsh/root-bridge-prompt/index.js" "$APP_UID:$APP_UID 644" || \
+  security_check_one "$ROOTFS/root/.dsh/root-bridge-prompt/index-v2.js" "$APP_UID:$APP_UID 644" || \
     ssc_bad="$ssc_bad prompt"
+  security_check_one "$ROOTFS/root/.dsh/root-bridge-prompt/prompt.txt" "$APP_UID:$APP_UID 644" || \
+    ssc_bad="$ssc_bad prompt-text"
   if [ -z "$ssc_bad" ]; then
     ssc_state="ok=1"
   else
@@ -635,7 +761,8 @@ run_worker_maintenance() {
     chroot_app_marker_ok "$CHROOT_READY" && chroot_marker_ok "$CHROOT_ROOT_READY" && \
       [ -x "$MODDIR/bin/dsh-chroot-helper" ] && \
       [ -x "$ROOTFS/usr/local/lib/dsh-accel/shim" ] && \
-      [ -f "$ROOTFS/root/.dsh/root-bridge-prompt/index.js" ] && \
+      [ -f "$ROOTFS/root/.dsh/root-bridge-prompt/index-v2.js" ] && \
+      [ -f "$ROOTFS/root/.dsh/root-bridge-prompt/prompt.txt" ] && \
       [ -x "$ROOTFS/usr/local/bin/dsh-root" ] || mrm_fast=0
   fi
   [ "$mrm_fast" = 1 ] && return 0

@@ -51,6 +51,8 @@ PROBE_ROOT_REASON="$STATEDIR/chroot-probe-root.reason"
 CURRENT_PGID=""
 APP_GID=""
 APP_GROUPS=""
+APP_PID=""
+APP_CONTEXT=""
 APP_GROUPS_NEXT_CHECK=0
 ROOTFS_CONTEXT=""
 NL='
@@ -156,6 +158,7 @@ if [ -f "$TXN_BIN" ]; then
     done
   fi
 fi
+audit_pending_jobs
 clean_done_jobs
 log_msg "worker ready uid=$(id -u) channel=$CHAN"
 confirm_overlay_boot

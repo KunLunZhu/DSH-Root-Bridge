@@ -24,12 +24,13 @@ const group = isRoot ? 10333 : (typeof process.getgid === 'function' ? process.g
 try {
   fs.writeFileSync(file, [
     '# existing',
-    '- insert:',
-    '    - id: keep-me',
-    '# dsh-root-bridge:v3.6:begin',
+    '# dsh-root-bridge:v3.3:begin',
     '- insert:',
     '    - id: dsh-root-bridge-prompt',
-    '# dsh-root-bridge:v3.6:end',
+    '      name: /root/.dsh/root-bridge-prompt/index.js',
+    '- id: keep-me',
+    '  name: "@example/keep"',
+    '# dsh-root-bridge:v3.3:end',
     '',
   ].join('\n'));
   fs.chmodSync(file, 0o640);
@@ -39,7 +40,10 @@ try {
   fs.writeFileSync(script, [
     match[0],
     `PATCH=${JSON.stringify(file)}`,
-    'sed \'/^# dsh-root-bridge:v3.6:begin$/,/^# dsh-root-bridge:v3.6:end$/d\' "$PATCH" > "$PATCH.dsh-tmp" 2>/dev/null &&',
+    'sed -e \'/^[[:space:]]*- insert:[[:space:]]*$/{N;N;/dsh-root-bridge-prompt/d;}\' \\',
+    '  -e \'/^# dsh-root-bridge:v3\\.3:begin$/d\' \\',
+    '  -e \'/^# dsh-root-bridge:v3\\.3:end$/d\' \\',
+    '  "$PATCH" > "$PATCH.dsh-tmp" 2>/dev/null &&',
     '  apply_ref_meta "$PATCH.dsh-tmp" "$PATCH" &&',
     '  mv -f "$PATCH.dsh-tmp" "$PATCH" 2>/dev/null',
     'rc=$?',

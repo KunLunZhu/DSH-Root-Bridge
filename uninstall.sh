@@ -92,9 +92,14 @@ fi
 if [ "$ROOTFS_OK" = 1 ]; then
   for PATCH in "$ROOTFS"/root/.dsh/profiles/*/cordis.patch.yml; do
     [ -f "$PATCH" ] || continue
-    for ver in v3.2 v3.3 v3.6; do
+    for ver in v3.2 v3.3 v3.6 v3.17; do
       if grep -F -x -q "# dsh-root-bridge:$ver:begin" "$PATCH" 2>/dev/null; then
-        sed '/^# dsh-root-bridge:'"$ver"':begin$/,/^# dsh-root-bridge:'"$ver"':end$/d' \
+        # Remove only the prompt insert and marker comments. A v3.3 block can
+        # contain user profile entries after the prompt; deleting the whole
+        # block would wipe them.
+        sed -e '/^[[:space:]]*- insert:[[:space:]]*$/{N;N;/dsh-root-bridge-prompt/d;}' \
+            -e '/^# dsh-root-bridge:'"$ver"':begin$/d' \
+            -e '/^# dsh-root-bridge:'"$ver"':end$/d' \
           "$PATCH" > "$PATCH.dsh-tmp" 2>/dev/null &&
           apply_ref_meta "$PATCH.dsh-tmp" "$PATCH" &&
           mv -f "$PATCH.dsh-tmp" "$PATCH" 2>/dev/null

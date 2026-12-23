@@ -13,6 +13,8 @@
 # scan start, so a link created during the scan invalidates the next check.
 
 PATH=/system/bin:/system/xbin:/data/adb/ksu/bin:/vendor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+NL='
+'
 
 ROOTFS=${1:-}
 APP_UID=${2:-}
@@ -95,8 +97,13 @@ fix_probe_paths() {
 }
 
 rootfs_stamp() {
-  rfs_root=$(stat -c '%d:%i' "$ROOTFS" 2>/dev/null)
-  rfs_dpkg=$(stat -c '%d:%i' "$ROOTFS/usr/bin/dpkg" 2>/dev/null)
+  rfs_out=$(stat -c '%d:%i' "$ROOTFS" "$ROOTFS/usr/bin/dpkg" 2>/dev/null)
+  rfs_root=${rfs_out%%"$NL"*}
+  rfs_dpkg=""
+  case "$rfs_out" in
+    *"$NL"*) rfs_dpkg=${rfs_out#*"$NL"} ;;
+  esac
+  rfs_dpkg=${rfs_dpkg%%"$NL"*}
   [ -n "$rfs_root" ] || rfs_root=0:0
   [ -n "$rfs_dpkg" ] || rfs_dpkg=0:0
   printf '%s:%s\n' "$rfs_root" "$rfs_dpkg"
@@ -119,9 +126,10 @@ cleanup_stale_temps() {
     esac
     kill -0 "$cst_pid" 2>/dev/null || rm -f "$cst" 2>/dev/null
   done
-  cst_now=$(date +%s)
+  cst_now=""
   for cst in "$TMPBASE"/dsh-fake-links.*; do
     [ -f "$cst" ] || continue
+    [ -n "$cst_now" ] || cst_now=$(date +%s)
     cst_mtime=$(stat -c %Y "$cst" 2>/dev/null)
     case "$cst_mtime" in
       ''|*[!0-9]*) cst_mtime=0 ;;

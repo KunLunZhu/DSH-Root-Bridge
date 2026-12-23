@@ -28,6 +28,8 @@ jobs:
         run: node tests/worker-units.test.js
       - name: Run path compatibility test
         run: node tests/path-discovery.test.js
+      - name: Run dynamic prompt plugin test
+        run: node tests/prompt-plugin.test.js
       - name: Run version consistency test
         run: node tests/version-consistency.test.js
       - name: Run WebUI persistent-shell regression test

@@ -300,12 +300,30 @@ static void exec_program(char *const *argv) {
   exit(127);
 }
 
+/* Apply the App's SELinux domain after dropping UID/GID. The worker passes
+ * this only when the App process context has the same categories as the
+ * rootfs, so files created by the job get the right labels without a full
+ * rootfs relabel scan afterwards. */
+static int write_self_context(const char *ctx) {
+  int fd;
+  ssize_t n;
+  if (!ctx || !*ctx) return -1;
+  fd = open("/proc/self/attr/current", O_WRONLY | O_CLOEXEC);
+  if (fd < 0) return -1;
+  n = write(fd, ctx, strlen(ctx));
+  close(fd);
+  return n == (ssize_t)strlen(ctx) ? 0 : -1;
+}
+
 static int parse_exec(int argc, char **argv) {
   const char *mode = NULL;
   const char *rootfs = NULL;
   const char *groups_spec = NULL;
+  const char *app_context = NULL;
+  const char *context_status = NULL;
   unsigned long uid = 0, gid = 0;
   int have_uid = 0, have_gid = 0;
+  int context_fd = -1;
   gid_t *groups = NULL;
   size_t group_count = 0;
   int i = 2;
@@ -326,16 +344,36 @@ static int parse_exec(int argc, char **argv) {
       groups_spec = argv[++i];
     } else if (strcmp(argv[i], "--report") == 0) {
       report_creds = 1;
+    } else if (strcmp(argv[i], "--context") == 0 && i + 1 < argc) {
+      app_context = argv[++i];
+    } else if (strcmp(argv[i], "--context-status") == 0 && i + 1 < argc) {
+      context_status = argv[++i];
     } else if (strcmp(argv[i], "--") == 0) {
       prog = &argv[i + 1];
       break;
     } else {
-      die("usage: exec --mode app|root --rootfs DIR [--uid N --gid N --groups CSV] [--report] -- PROGRAM [ARGS...]");
+      die("usage: exec --mode app|root --rootfs DIR [--uid N --gid N --groups CSV] [--report] [--context CTX --context-status FILE] -- PROGRAM [ARGS...]");
     }
   }
   if (!mode || !rootfs || !prog) die("exec: missing --mode, --rootfs or program");
 
   if (parse_groups(groups_spec, &groups, &group_count) != 0) die("invalid --groups");
+  if (app_context != NULL || context_status != NULL) {
+    int flags = O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC;
+    if (strcmp(mode, "app") != 0) die("--context is only valid in app mode");
+    if (app_context == NULL || context_status == NULL) {
+      die("--context and --context-status must be used together");
+    }
+    if (strlen(app_context) < 4 || strlen(app_context) > 255 ||
+        strchr(app_context, '\n') != NULL) {
+      die("invalid --context");
+    }
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    context_fd = open(context_status, flags, 0600);
+    if (context_fd < 0) die_errno("open context status");
+  }
 
   if (strcmp(mode, "root") == 0) {
     chroot_into(rootfs);
@@ -356,6 +394,15 @@ static int parse_exec(int argc, char **argv) {
       die("uid/gid verification failed");
     }
     verify_groups(groups, group_count);
+    if (context_fd >= 0) {
+      if (write_self_context(app_context) == 0) {
+        (void)write(context_fd, "app\n", 4);
+      } else {
+        (void)write(context_fd, "fallback\n", 9);
+      }
+      close(context_fd);
+      context_fd = -1;
+    }
     if (report_creds) {
       uint64_t eff = 0, perm = 0, inh = 0;
       if (get_caps(&eff, &perm, &inh) != 0) die_errno("capget");
@@ -667,7 +714,7 @@ static int parse_protect(int argc, char **argv) {
 int main(int argc, char **argv) {
   if (argc < 2) die("usage: exec|resolve|fix-links|protect ...");
   if (strcmp(argv[1], "--version") == 0) {
-    printf("dsh-chroot-helper 2\n");
+    printf("dsh-chroot-helper 3\n");
     return 0;
   }
   if (strcmp(argv[1], "exec") == 0) return parse_exec(argc, argv);

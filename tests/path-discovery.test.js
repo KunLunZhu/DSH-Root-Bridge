@@ -114,8 +114,26 @@ try {
     for (const profile of ['web', 'work']) {
       const dir = path.join(rootfs, 'root', '.dsh', 'profiles', profile);
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, 'cordis.patch.yml'), '# existing\n');
+      if (profile === 'work') {
+        fs.writeFileSync(path.join(dir, 'cordis.patch.yml'), [
+          '# user config',
+          '# dsh-root-bridge:v3.3:begin',
+          '- insert:',
+          '    - id: dsh-root-bridge-prompt',
+          '      name: /root/.dsh/root-bridge-prompt/index.js',
+          '- id: keep-me',
+          '  name: "@example/keep"',
+          '# dsh-root-bridge:v3.3:end',
+          '',
+        ].join('\n'));
+        fs.chmodSync(path.join(dir, 'cordis.patch.yml'), 0o600);
+      } else {
+        fs.writeFileSync(path.join(dir, 'cordis.patch.yml'), '# existing\n');
+      }
     }
+    const oldPluginDir = path.join(rootfs, 'root', '.dsh', 'root-bridge-prompt');
+    fs.mkdirSync(oldPluginDir, { recursive: true });
+    fs.writeFileSync(path.join(oldPluginDir, 'index.js'), 'old plugin\n');
     const script = path.join(base, 'harness.sh');
     fs.writeFileSync(script, [
       `ROOTFS=${JSON.stringify(rootfs)}`,
@@ -125,12 +143,19 @@ try {
       'ROOTFS_CONTEXT=""',
       'log_msg() { :; }',
       'chcon_rootfs_paths() { :; }',
+      workerFunction('preserve_install_meta'),
       workerFunction('install_prompt_plugin'),
       'install_prompt_plugin 1',
-      'echo "plugin_file=$([ -f "$ROOTFS/root/.dsh/root-bridge-prompt/index.js" ] && echo yes || echo no)"',
+      'echo "plugin_file=$([ -f "$ROOTFS/root/.dsh/root-bridge-prompt/index-v2.js" ] && echo yes || echo no)"',
+      'echo "plugin_text=$([ -f "$ROOTFS/root/.dsh/root-bridge-prompt/prompt.txt" ] && echo yes || echo no)"',
+      'echo "old_plugin_file=$([ -f "$ROOTFS/root/.dsh/root-bridge-prompt/index.js" ] && echo yes || echo no)"',
       'for p in web work; do',
       '  echo "patch_$p=$(grep -c -F "id: dsh-root-bridge-prompt" "$ROOTFS/root/.dsh/profiles/$p/cordis.patch.yml")"',
       'done',
+      'echo "work_keep=$(grep -c -F "id: keep-me" "$ROOTFS/root/.dsh/profiles/work/cordis.patch.yml")"',
+      'echo "work_old_id=$(grep -c -E "^[[:space:]]*- id: dsh-root-bridge-prompt[[:space:]]*$" "$ROOTFS/root/.dsh/profiles/work/cordis.patch.yml")"',
+      'echo "work_new_id=$(grep -c -F "id: dsh-root-bridge-prompt-v2" "$ROOTFS/root/.dsh/profiles/work/cordis.patch.yml")"',
+      'echo "work_mode=$(stat -c %a "$ROOTFS/root/.dsh/profiles/work/cordis.patch.yml")"',
       'echo "backups=$(ls -1 "$STATEDIR/backups" 2>/dev/null | wc -l | tr -d " ")"',
       'install_prompt_plugin 1',
       'for p in web work; do',
@@ -140,8 +165,14 @@ try {
     ].join('\n'));
     const out = runFile(script);
     assert.match(out, /^plugin_file=yes$/m);
+    assert.match(out, /^plugin_text=yes$/m);
+    assert.match(out, /^old_plugin_file=no$/m);
     assert.match(out, /^patch_web=1$/m);
     assert.match(out, /^patch_work=1$/m);
+    assert.match(out, /^work_keep=1$/m);
+    assert.match(out, /^work_old_id=0$/m);
+    assert.match(out, /^work_new_id=1$/m);
+    assert.match(out, /^work_mode=600$/m);
     assert.match(out, /^backups=2$/m);
     assert.match(out, /^patch_again_web=1$/m);
     assert.match(out, /^patch_again_work=1$/m);

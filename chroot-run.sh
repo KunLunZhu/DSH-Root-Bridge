@@ -243,6 +243,27 @@ run_job_inner() {
   esac
   [ -f "$job_dir/script" ] || fail "missing script"
   [ -x "$job_root/bin/bash" ] || fail "bash missing in rootfs"
+  job_context=""
+  job_root_context=""
+  if [ "$mode" = "app" ]; then
+    if [ -f "$job_dir/app-context" ]; then
+      IFS= read -r job_context < "$job_dir/app-context" 2>/dev/null || job_context=""
+    fi
+    if [ -f "$job_dir/rootfs-context" ]; then
+      IFS= read -r job_root_context < "$job_dir/rootfs-context" 2>/dev/null || job_root_context=""
+    fi
+    case "$job_context" in
+      u:r:*:s0*) ;;
+      *) job_context="" ;;
+    esac
+    case "$job_root_context" in
+      u:object_r:*:s0*) ;;
+      *) job_root_context="" ;;
+    esac
+    case "$job_context" in
+      *" "*|*"	"*) job_context="" ;;
+    esac
+  fi
 
   if [ "$mode" = root ]; then
     mount_root_world "$job_root" || return 1
@@ -268,6 +289,11 @@ run_job_inner() {
     chown 0:0 "$host_script" "$host_env" 2>/dev/null
   else
     chown "$job_uid:$job_gid" "$host_script" "$host_env" 2>/dev/null
+  fi
+  if [ -n "$job_context" ] && [ -n "$job_root_context" ]; then
+    if ! /system/bin/chcon "$job_root_context" "$host_script" "$host_env" 2>/dev/null; then
+      job_context=""
+    fi
   fi
   # Only the staged temp files above use 0600. User commands keep the normal
   # DSH shell umask so builds do not create 0600/0700 artifacts.
@@ -296,9 +322,17 @@ exec /bin/bash --noprofile --norc "$3"'
     "$HELPER" exec --mode root --rootfs "$job_root" \
       -- /bin/bash --noprofile --norc -c "$inner" bash "$guest_env" "$cwd" "$guest_script" "$job_skip_env" || rc=$?
   else
-    "$HELPER" exec --mode app --rootfs "$job_root" \
-      --uid "$job_uid" --gid "$job_gid" --groups "$job_groups" \
-      -- /bin/bash --noprofile --norc -c "$inner" bash "$guest_env" "$cwd" "$guest_script" "$job_skip_env" || rc=$?
+    if [ -n "$job_context" ]; then
+      rm -rf "$job_dir/context-status" 2>/dev/null
+      "$HELPER" exec --mode app --rootfs "$job_root" \
+        --uid "$job_uid" --gid "$job_gid" --groups "$job_groups" \
+        --context "$job_context" --context-status "$job_dir/context-status" \
+        -- /bin/bash --noprofile --norc -c "$inner" bash "$guest_env" "$cwd" "$guest_script" "$job_skip_env" || rc=$?
+    else
+      "$HELPER" exec --mode app --rootfs "$job_root" \
+        --uid "$job_uid" --gid "$job_gid" --groups "$job_groups" \
+        -- /bin/bash --noprofile --norc -c "$inner" bash "$guest_env" "$cwd" "$guest_script" "$job_skip_env" || rc=$?
+    fi
   fi
   rm -f "$host_script" "$host_env" 2>/dev/null
   exit "$rc"

@@ -9,9 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
 
-Author: KunLunZhu (渣男) · Current version: v3.16.2
+Author: KunLunZhu (渣男) · Current version: v3.17.0
 
-> **v3.16.2 update:** the fake-link repair no longer scans the whole rootfs before worker ready, so a large rootfs cannot block the root channel. It runs lazily on the first chroot job and keeps a long-lived cache. A bundled static helper converts the links in bulk instead of spawning a shell process for every link.
+> **v3.17.0 update:** commands wait less: input checks are batched into one pass, results are handed back before the audit record is written, and app-mode chroot jobs run in the App's own SELinux domain so the whole rootfs no longer has to be relabelled after every job. On the test phone, an ordinary root command went from about 0.3s to 0.2s and an Ubuntu chroot job from about 0.8s to 0.5s. The prompt now reads a text file, so editing it no longer needs a DSH engine restart; automatic acceleration also recognizes common compilers such as gcc, rustc, and javac.
 
 ## What it lets you do
 
@@ -39,7 +39,7 @@ In one sentence: it gives the agent a **root operator that queues work, keeps a 
 
 ## Installation
 
-1. Download `DSH-Root-Bridge-v3.16.2.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
+1. Download `DSH-Root-Bridge-v3.17.0.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
 2. Flash it in KernelSU / SukiSU
 3. Reboot the phone
 4. Start or restart DSH Go
@@ -51,7 +51,7 @@ In one sentence: it gives the agent a **root operator that queues work, keeps a 
 - DSH Go installed with at least one profile initialized. If the module is flashed before that, start DSH Go and reboot once.
 - The module auto-detects the app directory, rootfs, and busybox for trusted DSH Go packages. For a renamed build, multiple DSH Go installations, or custom paths, set `config/app-package`, `config/app-data-dir`, `config/rootfs-dir`, or `config/busybox`.
 
-If a new conversation does not have the root prompt yet, restart the DSH Go engine (or reboot the phone).
+Usually no restart is needed: the worker writes the prompt plugin into every profile and DSH hot-reloads it. If a new conversation still has no root prompt, restart the DSH Go engine (or reboot the phone).
 
 ## Everyday use
 
@@ -90,7 +90,7 @@ dsh-chroot 'make -j8'            # explicitly run in chroot
 
 - **Bridge not ready / test fails**: tap **Restart background service** in the WebUI; if that does not help, reboot the phone.
 - **Acceleration unavailable**: check the reason under the status rows or `/data/adb/dsh-ksu-bridge/chroot-probe.log`; heavy commands stay on proot and `dsh-root` keeps working.
-- **No root prompt in a new conversation**: restart the DSH Go engine; the prompt is installed in every `profiles/*/cordis.patch.yml`.
+- **No root prompt in a new conversation**: first check that `profiles/*/cordis.patch.yml` points to `index-v2.js`; if it still does not appear, restart the DSH Go engine.
 - **Update check shows no new version**: refresh the module list in SukiSU; if a new release is still hidden, clear SukiSU’s cache (not data).
 - **A staged file did not take effect**: make sure you rebooted. If boot protection triggered, the whole staged batch was disabled and must be staged again.
 - **Need to roll back a change**: use the change record on the WebUI Maintenance page or `dsh-apply rollback TXID`.
@@ -112,7 +112,7 @@ If it saves you some trouble, a Star is welcome; you can also scan the QR code u
 - The queue lives in the app-private `.dsh-root.v3/` directory; `queue/` and `queue-chroot/` only set priority. The worker wakes on `inotifyd` events plus a FIFO and does not poll at high frequency while idle.
 - File transactions are handled by `bin/dsh-txn`: the original is backed up with hash, mode, owner, SELinux context, and xattrs; new content is written to a temporary file and atomically renamed; rollback refuses to overwrite a target that changed after the transaction. Startup reconciles `prepared` transactions (new target → committed, old target → aborted, otherwise conflict with backup kept); a running transaction blocks WebUI restart.
 - Read-only partitions use staged Overlay files: `dsh-apply stage` writes `overlay/files/` and the `manifest`; `post-fs-data.sh` writes `pending` before mounting, `boot-confirm.sh` waits for `sys.boot_completed=1`, and an unconfirmed or interrupted boot disables the whole batch next time.
-- Chroot jobs run under `chroot-run.sh` in a private mount namespace, then enter the rootfs through the module-owned `bin/dsh-chroot-helper`, which drops privileges first: app mode becomes the App UID and keeps supplementary groups; root mode keeps only package-management capabilities (chown/dac_override/fowner/fsetid/setgid/setuid), blocks ptrace-like syscalls with seccomp, and does not mount the host `/proc`, `/sys`, or `/sdcard`; ownership and SELinux contexts are restored afterwards. No rootfs `setpriv`, `env`, or `readlink` runs before the drop.
+- Chroot jobs run under `chroot-run.sh` in a private mount namespace, then enter the rootfs through the module-owned `bin/dsh-chroot-helper`, which drops privileges first: app mode becomes the App UID and keeps supplementary groups, and switches to the App's SELinux domain when available (it falls back automatically and still restores file contexts afterwards); root mode keeps only package-management capabilities (chown/dac_override/fowner/fsetid/setgid/setuid), blocks ptrace-like syscalls with seccomp, and does not mount the host `/proc`, `/sys`, or `/sdcard`; root mode restores ownership and SELinux contexts afterwards. No rootfs `setpriv`, `env`, or `readlink` runs before the drop.
 - Auto-acceleration policy lives in one table, `client/accel-policy`. The shim, `dsh-run`, and installer all read it; commands outside the table, interactive ones, and piped-input commands stay on proot.
 
 ### Paths, configuration, and environment
@@ -176,13 +176,14 @@ Environment: `DSH_ROOT_TIMEOUT` (root job timeout, default 300 s, queue time exc
 
 ### Prompt injection
 
-There is exactly one prompt plugin file:
+There is one prompt plugin file, with the prompt text next to it:
 
 ```text
-/root/.dsh/root-bridge-prompt/index.js
+/root/.dsh/root-bridge-prompt/index-v2.js
+/root/.dsh/root-bridge-prompt/prompt.txt
 ```
 
-The worker adds a reference to it in every found `root/.dsh/profiles/*/cordis.patch.yml` (once per profile; an existing `dsh-root-bridge-prompt` is skipped), with backups under `/data/adb/dsh-ksu-bridge/backups/`. A new profile or a changed profile configuration triggers full maintenance; uninstalling removes the entries from all profiles. A conversation loads only its own profile, so the prompt is not stacked from multiple profiles.
+The plugin reads `prompt.txt` each time it assembles the system prompt, so changing the prompt text does not need an engine restart. The worker adds a reference to it in every found `root/.dsh/profiles/*/cordis.patch.yml` (once per profile; an old `index.js` reference is replaced in place with `index-v2.js`, which DSH hot-reloads), with backups under `/data/adb/dsh-ksu-bridge/backups/`. A new profile or a changed profile configuration triggers full maintenance; uninstalling removes the entries from all profiles and keeps the other profile configuration. A conversation loads only its own profile, so the prompt is not stacked from multiple profiles.
 
 ### Security boundaries
 
@@ -194,7 +195,7 @@ The worker adds a reference to it in every found `root/.dsh/profiles/*/cordis.pa
 
 ### Tests and development
 
-- There are 19 local Node test suites covering the persistent WebUI shell, log rendering, audit and hash chain, acceleration policy, queues, transaction reconciliation and delete races, uninstall ownership, the chroot security boundary, late-starting App groups, boot guard, fake-link cache, worker units and recovery validation, path compatibility, and version consistency.
+- There are 20 local Node test suites covering the persistent WebUI shell, log rendering, audit and hash chain, acceleration policy, queues, transaction reconciliation and delete races, uninstall ownership, the chroot security boundary, late-starting App groups and App-context matching, boot guard, fake-link cache, worker units and recovery validation, path compatibility, prompt hot reload, and version consistency.
 - The on-device script `tests/device-live-check.sh` covers 30-plus end-to-end checks: single worker, timeout, cancel, stdout/stderr, chroot/proot, supplementary groups and `/sdcard`, `dsh-run --root`, ptrace boundaries, input limits, audit chain, allowlist, transaction reconciliation, path aliases, channel self-heal, security self-check, cgroup, and restart recovery.
 - The release zip includes `DEVELOPMENT.md` and `tests/` for local verification.
 - See [DEVELOPMENT.md](DEVELOPMENT.md) for constraints, the full device acceptance checklist, release steps, and the security model.

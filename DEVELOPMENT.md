@@ -201,13 +201,34 @@ WebUI 的 shell 命令遵守以下规则：
   用 `open_monitor_tick` 建好 `worker.tick` FIFO（fd 4），`monitor_sleep` 用内建
   `read -t` 等待；超时用 `monitor_deadline` + 内建 `SECONDS` 比较；输出上限用一次
   `stat -c %s` 同时查 stdout/stderr。job 和 wake-helper 子进程要显式关闭 fd 4。
-  这样保持 50ms 的完成/取消检测周期和 100ms 的输出检查周期，却不会为每个 tick
-  启动多个子进程。
+  刚开始 200ms 用 10ms tick、到约 1 秒前用 20ms、之后稳定到 50ms；输出检查约
+  100ms 一次。这样短任务不会被 50ms 睡眠拖慢，长任务仍保持低 CPU，也不会为每个
+  tick 启动多个子进程。
 - 这些约束由 `tests/worker-idle-wake.test.js`、`tests/worker-units.test.js` 回归
   （唤醒 helper 启停、加速入口条件安装、维护签名快路径、主循环不能出现
   `sleep 0.1`、任务监控不能出现 `sleep 0.05`/`date` 轮询）。真机验收用
   `tests/device-idle-check.sh`（60 秒，默认阈值 0.2%
   单核；也检查是否退回轮询）。
+
+## 任务关键路径与提示词热加载（v3.17.0）
+
+- 任务校验先用内建 `-L`/`-e`/`-f` 检查类型，再用一次 `stat -c '%s %n'` 批量取大小，
+  不再为每个控制文件各起一个 `stat`；`tests/worker-units.test.js` 断言一次校验只
+  调用一次 `stat`。
+- 任务完成后先把 `audit-pending` 标记写进任务目录并发布到 `done`，再写审计记录；
+  客户端先拿到结果。worker 启动时 `audit_pending_jobs` 会补写崩溃留下的 pending
+  记录，避免丢审计。
+- chroot app 任务能拿到 App 的 SELinux 域时，helper 在 setuid/setgid 之后切到该域；
+  `chroot-run.sh` 先把暂存脚本/env chcon 成 rootfs 上下文。切换成功时跳过整棵
+  rootfs 的 `find -newercm` 归属/上下文扫描；拿不到域或 chcon 失败时自动退回原来的
+  清理路径。root 模式仍按原行为恢复属主和上下文。
+- `fix-fake-links.sh` 的 rootfs 指纹合并成一次 `stat`；没有临时文件时不调用 `date`。
+- 系统提示词插件正文是 `root/.dsh/root-bridge-prompt/index-v2.js`，提示词正文是同目录
+  `prompt.txt`；插件每次组装系统提示词时读取 `prompt.txt`，所以改提示词不用重启
+  DSH 引擎。旧 `index.js` 引用会原地换成 `index-v2.js`（同时换 id），靠 DSH 的 profile
+  热加载接管。首次安装或升级后如果新对话里仍没有提示词，再重启一次引擎。
+- `client/accel-policy` 增加常见编译器（gcc/g++/cc/c++/clang/clang++/rustc/javac/
+  tsc/gradle/mvn）；交互命令、`--help`/`--version` 和轻量 git 仍留在 proot。
 
 ## 安全模型与威胁边界（v3.13.0，v3.16.0 补充）
 
@@ -240,6 +261,10 @@ WebUI 的 shell 命令遵守以下规则：
   `readlink`；root 模式用 seccomp 禁止 ptrace 等进程操作，并把父 shell 设为不可
   dump。rootfs 里的 bash 仍在降权后执行，root 模式仍是 UID 0，不是强沙箱；
   PID/user namespace 在测试机不可用，不能作为隔离前提。
+- **app 模式 chroot 的 SELinux 域**：helper 在 setuid/setgid 之后尝试切到 App
+  进程的 SELinux 域；只有域里的类别后缀和 rootfs 目录一致时才切。切域成功时任务
+  新建的文件直接带正确上下文，worker 跳过整棵 rootfs 的 chown/chcon 扫描；切域或
+  暂存文件 chcon 失败会自动退回旧路径，worker 仍会清理。root 模式不切域。
 - **审计**：默认只记摘要和哈希；可选防篡改链能发现日志内容被改、缺链字段、记录被
   删、链开头被截断、链状态/锚点不一致以及链开启后的无链记录；正常轮转更新保留
   下限，关闭再开启按链段处理。拿到 root 的人可以同时重写 `audit.chain`，且旧审计
@@ -284,8 +309,11 @@ WebUI 的 shell 命令遵守以下规则：
   `setup_channel` 和 service/watchdog 启动时刷新。`uninstall.sh` 先读别名再回退
   自动探测，探测不到时跳过 rootfs/通道清理，不能误删 `/root` 等宿主路径。
 - 系统提示词插件安装到所有存在的 `$ROOTFS/root/.dsh/profiles/*/cordis.patch.yml`；
-  profile 目录和已有 `cordis.patch.yml` 的 mtime 都纳入 `maintenance_signature()`，
-  新建 profile 或新建/修改 profile 配置都会触发完整维护。
+  插件正文是 `root/.dsh/root-bridge-prompt/index-v2.js`，提示词正文是同目录
+  `prompt.txt`。插件在组装系统提示词时读取 `prompt.txt`，升级提示词文本不用重启
+  引擎；旧 `index.js`/旧 id 的引用会原地改成新 id 和新路径，让 DSH 的 profile 热加载
+  替换掉旧插件。profile 目录和已有 `cordis.patch.yml` 的 mtime 都纳入
+  `maintenance_signature()`，新建 profile 或新建/修改 profile 配置都会触发完整维护。
 - 新增 profile 或路径变化后，能自动处理就自动处理；需要手动覆盖时只改
   `STATEDIR/config/` 下的文件，不改脚本。
 
@@ -338,6 +366,7 @@ node scripts/check-version.js
 node tests/shell-syntax.test.js
 node tests/worker-units.test.js
 node tests/path-discovery.test.js
+node tests/prompt-plugin.test.js
 node tests/app-groups.test.js
 node tests/chroot-boundary.test.js
 node tests/dsh-run-proot.test.js
@@ -391,14 +420,15 @@ cat /data/local/tmp/dsh-idle-check.out
 - 启动保护的确认、超时、中断、迟到确认、历史记录、计数、旧停用清单清理（`boot-guard.test.js`）
 - worker.log 阈值、非法配置回退、动态调整和留一份旧日志（`worker-log-rotate.test.js`）
 - 事件唤醒 helper 启停、加速入口按条件安装、主循环不再 0.1 秒轮询（`worker-idle-wake.test.js`）
-- 维护签名快路径、rootfs 指纹、job 输入校验/大小限制、队列优先级、chroot root 白名单（含 4096 字节边界及启用标记）、重启恢复不跟随控制文件符号链接（`worker-units.test.js`，mksh）
+- 维护签名快路径、rootfs 指纹、job 输入校验/大小限制/一次批量 stat、队列优先级、chroot root 白名单（含 4096 字节边界及启用标记）、重启恢复不跟随控制文件符号链接、audit-pending 补审计（`worker-units.test.js`，mksh）
 - DSH Go 应用目录/busybox 探测、配置和环境变量覆盖、状态路径别名、多 profile 提示词注入（`path-discovery.test.js`）
+- 提示词插件动态读取 prompt.txt、文件更新后无需重新加载（`prompt-plugin.test.js`）
 - 审计 hash 链、校验命令、篡改或状态锚点不一致检测（`audit-chain.test.js`）
 - 版本号在所有运行时/文档位置一致及 `set-version.js`（`version-consistency.test.js`）
 - mksh/bash 语法与 shellcheck 错误级检查（`shell-syntax.test.js`）
 - watchdog 状态目录自愈（`worker-units.test.js`）、审计链校验按钮的禁用/启用分支（`webui-persistent-shell.test.js`）
 - 状态页取消命令、维护页启动保护详情/清理命令
-- 晚起 App 附加组探测、组指纹和 chroot 标记失效（`app-groups.test.js`）
+- 晚起 App 附加组探测、组指纹、chroot 标记失效和 App SELinux 域匹配（`app-groups.test.js`）
 - `dsh-run --root` 强制 chroot、参数冲突、chroot 内拒绝（`dsh-run-proot.test.js`）
 - 事务 `prepared` 状态对账、回滚途中崩溃、冲突保留备份、delete 前复核、事务号碰撞和 payload 上限（`txn-reconcile.test.js`）
 - 卸载重写文件保留属主/权限（`uninstall-ownership.test.js`）
@@ -496,6 +526,7 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] `node tests/shell-syntax.test.js`（mksh/bash/shellcheck）
 - [ ] `node tests/worker-units.test.js`
 - [ ] `node tests/path-discovery.test.js`
+- [ ] `node tests/prompt-plugin.test.js`
 - [ ] `node tests/app-groups.test.js`
 - [ ] `node tests/chroot-boundary.test.js`
 - [ ] `node tests/txn-reconcile.test.js`

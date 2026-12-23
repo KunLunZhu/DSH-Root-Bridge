@@ -20,6 +20,17 @@ make|0|any|-|dryrun
 cmake|0|any|-
 ninja|0|any|-
 meson|0|any|-
+gcc|0|any|-
+g++|0|any|-
+cc|0|any|-
+c++|0|any|-
+clang|0|any|-
+clang++|0|any|-
+rustc|0|any|-
+javac|0|any|-
+tsc|0|any|-
+gradle|0|any|-
+mvn|0|any|-
 cargo|0|subcommand|build b check c test t fetch update install uninstall clean doc bench package publish clippy
 go|0|subcommand|build test get install mod vet generate clean
 # Light git operations stay in proot: measured about 10-30ms in proot versus
