@@ -81,7 +81,7 @@ install_prompt_plugin() {
   chown "$APP_UID:$APP_UID" "$ppp_dir" 2>/dev/null
   chcon_rootfs_paths "$ppp_dir"
   if [ "$ppp_force" = "1" ] || [ ! -f "$ppp_file" ] || \
-     ! grep -F -q 'dsh-root-bridge:v3.17.1:prompt' "$ppp_file" 2>/dev/null; then
+     ! grep -F -q 'dsh-root-bridge:v3.17.2:prompt' "$ppp_file" 2>/dev/null; then
     cp "$ppp_src" "$ppp_file.new.$$" 2>/dev/null &&
       chmod 0644 "$ppp_file.new.$$" &&
       chown "$APP_UID:$APP_UID" "$ppp_file.new.$$" 2>/dev/null &&
@@ -118,14 +118,29 @@ install_prompt_plugin() {
 
     ppp_has_new=0
     ppp_has_old=0
+    ppp_has_empty=0
+    ppp_has_new_active=0
     grep -F -q 'id: dsh-root-bridge-prompt-v2' "$ppp_patch" 2>/dev/null && ppp_has_new=1
+    grep -E -q '^[[:space:]]*- id: dsh-root-bridge-prompt-v2[[:space:]]*$' \
+      "$ppp_patch" 2>/dev/null && ppp_has_new_active=1
     if grep -E -q '^[[:space:]]*- id: dsh-root-bridge-prompt[[:space:]]*$' "$ppp_patch" 2>/dev/null || \
        grep -F -q 'name: /root/.dsh/root-bridge-prompt/index.js' "$ppp_patch" 2>/dev/null; then
       ppp_has_old=1
     fi
-    if [ "$ppp_has_new" = 1 ]; then
-      # Already on the new entry. A leftover old path is still rewritten.
-      [ "$ppp_has_old" = 0 ] && continue
+    # DSH initializes a new profile patch with a top-level `[]`. Appending a
+    # sequence entry after it makes the YAML invalid, so a standalone `[]`
+    # must be removed when our insert entry is added. Files broken by older
+    # module versions still have that `[]` before the prompt block; repair
+    # them even when the new id/path is already present.
+    grep -q -E '^\[[[:space:]]*\][[:space:]]*(#|$)' "$ppp_patch" 2>/dev/null && ppp_has_empty=1
+    if [ "$ppp_has_new" = 1 ] && [ "$ppp_has_old" = 0 ] && [ "$ppp_has_empty" = 0 ]; then
+      continue
+    fi
+    # A commented-out prompt entry next to a valid `[]` is a deliberately
+    # disabled profile. Do not remove the empty array unless a live entry exists.
+    if [ "$ppp_has_new" = 1 ] && [ "$ppp_has_new_active" = 0 ] && \
+       [ "$ppp_has_old" = 0 ] && [ "$ppp_has_empty" = 1 ]; then
+      continue
     fi
 
     mkdir -p "$STATEDIR/backups" 2>/dev/null
@@ -133,6 +148,20 @@ install_prompt_plugin() {
     cp -p "$ppp_patch" "$STATEDIR/backups/cordis.patch.yml.$ppp_backup_name.before-root-bridge" 2>/dev/null
     ppp_tmp="$ppp_patch.dsh-new.$$"
     cp -p "$ppp_patch" "$ppp_tmp" 2>/dev/null || cp "$ppp_patch" "$ppp_tmp" 2>/dev/null || continue
+
+    if [ "$ppp_has_empty" = 1 ]; then
+      ppp_rewrite="$ppp_tmp.dsh-empty.$$"
+      sed -e '/^\[[[:space:]]*\][[:space:]]*#/d' \
+          -e '/^\[[[:space:]]*\][[:space:]]*$/d' \
+        "$ppp_tmp" > "$ppp_rewrite" 2>/dev/null || {
+        rm -f "$ppp_tmp" "$ppp_rewrite"
+        continue
+      }
+      mv -f "$ppp_rewrite" "$ppp_tmp" 2>/dev/null || {
+        rm -f "$ppp_tmp" "$ppp_rewrite"
+        continue
+      }
+    fi
 
     if [ "$ppp_has_old" = 1 ]; then
       ppp_rewrite="$ppp_tmp.dsh-rw.$$"
@@ -151,7 +180,7 @@ install_prompt_plugin() {
         rm -f "$ppp_tmp"
         continue
       fi
-    else
+    elif [ "$ppp_has_new" = 0 ]; then
       printf '\n# dsh-root-bridge:v3.17:begin\n- insert:\n    - id: dsh-root-bridge-prompt-v2\n      name: /root/.dsh/root-bridge-prompt/index-v2.js\n# dsh-root-bridge:v3.17:end\n' >> "$ppp_tmp" 2>/dev/null || {
         rm -f "$ppp_tmp"
         continue
@@ -196,14 +225,17 @@ remove_agents_note() {
   rag_file="$ROOTFS/root/.agents/AGENTS.md"
   [ -f "$rag_file" ] || return 0
   grep -F -q '<!-- dsh-root-bridge:v3.1:start -->' "$rag_file" 2>/dev/null || return 0
+  grep -F -q '<!-- dsh-root-bridge:v3.1:end -->' "$rag_file" 2>/dev/null || return 0
   rag_tmp="$rag_file.dsh-remove.$$"
   sed '/<!-- dsh-root-bridge:v3.1:start -->/,/<!-- dsh-root-bridge:v3.1:end -->/d' \
     "$rag_file" > "$rag_tmp" 2>/dev/null || {
     rm -f "$rag_tmp"
     return 0
   }
-  chown "$APP_UID:$APP_UID" "$rag_tmp" 2>/dev/null
-  chmod 0644 "$rag_tmp" 2>/dev/null
+  preserve_install_meta "$rag_tmp" "$rag_file" || {
+    rm -f "$rag_tmp"
+    return 0
+  }
   mv -f "$rag_tmp" "$rag_file" 2>/dev/null || {
     rm -f "$rag_tmp"
     return 0

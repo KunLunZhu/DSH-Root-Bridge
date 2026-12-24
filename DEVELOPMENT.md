@@ -314,6 +314,14 @@ WebUI 的 shell 命令遵守以下规则：
   引擎；旧 `index.js`/旧 id 的引用会原地改成新 id 和新路径，让 DSH 的 profile 热加载
   替换掉旧插件。profile 目录和已有 `cordis.patch.yml` 的 mtime 都纳入
   `maintenance_signature()`，新建 profile 或新建/修改 profile 配置都会触发完整维护。
+- DSH Go 新建 profile 时，`cordis.patch.yml` 的模板是注释加一行顶层 `[]`。给 patch
+  追加 `- insert:` 前必须先删除这行，否则 YAML 会变成“空数组文档后面又跟列表项”，
+  DSH 会在启动时直接报 `failed to parse overlay ... YAMLParseError`。安装逻辑要识别
+  `[]`、`[ ]`、`[] # 注释` 这些写法；如果用户只是把提示词条目注释掉并保留 `[]`，
+  不要误删成空文件。卸载时只按 `- id: dsh-root-bridge-prompt(-v2)?` 和相邻的
+  `name: .../root-bridge-prompt/index(-v2)?.js` 两行删除，不能整块删 `- insert:`，
+  因为 DSH 可能把其他插件行（例如 MCP 服务器）追加进同一个 insert 列表；删完后如果
+  只剩注释/空白，要补回 `[]`。
 - 新增 profile 或路径变化后，能自动处理就自动处理；需要手动覆盖时只改
   `STATEDIR/config/` 下的文件，不改脚本。
 

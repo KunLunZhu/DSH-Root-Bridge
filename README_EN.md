@@ -9,11 +9,11 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
 
-Author: KunLunZhu (渣男) · Current version: v3.17.1
+Author: KunLunZhu (渣男) · Current version: v3.17.2
+
+> **v3.17.2 update:** fixes a problem that could stop DSH Go from starting. A new profile's config file contains a single `[]`; the module used to append its prompt entry after it, which broke the YAML. It now removes that line first, and profiles broken by older versions are repaired automatically. Uninstall also leaves other plugin rows that DSH added to the same insert list alone.
 
 > **v3.17.1 update:** the prompt no longer repeats the “default 300s timeout” text; the timeout is configured in the WebUI, so each turn carries a little less. The WebUI timeout help now also states that this setting only affects `dsh-root` / `dsh-apply`; chroot jobs keep their own 3600s default.
-
-> **v3.17.0 update:** commands wait less: input checks are batched into one pass, results are handed back before the audit record is written, and app-mode chroot jobs run in the App's own SELinux domain so the whole rootfs no longer has to be relabelled after every job. On the test phone, an ordinary root command went from about 0.3s to 0.2s and an Ubuntu chroot job from about 0.8s to 0.5s. The prompt now reads a text file, so editing it no longer needs a DSH engine restart; automatic acceleration also recognizes common compilers such as gcc, rustc, and javac.
 
 ## What it lets you do
 
@@ -41,7 +41,7 @@ In one sentence: it gives the agent a **root operator that queues work, keeps a 
 
 ## Installation
 
-1. Download `DSH-Root-Bridge-v3.17.1.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
+1. Download `DSH-Root-Bridge-v3.17.2.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
 2. Flash it in KernelSU / SukiSU
 3. Reboot the phone
 4. Start or restart DSH Go
@@ -185,7 +185,7 @@ There is one prompt plugin file, with the prompt text next to it:
 /root/.dsh/root-bridge-prompt/prompt.txt
 ```
 
-The plugin reads `prompt.txt` each time it assembles the system prompt, so changing the prompt text does not need an engine restart. The worker adds a reference to it in every found `root/.dsh/profiles/*/cordis.patch.yml` (once per profile; an old `index.js` reference is replaced in place with `index-v2.js`, which DSH hot-reloads), with backups under `/data/adb/dsh-ksu-bridge/backups/`. A new profile or a changed profile configuration triggers full maintenance; uninstalling removes the entries from all profiles and keeps the other profile configuration. A conversation loads only its own profile, so the prompt is not stacked from multiple profiles.
+The plugin reads `prompt.txt` each time it assembles the system prompt, so changing the prompt text does not need an engine restart. The worker adds a reference to it in every found `root/.dsh/profiles/*/cordis.patch.yml` (once per profile; an old `index.js` reference is replaced in place with `index-v2.js`, which DSH hot-reloads), with backups under `/data/adb/dsh-ksu-bridge/backups/`. A newly created DSH Go profile starts with only `[]` in its patch file; the worker removes that line before adding the prompt so the YAML stays valid, and profiles broken by older versions are repaired automatically on worker start or maintenance. A new profile or a changed profile configuration triggers full maintenance; uninstalling removes only the module's two prompt lines, keeps the other profile configuration, and restores `[]` if only comments remain. A conversation loads only its own profile, so the prompt is not stacked from multiple profiles.
 
 ### Security boundaries
 

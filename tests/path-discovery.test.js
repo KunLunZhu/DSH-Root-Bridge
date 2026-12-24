@@ -178,6 +178,112 @@ try {
     assert.match(out, /^patch_again_work=1$/m);
   }
 
+  // 3) DSH initializes a profile patch with a top-level `[]`. Adding our
+  //    sequence entry after it makes the file invalid YAML. New profiles and
+  //    files already broken by old module versions must both be repaired.
+  {
+    const base = path.join(tmpRoot, 'empty-patch');
+    const state = path.join(base, 'state');
+    const rootfs = path.join(base, 'rootfs');
+    const template = [
+      '# Your patch layer for this dsh profile, applied after every bundle layer:',
+      '# a top-level YAML array of loader patch entries (id-targeted config',
+      '# overrides, disables, and insert lists; `!!js` expressions allowed).',
+      '[]',
+      '',
+    ].join('\n');
+    const profiles = {
+      fresh: '',
+      broken: [
+        '',
+        '# dsh-root-bridge:v3.6:begin',
+        '- insert:',
+        '    - id: dsh-root-bridge-prompt',
+        '      name: /root/.dsh/root-bridge-prompt/index.js',
+        '# dsh-root-bridge:v3.6:end',
+        '',
+      ].join('\n'),
+      newbroken: [
+        '',
+        '# dsh-root-bridge:v3.17:begin',
+        '- insert:',
+        '    - id: dsh-root-bridge-prompt-v2',
+        '      name: /root/.dsh/root-bridge-prompt/index-v2.js',
+        '# dsh-root-bridge:v3.17:end',
+        '',
+      ].join('\n'),
+    };
+    for (const [profile, extra] of Object.entries(profiles)) {
+      const dir = path.join(rootfs, 'root', '.dsh', 'profiles', profile);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'cordis.patch.yml'), template + extra);
+    }
+    const commentedDir = path.join(rootfs, 'root', '.dsh', 'profiles', 'commented');
+    fs.mkdirSync(commentedDir, { recursive: true });
+    fs.writeFileSync(path.join(commentedDir, 'cordis.patch.yml'),
+      template.replace('[]\n', '[] # empty\n'));
+    const spacedDir = path.join(rootfs, 'root', '.dsh', 'profiles', 'spaced');
+    fs.mkdirSync(spacedDir, { recursive: true });
+    fs.writeFileSync(path.join(spacedDir, 'cordis.patch.yml'),
+      template.replace('[]\n', '[ ]\n'));
+    const disabledDir = path.join(rootfs, 'root', '.dsh', 'profiles', 'disabled');
+    fs.mkdirSync(disabledDir, { recursive: true });
+    fs.writeFileSync(path.join(disabledDir, 'cordis.patch.yml'),
+      template.replace('[]\n', [
+        '# dsh-root-bridge:v3.6:begin',
+        '# - insert:',
+        '#     - id: dsh-root-bridge-prompt-v2',
+        '#       name: /root/.dsh/root-bridge-prompt/index-v2.js',
+        '# dsh-root-bridge:v3.6:end',
+        '[]',
+        '',
+      ].join('\n')));
+    const oldPluginDir = path.join(rootfs, 'root', '.dsh', 'root-bridge-prompt');
+    fs.mkdirSync(oldPluginDir, { recursive: true });
+    fs.writeFileSync(path.join(oldPluginDir, 'index.js'), 'old plugin\n');
+    const script = path.join(base, 'harness.sh');
+    fs.writeFileSync(script, [
+      `ROOTFS=${JSON.stringify(rootfs)}`,
+      `STATEDIR=${JSON.stringify(state)}`,
+      `MODDIR=${JSON.stringify(repoRoot)}`,
+      'APP_UID=$(id -u)',
+      'ROOTFS_CONTEXT=""',
+      'log_msg() { :; }',
+      'chcon_rootfs_paths() { :; }',
+      workerFunction('preserve_install_meta'),
+      workerFunction('install_prompt_plugin'),
+      'install_prompt_plugin 1',
+      'echo "old_plugin_file=$([ -f "$ROOTFS/root/.dsh/root-bridge-prompt/index.js" ] && echo yes || echo no)"',
+      'for p in fresh broken newbroken commented spaced disabled; do',
+      '  f="$ROOTFS/root/.dsh/profiles/$p/cordis.patch.yml"',
+      '  echo "${p}_empty=$(grep -c -E "^\\[[[:space:]]*\\][[:space:]]*(#|$)" "$f")"',
+      '  echo "${p}_new=$(grep -c -F "id: dsh-root-bridge-prompt-v2" "$f")"',
+      '  echo "${p}_old=$(grep -c -E "^[[:space:]]*- id: dsh-root-bridge-prompt[[:space:]]*$" "$f")"',
+      '  echo "${p}_path=$(grep -c -F "name: /root/.dsh/root-bridge-prompt/index-v2.js" "$f")"',
+      'done',
+      'install_prompt_plugin 1',
+      'for p in fresh broken newbroken commented spaced disabled; do',
+      '  f="$ROOTFS/root/.dsh/profiles/$p/cordis.patch.yml"',
+      '  echo "again_${p}_new=$(grep -c -F "id: dsh-root-bridge-prompt-v2" "$f")"',
+      'done',
+      '',
+    ].join('\n'));
+    const out = runFile(script);
+    assert.match(out, /^old_plugin_file=no$/m);
+    for (const profile of ['fresh', 'broken', 'newbroken', 'commented', 'spaced']) {
+      assert.match(out, new RegExp('^' + profile + '_empty=0$', 'm'));
+      assert.match(out, new RegExp('^' + profile + '_new=1$', 'm'));
+      assert.match(out, new RegExp('^' + profile + '_old=0$', 'm'));
+      assert.match(out, new RegExp('^' + profile + '_path=1$', 'm'));
+      assert.match(out, new RegExp('^again_' + profile + '_new=1$', 'm'));
+    }
+    assert.match(out, /^disabled_empty=1$/m);
+    assert.match(out, /^disabled_new=1$/m);
+    assert.match(out, /^disabled_old=0$/m);
+    assert.match(out, /^disabled_path=1$/m);
+    assert.match(out, /^again_disabled_new=1$/m);
+  }
+
   console.log('passed path discovery and profile checks (' + shell + ')');
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });

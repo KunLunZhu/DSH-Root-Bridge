@@ -59,6 +59,60 @@ apply_ref_meta() {
   return 0
 }
 
+restore_empty_patch_array() {
+  rep_file=$1
+  [ -f "$rep_file" ] || return 0
+  if [ -s "$rep_file" ] && \
+     [ "$(tail -c 1 "$rep_file" 2>/dev/null | wc -l)" -eq 0 ]; then
+    printf '\n' >> "$rep_file" 2>/dev/null
+  fi
+  if ! grep -q -v -E '^[[:space:]]*(#.*)?$' "$rep_file" 2>/dev/null; then
+    printf '[]\n' >> "$rep_file" 2>/dev/null
+  fi
+  return 0
+}
+
+remove_prompt_patch_entries() {
+  rppe_file=$1
+  [ -f "$rppe_file" ] || return 0
+  grep -F -q 'dsh-root-bridge-prompt' "$rppe_file" 2>/dev/null || return 0
+  rppe_tmp="$rppe_file.dsh-remove.$$"
+  if ! awk '
+    function leading(s) { match(s, /^[ \t]*/); return RLENGTH }
+    { line[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        l = line[i]
+        if (l ~ /^[ \t]*- id: dsh-root-bridge-prompt(-v2)?[ \t]*$/ && i < NR &&
+            line[i + 1] ~ /^[ \t]*name: \/root\/\.dsh\/root-bridge-prompt\/index(-v2)?\.js[ \t]*$/) {
+          drop[i] = 1
+          drop[i + 1] = 1
+          i++
+        }
+      }
+      for (i = 1; i <= NR; i++) {
+        if (drop[i]) continue
+        l = line[i]
+        if (l ~ /^[ \t]*- insert:[ \t]*$/) {
+          j = i + 1
+          while (j <= NR && (drop[j] || line[j] ~ /^[ \t]*(#.*)?$/)) j++
+          if (j > NR || leading(line[j]) <= leading(l)) continue
+        }
+        print l
+      }
+    }
+  ' "$rppe_file" > "$rppe_tmp" 2>/dev/null; then
+    rm -f "$rppe_tmp" 2>/dev/null
+    return 0
+  fi
+  if apply_ref_meta "$rppe_tmp" "$rppe_file" 2>/dev/null &&
+     mv -f "$rppe_tmp" "$rppe_file" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$rppe_tmp" 2>/dev/null
+  return 0
+}
+
 pkill -f '/data/adb/modules/dsh-ksu-bridge/watchdog.sh' 2>/dev/null
 pkill -f '/data/adb/modules/dsh-ksu-bridge/dsh-rootd.sh' 2>/dev/null
 pkill -f '/data/adb/modules/dsh-ksu-bridge/boot-confirm.sh' 2>/dev/null
@@ -75,7 +129,9 @@ fi
 # that the root bridge still exists.
 if [ "$ROOTFS_OK" = 1 ]; then
   AGENTS="$ROOTFS/root/.agents/AGENTS.md"
-  if [ -f "$AGENTS" ] && grep -F -q '<!-- dsh-root-bridge:v3.1:start -->' "$AGENTS" 2>/dev/null; then
+  if [ -f "$AGENTS" ] && \
+     grep -F -q '<!-- dsh-root-bridge:v3.1:start -->' "$AGENTS" 2>/dev/null && \
+     grep -F -q '<!-- dsh-root-bridge:v3.1:end -->' "$AGENTS" 2>/dev/null; then
     sed '/<!-- dsh-root-bridge:v3.1:start -->/,/<!-- dsh-root-bridge:v3.1:end -->/d' \
       "$AGENTS" > "$AGENTS.dsh-tmp" 2>/dev/null &&
       apply_ref_meta "$AGENTS.dsh-tmp" "$AGENTS" &&
@@ -93,12 +149,12 @@ if [ "$ROOTFS_OK" = 1 ]; then
   for PATCH in "$ROOTFS"/root/.dsh/profiles/*/cordis.patch.yml; do
     [ -f "$PATCH" ] || continue
     for ver in v3.2 v3.3 v3.6 v3.17; do
-      if grep -F -x -q "# dsh-root-bridge:$ver:begin" "$PATCH" 2>/dev/null; then
-        # Remove only the prompt insert and marker comments. A v3.3 block can
-        # contain user profile entries after the prompt; deleting the whole
-        # block would wipe them.
-        sed -e '/^[[:space:]]*- insert:[[:space:]]*$/{N;N;/dsh-root-bridge-prompt/d;}' \
-            -e '/^# dsh-root-bridge:'"$ver"':begin$/d' \
+      if grep -F -x -q "# dsh-root-bridge:$ver:begin" "$PATCH" 2>/dev/null || \
+         grep -F -x -q "# dsh-root-bridge:$ver:end" "$PATCH" 2>/dev/null; then
+        # Remove only the marker comments. The prompt row itself is removed
+        # by matching its exact id/name pair, so other rows that DSH added to
+        # the same insert list are preserved.
+        sed -e '/^# dsh-root-bridge:'"$ver"':begin$/d' \
             -e '/^# dsh-root-bridge:'"$ver"':end$/d' \
           "$PATCH" > "$PATCH.dsh-tmp" 2>/dev/null &&
           apply_ref_meta "$PATCH.dsh-tmp" "$PATCH" &&
@@ -106,6 +162,11 @@ if [ "$ROOTFS_OK" = 1 ]; then
         rm -f "$PATCH.dsh-tmp" 2>/dev/null
       fi
     done
+    remove_prompt_patch_entries "$PATCH"
+    # The installer removes DSH's top-level `[]` before adding our entry.
+    # If nothing but comments is left, restore an empty array so the profile
+    # can still boot after the module is gone.
+    restore_empty_patch_array "$PATCH"
   done
   rm -rf "$ROOTFS/root/.dsh/root-bridge-prompt"
 fi

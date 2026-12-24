@@ -9,11 +9,11 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#安装)
 
-作者：渣男 · 当前版本：v3.17.1
+作者：渣男 · 当前版本：v3.17.2
+
+> **v3.17.2 更新：** 修复一个会让 DSH Go 起不来的问题：DSH Go 新建 profile 时，配置文件默认有一行 `[]`，模块以前直接往后面加提示词，把文件写坏了。现在会先去掉这行再写，已经被旧版本写坏的配置也会自动修好；卸载时也不会再动到 DSH 后加进同一列表的其他插件行。
 
 > **v3.17.1 更新：** 提示词里不再重复写“默认 300 秒超时”，超时统一在 WebUI 设置，每轮少带一点内容；WebUI 的超时帮助也说明清楚了，只影响 `dsh-root` / `dsh-apply`，chroot 任务默认 3600 秒不受影响。
-
-> **v3.17.0 更新：** 命令等得更少了：输入检查合并成一次，结果先交给你再写审计，Ubuntu 快车道能直接按 App 自己的身份跑，不再每次全盘改文件标签；实测普通 root 命令约 0.3 秒降到 0.2 秒，Ubuntu 快车道约 0.8 秒降到 0.5 秒。提示词改成读文本文件，改一句不用重启 DSH 引擎；自动加速多认了 gcc、rustc、javac 等常见编译命令。
 
 ## 它能帮你做什么
 
@@ -41,7 +41,7 @@
 
 ## 安装
 
-1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.17.1.zip`
+1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.17.2.zip`
 2. 在 KernelSU / SukiSU 里刷入
 3. 重启手机
 4. 启动或重启 DSH Go
@@ -185,7 +185,7 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 /root/.dsh/root-bridge-prompt/prompt.txt
 ```
 
-插件每次组装系统提示词时读取 `prompt.txt`，所以改提示词不用重启引擎。worker 会在所有找到的 `root/.dsh/profiles/*/cordis.patch.yml` 里加入同一个插件引用（每个 profile 只加一次；旧版 `index.js` 引用会原地换成 `index-v2.js`，DSH 热加载会接管），备份放在 `/data/adb/dsh-ksu-bridge/backups/`。新建 profile 或 profile 配置变化会触发完整维护补齐；卸载时会从所有 profile 移除，并保留 profile 里的其他配置。一个对话只加载当前 profile，不会把多个 profile 的提示词叠在一起。
+插件每次组装系统提示词时读取 `prompt.txt`，所以改提示词不用重启引擎。worker 会在所有找到的 `root/.dsh/profiles/*/cordis.patch.yml` 里加入同一个插件引用（每个 profile 只加一次；旧版 `index.js` 引用会原地换成 `index-v2.js`，DSH 热加载会接管），备份放在 `/data/adb/dsh-ksu-bridge/backups/`。DSH Go 新建 profile 时配置文件默认只有一行 `[]`，worker 会先去掉这行再写提示词，避免把 YAML 写坏；旧版本写坏的配置也会在启动或维护时自动修好。新建 profile 或 profile 配置变化会触发完整维护补齐；卸载时只删除模块自己的提示词那两行，保留 profile 里的其他配置，如果文件只剩注释会补回 `[]`。一个对话只加载当前 profile，不会把多个 profile 的提示词叠在一起。
 
 ### 安全边界
 
