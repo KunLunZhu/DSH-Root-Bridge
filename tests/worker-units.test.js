@@ -27,6 +27,10 @@ assert.ok(!sourceFiles.includes('exec 3>&- 2>/dev/null'),
 assert.match(workerJobSource,
   /printf '%s %s %s %s %s %s\\n' "\$rc" "\$audit_status" "\$\{audit_reason:-none\}"/,
   'audit-pending marker must keep a non-empty reason field');
+assert.match(workerJobSource, /job_file_limit_kb=\$\(load_job_file_limit_kb\)/,
+  'each job must re-read the file-limit-kb config');
+assert.match(workerJobSource, /ulimit -f "\$\(\(job_file_limit_kb \* 2\)\)"/,
+  'job ulimit must use the per-job file limit');
 
 function fn(name) {
   const match = sourceFiles.match(new RegExp(name + '\\(\\) \\{[\\s\\S]*?\\n\\}'));
@@ -533,6 +537,82 @@ try {
     assert.match(out, /^first_run=yes$/m);
     assert.match(out, /^dir_recreated=yes$/m);
     assert.match(out, /^second_run=yes$/m);
+  }
+
+  // file-limit-kb is validated and reloaded per job.
+  {
+    const root = path.join(tmpRoot, 'file-limit');
+    const state = path.join(root, 'state');
+    const cfg = path.join(state, 'config');
+    const cfgFile = path.join(cfg, 'file-limit-kb');
+    fs.mkdirSync(cfg, { recursive: true });
+    const script = path.join(root, 'harness.sh');
+    fs.writeFileSync(script, [
+      `STATEDIR=${JSON.stringify(state)}`,
+      'JOB_FILE_LIMIT_KB=524288',
+      fn('load_job_file_limit_kb'),
+      `CFG=${JSON.stringify(cfgFile)}`,
+      'echo "default=$(load_job_file_limit_kb)"',
+      `printf '1048576\\n' > "$CFG"`,
+      'echo "valid=$(load_job_file_limit_kb)"',
+      `printf '1023\\n' > "$CFG"`,
+      'echo "small=$(load_job_file_limit_kb)"',
+      `printf '16777217\\n' > "$CFG"`,
+      'echo "large=$(load_job_file_limit_kb)"',
+      `printf 'abc\\n' > "$CFG"`,
+      'echo "invalid=$(load_job_file_limit_kb)"',
+      'rm -f "$CFG"',
+      'echo "missing=$(load_job_file_limit_kb)"',
+      '',
+    ].join('\n'));
+    const out = runFile(script);
+    assert.match(out, /^default=524288$/m);
+    assert.match(out, /^valid=1048576$/m);
+    assert.match(out, /^small=524288$/m);
+    assert.match(out, /^large=524288$/m);
+    assert.match(out, /^invalid=524288$/m);
+    assert.match(out, /^missing=524288$/m);
+  }
+
+  // chroot-timeout state config is mirrored into the app-readable channel.
+  {
+    const root = path.join(tmpRoot, 'chroot-timeout-sync');
+    const state = path.join(root, 'state');
+    const chan = path.join(root, 'chan');
+    const cfg = path.join(state, 'config');
+    fs.mkdirSync(cfg, { recursive: true });
+    fs.mkdirSync(chan, { recursive: true });
+    const script = path.join(root, 'harness.sh');
+    fs.writeFileSync(script, [
+      `STATEDIR=${JSON.stringify(state)}`,
+      `CHAN=${JSON.stringify(chan)}`,
+      fn('sync_chroot_timeout_channel'),
+      `CFG=${JSON.stringify(path.join(cfg, 'chroot-timeout'))}`,
+      'sync_chroot_timeout_channel',
+      '[ -f "$CHAN/chroot-timeout" ] && echo "no_cfg=unexpected" || echo "no_cfg=absent"',
+      `printf '0\\n' > "$CFG"`,
+      'sync_chroot_timeout_channel',
+      '[ -f "$CHAN/chroot-timeout" ] && echo "invalid_cfg=unexpected" || echo "invalid_cfg=absent"',
+      `printf '7200\\n' > "$CFG"`,
+      'sync_chroot_timeout_channel',
+      'echo "valid_cfg=$(cat "$CHAN/chroot-timeout")"',
+      'echo "valid_mode=$(stat -c %a "$CHAN/chroot-timeout")"',
+      `printf '3600\\n' > "$CFG"`,
+      'sync_chroot_timeout_channel',
+      'echo "changed=$(cat "$CHAN/chroot-timeout")"',
+      `rm -f "$CFG"`,
+      `printf '1800\\n' > "$CHAN/chroot-timeout"`,
+      'sync_chroot_timeout_channel',
+      'echo "keep_channel_no_cfg=$(cat "$CHAN/chroot-timeout")"',
+      '',
+    ].join('\n'));
+    const out = runFile(script);
+    assert.match(out, /^no_cfg=absent$/m);
+    assert.match(out, /^invalid_cfg=absent$/m);
+    assert.match(out, /^valid_cfg=7200$/m);
+    assert.match(out, /^valid_mode=644$/m);
+    assert.match(out, /^changed=3600$/m);
+    assert.match(out, /^keep_channel_no_cfg=1800$/m);
   }
 
   console.log('passed worker unit checks (' + shell + ')');

@@ -7,12 +7,14 @@ LIB=${DSH_ROOT_LIB:-/usr/local/lib/dshroot/lib.sh}
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  dsh-chroot [--root] [--cwd DIR] [--] <命令>
-  dsh-chroot [--root] [--cwd DIR] --exec -- <程序> [参数...]
+  dsh-chroot [--root] [--detach] [--cwd DIR] [--] <命令>
+  dsh-chroot [--root] [--detach] [--cwd DIR] --exec -- <程序> [参数...]
 
 直接在同一个 Ubuntu rootfs 里走 chroot 执行命令；默认降为 App UID，
 --root 只用于装包等需要真 root 的命令。任务仍走 root worker 队列，
-复用超时、输出限制和异常日志。
+复用超时、输出限制和异常日志。--detach 提交后立即返回 job 号，
+之后用 dsh-root --status <job> 查询；也可用 DSH_JOB_DETACH=1。
+超时默认取 WebUI 的 Chroot 超时时间，DSH_CHROOT_TIMEOUT 可单次覆盖。
 EOF
 }
 
@@ -21,6 +23,11 @@ if [ "${DSH_CHROOT_ACTIVE:-}" = 1 ]; then
   exit 126
 fi
 
+detach=$(dsh_detach_default) || {
+  echo "dsh-chroot: DSH_JOB_DETACH must be 0 or 1" >&2
+  exit 2
+}
+
 as_root=0
 exec_mode=0
 cwd=
@@ -28,6 +35,10 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --root)
       as_root=1
+      shift
+      ;;
+    --detach)
+      detach=1
       shift
       ;;
     --exec)
@@ -91,9 +102,9 @@ elif ! dsh_chroot_app_ready; then
   exit 126
 fi
 
-timeout=${DSH_CHROOT_TIMEOUT:-${DSH_ROOT_TIMEOUT:-3600}}
+timeout=$(dsh_chroot_timeout_default)
 case "$timeout" in
-  ''|*[!0-9]*) echo "dsh-chroot: DSH_CHROOT_TIMEOUT must be an integer" >&2; exit 2 ;;
+  ''|*[!0-9]*) echo "dsh-chroot: timeout must be an integer (DSH_CHROOT_TIMEOUT or WebUI)" >&2; exit 2 ;;
 esac
 [ "$timeout" -ge 1 ] && [ "$timeout" -le 86400 ] || {
   echo "dsh-chroot: timeout out of range (1..86400)" >&2
@@ -151,6 +162,11 @@ dsh_submit_job "$job" "$id" chroot || {
   echo "dsh-chroot: failed to submit job" >&2
   exit 126
 }
+if [ "$detach" = 1 ]; then
+  printf 'job=%s\n' "$id"
+  printf 'dsh-chroot: 已后台提交（job=%s）；用 dsh-root --status %s 查询，不要重复提交\n' "$id" "$id" >&2
+  exit 0
+fi
 if ! dsh_wait_done "$id" $((timeout + 30)); then
   echo "dsh-chroot: no result yet; job=$id" >&2
   exit 125

@@ -57,6 +57,11 @@ assert.match(helper, /__NR_ptrace/);
 assert.match(helper, /__NR_process_vm_readv/);
 assert.match(helper, /fix-links/);
 assert.match(helper, /tawcroot:link:/);
+for (const nr of ['__NR_userfaultfd', '__NR_bpf', '__NR_perf_event_open',
+  '__NR_keyctl', '__NR_io_uring_setup', '__NR_open_by_handle_at',
+  '__NR_unshare', '__NR_setns']) {
+  assert.match(helper, new RegExp(`\\b${nr}\\b`), `seccomp filter must reference ${nr}`);
+}
 
 const install = read('accel-install.sh');
 assert.doesNotMatch(install, /chroot "\$ROOTFS"/);

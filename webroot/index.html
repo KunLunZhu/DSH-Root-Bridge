@@ -17,7 +17,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=3.17.2">
+  <link rel="stylesheet" href="style.css?v=3.18.0">
 </head>
 <body>
   <div class="wrap">
@@ -35,7 +35,7 @@
           <h1 id="moduleTitle">DSH Root Bridge</h1>
           <p class="sub">让智能体安全用 root · 看状态 / 查日志</p>
         </div>
-        <span class="badge" id="versionBadge">v3.17.2</span>
+        <span class="badge" id="versionBadge">v3.18.0</span>
       </div>
     </header>
 
@@ -182,6 +182,46 @@
             <button class="chip" type="button" data-timeout="3600">1 小时</button>
           </div>
           <p class="hint">超时会强制结束命令（退出码 124），排队不算；一般保持默认 300 秒。</p>
+        </div>
+        <div class="setting">
+          <div class="label-row">
+            <div class="label-with-help">
+              <label for="chrootTimeoutInput">Chroot 超时时间（秒）</label>
+              <button class="info-btn" type="button" data-help="help-chroot-timeout" aria-label="Chroot 超时说明">?</button>
+            </div>
+            <span class="dirty-flag" id="chrootTimeoutDirty" hidden>未保存</span>
+          </div>
+          <div class="input-line">
+            <input id="chrootTimeoutInput" type="number" min="1" max="86400" step="1" inputmode="numeric" value="3600">
+            <button class="btn soft" id="btnSaveChrootTimeout" type="button">保存</button>
+          </div>
+          <div class="quick-row" aria-label="常用 Chroot 超时">
+            <button class="chip" type="button" data-chroot-timeout="3600">1 小时</button>
+            <button class="chip" type="button" data-chroot-timeout="7200">2 小时</button>
+            <button class="chip" type="button" data-chroot-timeout="14400">4 小时</button>
+            <button class="chip" type="button" data-chroot-timeout="28800">8 小时</button>
+          </div>
+          <p class="hint">只影响 dsh-chroot / dsh-run 的 chroot 任务，默认 3600 秒；排队也计时。</p>
+        </div>
+        <div class="setting">
+          <div class="label-row">
+            <div class="label-with-help">
+              <label for="fileLimitInput">单个文件写入上限（KB）</label>
+              <button class="info-btn" type="button" data-help="help-file-limit" aria-label="单文件上限说明">?</button>
+            </div>
+            <span class="dirty-flag" id="fileLimitDirty" hidden>未保存</span>
+          </div>
+          <div class="input-line">
+            <input id="fileLimitInput" type="number" min="1024" max="16777216" step="1" inputmode="numeric" value="524288">
+            <button class="btn soft" id="btnSaveFileLimit" type="button">保存</button>
+          </div>
+          <div class="quick-row" aria-label="常用单文件上限">
+            <button class="chip" type="button" data-file-limit="524288">512 MB</button>
+            <button class="chip" type="button" data-file-limit="1048576">1 GB</button>
+            <button class="chip" type="button" data-file-limit="2097152">2 GB</button>
+            <button class="chip" type="button" data-file-limit="4194304">4 GB</button>
+          </div>
+          <p class="hint">root / chroot 任务单文件写入上限，默认 512 MB；改完对新任务生效。</p>
         </div>
         <div class="setting row-between">
           <div>
@@ -751,8 +791,18 @@
     </div>
     <div id="help-timeout" data-title="命令超时时间">
       <p><b>作用：</b>限制一次 root 命令（<code>dsh-root</code> / <code>dsh-apply</code>）开始执行后最多跑多久。</p>
-      <p><b>影响：</b>超时会强制结束命令（退出码 124），但排队等待不算时间；chroot 任务有自己的默认 3600 秒，不受这个设置影响。</p>
+      <p><b>影响：</b>超时会强制结束命令（退出码 124），但排队等待不算时间；chroot 任务用另一项「Chroot 超时时间」，不受这个设置影响。</p>
       <p><b>建议：</b>保持默认 300 秒；遇到确实很慢的 root 命令再调大。</p>
+    </div>
+    <div id="help-chroot-timeout" data-title="Chroot 超时时间">
+      <p><b>作用：</b>限制 <code>dsh-chroot</code> / <code>dsh-run</code> 走 chroot 的任务最多跑多久，默认 3600 秒。</p>
+      <p><b>影响：</b>超时会强制结束命令（退出码 124）；chroot 任务排队等待也计入时间。普通 root 命令和 <code>dsh-apply</code> 仍用另一项「命令超时时间」。</p>
+      <p><b>建议：</b>一般保持默认；下载或装大包确实超过 1 小时再调大，最大 86400 秒。单次可用 <code>DSH_CHROOT_TIMEOUT</code> 覆盖。</p>
+    </div>
+    <div id="help-file-limit" data-title="单个文件写入上限">
+      <p><b>作用：</b>限制 root / chroot 任务能写出的单个文件大小，默认 524288 KB（512 MB），范围 1024-16777216 KB（1 MB-16 GB）。</p>
+      <p><b>影响：</b>超过上限的写入会被内核中断（常见为 SIGXFSZ 或 EFBIG）；只限制单个文件，不限制任务写入总量。新任务生效，不影响普通 Ubuntu 终端里直接跑的命令。</p>
+      <p><b>建议：</b>平常保持默认；确实要生成超过 512 MB 的文件时再调大。</p>
     </div>
     <div id="help-accel" data-title="自动加速">
       <p><b>作用：</b>把装包、编译、跑测试、<code>python -m pip</code> 这类重活送进 chroot 加速。</p>
@@ -873,6 +923,6 @@
     </button>
   </nav>
 
-  <script src="app.js?v=3.17.2"></script>
+  <script src="app.js?v=3.18.0"></script>
 </body>
 </html>

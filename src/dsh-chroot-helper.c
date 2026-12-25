@@ -71,6 +71,10 @@ static const char allowed_caps_report[] =
   "chown,dac_override,fowner,fsetid,setgid,setuid";
 #define ALLOWED_CAP_COUNT ((int)(sizeof(allowed_caps) / sizeof(allowed_caps[0])))
 
+#define DSH_DENY_SYSCALL(nr) \
+  BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (nr), 0, 1), \
+  BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA))
+
 static int report_creds = 0;
 
 static void die(const char *msg) {
@@ -251,27 +255,47 @@ static void install_seccomp(void) {
   /*
    * Root-mode jobs get UID 0 with only package-management capabilities. The
    * kernel allows same-UID ptrace when dumpable is set, so drop ptrace-like
-   * entry points with seccomp as well. This does not depend on user/PID
-   * namespaces (which some Android kernels disable).
+   * entry points with seccomp as well, together with unprivileged kernel
+   * attack-surface syscalls that package scripts never need. This does not
+   * depend on user/PID namespaces (which some Android kernels disable).
    */
   struct sock_filter filter[] = {
     BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)offsetof(struct seccomp_data, arch)),
     BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, DSH_AUDIT_ARCH, 1, 0),
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
     BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)offsetof(struct seccomp_data, nr)),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ptrace, 0, 1),
-    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_process_vm_readv, 0, 1),
-    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_process_vm_writev, 0, 1),
-    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)),
+    DSH_DENY_SYSCALL(__NR_ptrace),
+    DSH_DENY_SYSCALL(__NR_process_vm_readv),
+    DSH_DENY_SYSCALL(__NR_process_vm_writev),
 #ifdef __NR_kcmp
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_kcmp, 0, 1),
-    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)),
+    DSH_DENY_SYSCALL(__NR_kcmp),
 #endif
 #ifdef __NR_pidfd_getfd
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_pidfd_getfd, 0, 1),
-    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)),
+    DSH_DENY_SYSCALL(__NR_pidfd_getfd),
+#endif
+#ifdef __NR_userfaultfd
+    DSH_DENY_SYSCALL(__NR_userfaultfd),
+#endif
+#ifdef __NR_bpf
+    DSH_DENY_SYSCALL(__NR_bpf),
+#endif
+#ifdef __NR_perf_event_open
+    DSH_DENY_SYSCALL(__NR_perf_event_open),
+#endif
+#ifdef __NR_keyctl
+    DSH_DENY_SYSCALL(__NR_keyctl),
+#endif
+#ifdef __NR_io_uring_setup
+    DSH_DENY_SYSCALL(__NR_io_uring_setup),
+#endif
+#ifdef __NR_open_by_handle_at
+    DSH_DENY_SYSCALL(__NR_open_by_handle_at),
+#endif
+#ifdef __NR_unshare
+    DSH_DENY_SYSCALL(__NR_unshare),
+#endif
+#ifdef __NR_setns
+    DSH_DENY_SYSCALL(__NR_setns),
 #endif
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
   };

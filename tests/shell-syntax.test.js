@@ -19,7 +19,7 @@ const files = [
   'lib/worker-job.sh', 'client/lib.sh', 'client/dsh-root', 'client/dsh-apply',
   'client/dsh-chroot', 'client/dsh-run', 'client/dsh-accel-shim', 'client/accel.sh',
   'bin/dsh-txn', 'bin/dsh-done-clean', 'bin/dsh-audit', 'tests/device-idle-check.sh',
-  'tests/device-live-check.sh',
+  'tests/device-live-check.sh', 'tests/run-all.sh',
 ];
 
 function commandAvailable(command, args) {

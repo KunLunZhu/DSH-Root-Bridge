@@ -12,21 +12,32 @@ fi
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  dsh-apply replace TARGET [--from FILE | stdin] [--allow-empty]
-  dsh-apply delete TARGET
-  dsh-apply stage TARGET [--from FILE | stdin] [--allow-empty]
-  dsh-apply unstage TARGET
-  dsh-apply rollback TXID
+  dsh-apply [--detach] replace TARGET [--from FILE | stdin] [--allow-empty]
+  dsh-apply [--detach] delete TARGET
+  dsh-apply [--detach] stage TARGET [--from FILE | stdin] [--allow-empty]
+  dsh-apply [--detach] unstage TARGET
+  dsh-apply [--detach] rollback TXID
 
 TARGET must be an absolute Android path. replace changes a writable file
 atomically. stage creates a systemless bind overlay entry that is applied on
 the next boot. unstage schedules removal and tries to unmount now.
+--detach (or DSH_JOB_DETACH=1) submits the transaction and returns the job
+number immediately; query it with dsh-root --status <job>.
 EOF
 }
 
 if [ ! -d "$dsh_channel" ] || ! dsh_ready; then
   echo "dsh-apply: root bridge is not ready ($dsh_channel)" >&2
   exit 126
+fi
+
+detach=$(dsh_detach_default) || {
+  echo "dsh-apply: DSH_JOB_DETACH must be 0 or 1" >&2
+  exit 2
+}
+if [ "$#" -ge 1 ] && [ "$1" = "--detach" ]; then
+  detach=1
+  shift
 fi
 
 [ "$#" -ge 1 ] || { usage; exit 2; }
@@ -147,6 +158,12 @@ dsh_submit_job "$job" "$id" root || {
   echo "dsh-apply: failed to submit job" >&2
   exit 126
 }
+
+if [ "$detach" = 1 ]; then
+  printf 'job=%s\n' "$id"
+  printf 'dsh-apply: 已后台提交（job=%s）；用 dsh-root --status %s 查询，不要重复提交\n' "$id" "$id" >&2
+  exit 0
+fi
 
 if ! dsh_wait_done "$id" $((timeout + 30)); then
   if [ -d "$dsh_queue_root/$id" ]; then

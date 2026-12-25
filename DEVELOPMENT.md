@@ -81,6 +81,8 @@ WebUI 的 shell 命令遵守以下规则：
   最后才 exec rootfs 的 bash。
 - root 模式在 capability 裁剪后还会设置 no_new_privs、seccomp 禁止
   `ptrace` / `process_vm_readv` / `process_vm_writev` / `kcmp` / `pidfd_getfd`，
+  以及 `userfaultfd` / `bpf` / `perf_event_open` / `keyctl` / `io_uring_setup` /
+  `open_by_handle_at` / `unshare` / `setns`，
   并设置 `PR_SET_DUMPABLE=0`；chroot-run 处理 root 任务或 root 探活时会先通过
   helper `protect` 重新执行自身，把父 shell 也设为不可 dump。不要把这几步删掉。
 - 测试机内核的 `unshare -p` 和 `unshare -U` 都返回 EINVAL，不能把 PID/user
@@ -284,7 +286,9 @@ WebUI 的 shell 命令遵守以下规则：
   0600。不要递归改 `overlay/files/` 或事务备份文件的权限：暂存文件和回滚备份要
   保留目标原来的 mode。worker 日志轮转后也会补 `chmod 0600`。
 - `ulimit -f` 在 mksh/bash 以 512 字节块计数，`lib/worker-job.sh` 用
-  `JOB_FILE_LIMIT_KB * 2` 换算；默认 524288 KiB 对应 512 MiB。
+  `JOB_FILE_LIMIT_KB * 2` 换算；默认 524288 KiB 对应 512 MiB。任务开始时读取
+  `config/file-limit-kb`（1024-16777216 KiB），非法值回退默认；不需要重启 worker，
+  新任务生效。
 - 卸载脚本重写 `cordis.patch.yml` / `AGENTS.md` 时必须保留原来的属主、权限和
   SELinux 上下文（`apply_ref_meta`）；临时文件已继承相同上下文时跳过 chcon。
 
@@ -361,37 +365,30 @@ WebUI 的 shell 命令遵守以下规则：
   的排队任务不会执行。
 - `timeout`（秒）用于 `dsh-root` 和 `dsh-apply`，worker 真正开始执行时才换算成
   deadline；排队不消耗 root 命令自己的执行超时。
+- chroot 超时默认读 `$CHAN/chroot-timeout`（WebUI 设置，缺省 3600 秒），单次可用
+  `DSH_CHROOT_TIMEOUT` 覆盖；配置缺失或非法时回退 3600 秒。WebUI 同时写
+  `config/chroot-timeout`，worker 在组装通道和维护时把它镜像到 `$CHAN/chroot-timeout`。
+- 长任务可用 `--detach` 或 `DSH_JOB_DETACH=1` 提交，客户端立即返回 `job=<id>` 和退出码
+  0；worker 仍然单任务串行，超时和排队规则不变，之后用 `dsh-root --status <id>` 查询。
 - 客户端等不到结果会返回退出码 125 并打印 job 号，可用 `dsh-root --status <id>`
   继续查；排队中的任务稍后仍会执行，不要重复提交同一个任务。
 
 ## 回归测试
 
-需要 Node.js 18+；Android shell 相关检查需要 `mksh` 和 `shellcheck`（Ubuntu：
-`apt-get install -y mksh shellcheck`）：
+需要 Node.js 18+、Python 3（打包脚本和它的测试）；Android shell 相关检查需要
+`mksh` 和 `shellcheck`（Ubuntu：`apt-get install -y mksh shellcheck`）：
 
 ```sh
-node scripts/check-version.js
-node tests/shell-syntax.test.js
-node tests/worker-units.test.js
-node tests/path-discovery.test.js
-node tests/prompt-plugin.test.js
-node tests/app-groups.test.js
-node tests/chroot-boundary.test.js
-node tests/dsh-run-proot.test.js
-node tests/txn-reconcile.test.js
-node tests/uninstall-ownership.test.js
-node tests/version-consistency.test.js
-node tests/webui-persistent-shell.test.js
-node tests/webui-log-render.test.js
-node tests/audit-log.test.js
-node tests/audit-chain.test.js
-node tests/accel-policy.test.js
-node tests/queue-lanes.test.js
-node tests/fake-links-cache.test.js   # proot 下可能 EPERM，用 dsh-chroot 跑
-node tests/boot-guard.test.js
-node tests/worker-log-rotate.test.js
-node tests/worker-idle-wake.test.js
+sh tests/run-all.sh
 ```
+
+`tests/run-all.sh` 会自动做 `node --check webroot/app.js`、版本检查、shell 语法/lint
+和全部 `tests/*.test.js`；新增测试放进 `tests/` 就会自动带上，不用改 CI 列表。
+CI 会在 runner 上编译一个原生 helper，通过 `DSH_TEST_HELPER` 传给
+`tests/fake-links-cache.test.js`，并设置 `DSH_TEST_REQUIRE_HELPER=1`：helper
+不可用时该测试直接失败，不会再静默跳过 helper 断言。手机 proot 里不允许创建
+symlink 时，`fake-links-cache` 会自动通过 `dsh-chroot` 重跑一次；`dsh-chroot`
+不可用会明确报错，不会静默跳过。
 
 真机端到端检查（在手机 proot 里运行，使用真实通道）：
 
@@ -439,6 +436,7 @@ cat /data/local/tmp/dsh-idle-check.out
 - 晚起 App 附加组探测、组指纹、chroot 标记失效和 App SELinux 域匹配（`app-groups.test.js`）
 - `dsh-run --root` 强制 chroot、参数冲突、chroot 内拒绝（`dsh-run-proot.test.js`）
 - 事务 `prepared` 状态对账、回滚途中崩溃、冲突保留备份、delete 前复核、事务号碰撞和 payload 上限（`txn-reconcile.test.js`）
+- 客户端 `--detach`/`DSH_JOB_DETACH` 提交、chroot 超时配置和 `DSH_CHROOT_TIMEOUT` 覆盖（`client-detach.test.js`）
 - 卸载重写文件保留属主/权限（`uninstall-ownership.test.js`）
 - 审计链缺链字段、锚点丢失、链开头截断、关闭再开启链段、轮转更新下限（`audit-chain.test.js`）
 - chroot 降权边界静态检查（`chroot-boundary.test.js`）
@@ -468,6 +466,8 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] 测试结果可以复制
 - [ ] 状态读取失败时显示“未知/过期”，不会保留绿色状态
 - [ ] 超时保存、异常日志开关、清空日志（页面内二次确认）
+- [ ] 保存 Chroot 超时（1–86400 秒）和单文件上限（1024–16777216 KB）成功后设置页同步，非法值被拒绝；超时后新提交的 chroot 任务按新值生效，单文件上限对后续任务生效（用 `python3 -c 'import resource; print(resource.getrlimit(resource.RLIMIT_FSIZE)[0])'` 核对）
+- [ ] `dsh-root --detach` / `dsh-chroot --detach` / `dsh-apply --detach` 立即输出 `job=<id>` 并返回 0，`dsh-root --status <id>` 能查到结果；`DSH_JOB_DETACH=1` 等效，非法值退出 2 且不提交任务；后台任务运行期间其他任务仍排队
 - [ ] 任务记录保留条数（20–2000）和占用上限（20–2000 MB）保存成功，状态页能同步；非法值被拒绝
 - [ ] 主题切换（跟随系统 / 浅色 / 深色）立即生效并持久化
 - [ ] 维护页：有 staged 文件时才显示 Overlay，能撤销；最近事务可以展开并回滚
@@ -480,7 +480,7 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
 - [ ] root 探活失败时自动 `apt` / `dpkg` 留在 proot 并提示“root 加速不可用，装包可能失败”；`dsh-chroot --root` / `dsh-run --chroot --root` 报清楚原因
 - [ ] root 探活通过时 `dsh-chroot --root 'id'` 返回受限 root；探活没有挂载宿主 `/proc`、`/sys`
 - [ ] `dsh-chroot 'id -G'` 包含 App 的附加组、`ls /sdcard` 可读；App 进程晚于 worker 启动后也会补齐（重启 worker 验证）
-- [ ] `dsh-run --root -- 'echo $DSH_CHROOT_ACTIVE'` 输出 1；`--proot --root` 报参数冲突；受限 root 里 ptrace 父进程失败
+- [ ] `dsh-run --root -- 'echo $DSH_CHROOT_ACTIVE'` 输出 1；`--proot --root` 报参数冲突；受限 root 里 ptrace 父进程失败，`userfaultfd` / `bpf` / `perf_event_open` / `keyctl` / `io_uring_setup` / `open_by_handle_at` / `unshare` / `setns` 返回 EPERM
 - [ ] rootfs 里的 `/usr/bin/setpriv` 临时替换后，新的 chroot 任务不会再执行它（真机手工验证后恢复原文件）
 - [ ] 成功 / 失败 / 超时 / 排队过期 / worker 重启恢复的 root、chroot、txn 任务都能在审计日志查到；`done` 清理后历史仍在
 - [ ] 审计日志默认不含环境变量、stdin、文件内容和敏感命令原文；打开完整命令开关后才出现原文；文件权限 0600
@@ -530,31 +530,10 @@ SukiSU → 模块 → DSH Root Bridge → WebUI 确认：
   `webroot/index.html` 徽标，以及 `app.js` / `style.css` 的 `?v=版本号` 缓存参数
 - [ ] 优先用 `node scripts/set-version.js vX.Y.Z CODE` 统一更新，再跑 `node scripts/check-version.js`
 - [ ] 更新 `CHANGELOG.md`
-- [ ] `node --check webroot/app.js`
-- [ ] `node tests/shell-syntax.test.js`（mksh/bash/shellcheck）
-- [ ] `node tests/worker-units.test.js`
-- [ ] `node tests/path-discovery.test.js`
-- [ ] `node tests/prompt-plugin.test.js`
-- [ ] `node tests/app-groups.test.js`
-- [ ] `node tests/chroot-boundary.test.js`
-- [ ] `node tests/txn-reconcile.test.js`
-- [ ] `node tests/uninstall-ownership.test.js`
-- [ ] `node tests/version-consistency.test.js`
-- [ ] `node scripts/check-version.js`
-- [ ] `node tests/webui-persistent-shell.test.js`
-- [ ] `node tests/webui-log-render.test.js`
-- [ ] `node tests/audit-log.test.js`
-- [ ] `node tests/audit-chain.test.js`
-- [ ] `node tests/accel-policy.test.js`
-- [ ] `node tests/queue-lanes.test.js`
-- [ ] `node tests/dsh-run-proot.test.js`
-- [ ] `node tests/fake-links-cache.test.js`
-- [ ] `node tests/boot-guard.test.js`
-- [ ] `node tests/worker-log-rotate.test.js`
-- [ ] `node tests/worker-idle-wake.test.js`
-- [ ] `mksh -n` / `bash -n` 全部脚本（`tests/shell-syntax.test.js` 会自动做）
-- [ ] 打包 zip：37 个运行时文件 + `bin/dsh-chroot-helper`（755）+ `DEVELOPMENT.md` + `tests/` + `scripts/`（3 个）+ `src/dsh-chroot-helper.c`；校验 zip 完整性和权限
-- [ ] 新增的 `lib/paths.sh`、`lib/worker-core.sh`、`lib/worker-sync.sh`、`lib/worker-job.sh`（644）、helper（755）和 `chroot-run.sh`、`accel-install.sh`、`fix-fake-links.sh`、`bin/`、`client/` 文件都已包含在 zip 中
+- [ ] `sh tests/run-all.sh`（`app.js` 语法、版本检查、mksh/bash/shellcheck 和全部 Node 测试；CI 也是这一条）
 - [ ] 发布前安装到手机完成真机验收
-- [ ] 提交、打 tag、推送，创建 GitHub Release 并上传 zip
+- [ ] 先提交到 release 分支并推送，等 CI 全绿（打包脚本默认要求工作树干净）
+- [ ] 在干净工作树上打包：`python3 scripts/package-release.py`（默认输出到仓库上级目录的 `DSH-Root-Bridge-vX.Y.Z.zip` 和同名 `.sha256`；按 Git 跟踪文件生成清单、固定权限并校验 zip）
+- [ ] 核对脚本输出的文件数、SHA-256，确认 `.github/` 没有进包；需要重建时加 `--force`
+- [ ] 打 annotated tag、推送 tag，创建 GitHub Release 并上传 zip；确认资产存在后再合 main 并 push
 - [ ] 验证 Release 资产 SHA-256、远端 `update.json` 和 purge 工作流

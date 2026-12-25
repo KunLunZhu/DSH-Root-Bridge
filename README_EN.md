@@ -9,11 +9,11 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
 
-Author: KunLunZhu (渣男) · Current version: v3.17.2
+Author: KunLunZhu (渣男) · Current version: v3.18.0
+
+> **v3.18.0 update:** long jobs can now be submitted in the background: add `--detach` to `dsh-root` / `dsh-chroot` / `dsh-apply` and get a job number immediately, then check it with `dsh-root --status`. The WebUI has two new settings: a chroot timeout (default 1 hour, up to 24 hours) and a per-file write limit (default 512 MB, up to 16 GB), applied to new jobs. Auto-acceleration adds uv, bun, deno, poetry, composer, dotnet, bazel, and sbt; restricted-root chroot blocks a few more high-risk syscalls. Defaults are unchanged, so upgrading needs no configuration changes.
 
 > **v3.17.2 update:** fixes a problem that could stop DSH Go from starting. A new profile's config file contains a single `[]`; the module used to append its prompt entry after it, which broke the YAML. It now removes that line first, and profiles broken by older versions are repaired automatically. Uninstall also leaves other plugin rows that DSH added to the same insert list alone.
-
-> **v3.17.1 update:** the prompt no longer repeats the “default 300s timeout” text; the timeout is configured in the WebUI, so each turn carries a little less. The WebUI timeout help now also states that this setting only affects `dsh-root` / `dsh-apply`; chroot jobs keep their own 3600s default.
 
 ## What it lets you do
 
@@ -29,7 +29,7 @@ In one sentence: it gives the agent a **root operator that queues work, keeps a 
 
 ## Why it is worth installing
 
-- **Real root with limits**: inspect the system, install APKs, and edit system files without detours. Package tasks such as `apt` / `dpkg` keep only the capabilities they need, run in a private environment, and restore file ownership and security context afterwards. Chroot enters the rootfs through a trusted helper shipped with the module and drops privileges before running anything from the rootfs; root mode also blocks ptrace-like operations with seccomp.
+- **Real root with limits**: inspect the system, install APKs, and edit system files without detours. Package tasks such as `apt` / `dpkg` keep only the capabilities they need, run in a private environment, and restore file ownership and security context afterwards. Chroot enters the rootfs through a trusted helper shipped with the module and drops privileges before running anything from the rootfs; root mode also blocks ptrace, bpf, io_uring, and similar operations with seccomp.
 - **One at a time, time-limited, cancellable**: a single background worker runs root, file-transaction, and acceleration jobs one by one, so nothing fights over the same files. Timeouts clean up the whole process group; a running job can be cancelled in the WebUI. After a reboot, queued jobs are marked “not executed” and interrupted jobs “state unknown”; nothing silently re-runs.
 - **A way back for edits**: `dsh-apply` backs up before changing, checks permissions, owner, and security label before writing, verifies after replacing, and supports rollback by transaction ID. Read-only files can be staged for the next boot; if boot fails, the next boot disables the whole staged batch. After a worker crash, startup reconciles unfinished transactions by target hash; the WebUI blocks restart while a transaction is running.
 - **Heavy work gets a fast lane**: package installs, builds, and tests automatically use chroot; ordinary commands, interactive terminals, and piped input stay on proot. Both share the same Ubuntu tree, and if chroot is unavailable the command falls back to proot without breaking normal use. Supplementary groups are rediscovered if the App starts after the worker, so `/sdcard` works in chroot.
@@ -41,7 +41,7 @@ In one sentence: it gives the agent a **root operator that queues work, keeps a 
 
 ## Installation
 
-1. Download `DSH-Root-Bridge-v3.17.2.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
+1. Download `DSH-Root-Bridge-v3.18.0.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
 2. Flash it in KernelSU / SukiSU
 3. Reboot the phone
 4. Start or restart DSH Go
@@ -53,7 +53,7 @@ In one sentence: it gives the agent a **root operator that queues work, keeps a 
 - DSH Go installed with at least one profile initialized. If the module is flashed before that, start DSH Go and reboot once.
 - The module auto-detects the app directory, rootfs, and busybox for trusted DSH Go packages. For a renamed build, multiple DSH Go installations, or custom paths, set `config/app-package`, `config/app-data-dir`, `config/rootfs-dir`, or `config/busybox`.
 
-Usually no restart is needed: the worker writes the prompt plugin into every profile and DSH hot-reloads it. If a new conversation still has no root prompt, restart the DSH Go engine (or reboot the phone).
+After the phone reboots, the DSH Go engine usually does not need another restart: the worker writes the prompt plugin into every profile and DSH hot-reloads it. If a new conversation still has no root prompt, restart the DSH Go engine once.
 
 ## Everyday use
 
@@ -114,7 +114,7 @@ If it saves you some trouble, a Star is welcome; you can also scan the QR code u
 - The queue lives in the app-private `.dsh-root.v3/` directory; `queue/` and `queue-chroot/` only set priority. The worker wakes on `inotifyd` events plus a FIFO and does not poll at high frequency while idle.
 - File transactions are handled by `bin/dsh-txn`: the original is backed up with hash, mode, owner, SELinux context, and xattrs; new content is written to a temporary file and atomically renamed; rollback refuses to overwrite a target that changed after the transaction. Startup reconciles `prepared` transactions (new target → committed, old target → aborted, otherwise conflict with backup kept); a running transaction blocks WebUI restart.
 - Read-only partitions use staged Overlay files: `dsh-apply stage` writes `overlay/files/` and the `manifest`; `post-fs-data.sh` writes `pending` before mounting, `boot-confirm.sh` waits for `sys.boot_completed=1`, and an unconfirmed or interrupted boot disables the whole batch next time.
-- Chroot jobs run under `chroot-run.sh` in a private mount namespace, then enter the rootfs through the module-owned `bin/dsh-chroot-helper`, which drops privileges first: app mode becomes the App UID and keeps supplementary groups, and switches to the App's SELinux domain when available (it falls back automatically and still restores file contexts afterwards); root mode keeps only package-management capabilities (chown/dac_override/fowner/fsetid/setgid/setuid), blocks ptrace-like syscalls with seccomp, and does not mount the host `/proc`, `/sys`, or `/sdcard`; root mode restores ownership and SELinux contexts afterwards. No rootfs `setpriv`, `env`, or `readlink` runs before the drop.
+- Chroot jobs run under `chroot-run.sh` in a private mount namespace, then enter the rootfs through the module-owned `bin/dsh-chroot-helper`, which drops privileges first: app mode becomes the App UID and keeps supplementary groups, and switches to the App's SELinux domain when available (it falls back automatically and still restores file contexts afterwards); root mode keeps only package-management capabilities (chown/dac_override/fowner/fsetid/setgid/setuid), blocks ptrace, userfaultfd, bpf, perf_event_open, keyctl, io_uring, open_by_handle_at, unshare, and setns with seccomp, and does not mount the host `/proc`, `/sys`, or `/sdcard`; root mode restores ownership and SELinux contexts afterwards. No rootfs `setpriv`, `env`, or `readlink` runs before the drop.
 - Auto-acceleration policy lives in one table, `client/accel-policy`. The shim, `dsh-run`, and installer all read it; commands outside the table, interactive ones, and piped-input commands stay on proot.
 
 ### Paths, configuration, and environment
@@ -144,9 +144,11 @@ Common configuration under `/data/adb/dsh-ksu-bridge/config/`:
 | `txn-keep` / `done-keep` / `done-max-mb` | Transaction backup count, task-record count and size limits |
 | `audit-max-kb` / `audit-rotations` / `audit-full-cmd` / `audit-chain` | Audit size, rotation, full commands, hash chain |
 | `worker-log-kb` / `error-log` | Worker log cap and error logging toggle |
+| `file-limit-kb` | Per-file write cap for root/chroot jobs (KiB); default 524288 (512 MiB), range 1024-16777216 |
+| `chroot-timeout` | WebUI chroot timeout (seconds, 1-86400), default 3600; mirrored by the worker to the same-named file in the channel directory |
 | `chroot-root-allow` | Optional root-chroot command-prefix allowlist; scripts are capped at 4096 bytes and submitted environment variables are ignored for root jobs when active |
 
-Environment: `DSH_ROOT_TIMEOUT` (root job timeout, default 300 s, queue time excluded), `DSH_CHROOT_TIMEOUT` (chroot timeout, default 3600 s), `DSH_ACCEL_DISABLE=1` (stay on proot for one run), `DSH_ROOT_STATEDIR`, `DSH_ROOT_CHANNEL_NAME`, plus the path overrides and limits below:
+Environment: `DSH_ROOT_TIMEOUT` (one-off root timeout override; defaults to the WebUI setting of 300 s, queue time excluded), `DSH_CHROOT_TIMEOUT` (one-off chroot timeout override; defaults to the WebUI setting of 3600 s), `DSH_JOB_DETACH=1` (submit in background), `DSH_ACCEL_DISABLE=1` (stay on proot for one run), `DSH_ROOT_STATEDIR`, `DSH_ROOT_CHANNEL_NAME`, plus the path overrides and limits below:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -157,19 +159,22 @@ Environment: `DSH_ROOT_TIMEOUT` (root job timeout, default 300 s, queue time exc
 | `DSH_ROOT_MAX_OUTPUT_BYTES` | `8388608` | Per-stream output cap (8 MiB) |
 | `DSH_ROOT_SCRIPT_MAX_BYTES` | `1048576` | Root/chroot script cap (1 MiB) |
 | `DSH_ROOT_PAYLOAD_MAX_BYTES` | `134217728` | File-transaction payload cap (128 MiB) |
+| `DSH_ROOT_FILE_LIMIT_KB` | `524288` | Per-file write cap for root/chroot jobs (KiB); `config/file-limit-kb` takes precedence |
 
 ### Commands and exit codes
 
 | Command | Purpose |
 | --- | --- |
-| `dsh-root 'command'` | Run an Android root command; `--status JOB` checks a result |
-| `dsh-apply replace/delete/stage/unstage/rollback` | Edit files, stage read-only partitions, roll back transactions |
+| `dsh-root [--detach] 'command'` | Run an Android root command; `--status JOB` checks a result |
+| `dsh-apply [--detach] replace/delete/stage/unstage/rollback` | Edit files, stage read-only partitions, roll back transactions |
 | `dsh-run 'command'` | Auto-select proot/chroot; `--root` forces the restricted-root chroot and conflicts with `--proot` |
-| `dsh-chroot [--root] 'command'` | Explicit chroot; App UID by default, restricted root with `--root` |
+| `dsh-chroot [--root] [--detach] 'command'` | Explicit chroot; App UID by default, restricted root with `--root` |
+
+For long tasks (downloads, package installs, builds), add `--detach` before `dsh-root` / `dsh-chroot` / `dsh-apply`, or set `DSH_JOB_DETACH=1`. Submission prints `job=<id>` immediately and exits 0; query it later with `dsh-root --status <id>`. The worker still runs one job at a time, so other jobs queue while a long task runs, and the usual timeout still applies.
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | Success |
+| `0` | Success; with `--detach` it means the job was submitted |
 | Other | The command’s own exit code |
 | `124` | Timed out; process group cleaned up |
 | `125` | Output limit exceeded, worker restarted while the job was running (state unknown), or client wait expired (use the job id to check) |
@@ -197,7 +202,8 @@ The plugin reads `prompt.txt` each time it assembles the system prompt, so chang
 
 ### Tests and development
 
-- There are 20 local Node test suites covering the persistent WebUI shell, log rendering, audit and hash chain, acceleration policy, queues, transaction reconciliation and delete races, uninstall ownership, the chroot security boundary, late-starting App groups and App-context matching, boot guard, fake-link cache, worker units and recovery validation, path compatibility, prompt hot reload, and version consistency.
+- Run all local Node test suites with `bash tests/run-all.sh`; they cover the persistent WebUI shell, log rendering, audit and hash chain, acceleration policy, queues, transaction reconciliation and delete races, uninstall ownership, the chroot security boundary, late-starting App groups and App-context matching, boot guard, fake-link cache, worker units and recovery validation, path compatibility, prompt hot reload, and version consistency.
+- Release packages are built with `python3 scripts/package-release.py` (a clean working tree is required by default), which derives the file list from Git, fixes permissions, and prints the file count and `.sha256`.
 - The on-device script `tests/device-live-check.sh` covers 30-plus end-to-end checks: single worker, timeout, cancel, stdout/stderr, chroot/proot, supplementary groups and `/sdcard`, `dsh-run --root`, ptrace boundaries, input limits, audit chain, allowlist, transaction reconciliation, path aliases, channel self-heal, security self-check, cgroup, and restart recovery.
 - The release zip includes `DEVELOPMENT.md` and `tests/` for local verification.
 - See [DEVELOPMENT.md](DEVELOPMENT.md) for constraints, the full device acceptance checklist, release steps, and the security model.

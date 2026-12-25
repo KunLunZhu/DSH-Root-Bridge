@@ -190,6 +190,86 @@ else
   fail "dsh-run conflict rc=$conflict_rc out=[$conflict_out]"
 fi
 
+# 6d) background submit, chroot timeout config and per-file limit config
+det_out=$(dsh-root --detach 'echo detach-live-ok' 2>"$TMP/detach.err")
+det_rc=$?
+det_id=$(printf '%s\n' "$det_out" | sed -n 's/^job=//p' | head -n 1)
+if [ "$det_rc" -eq 0 ] && [ -n "$det_id" ]; then
+  i=0
+  while [ "$i" -lt 100 ] && [ ! -f "$CHAN/done/$det_id/rc" ]; do sleep 0.1; i=$((i + 1)); done
+  det_job_rc=$(cat "$CHAN/done/$det_id/rc" 2>/dev/null || echo missing)
+  det_job_out=$(cat "$CHAN/done/$det_id/stdout" 2>/dev/null || true)
+  if [ "$det_job_rc" = "0" ] && printf '%s\n' "$det_job_out" | grep -q '^detach-live-ok$'; then
+    pass "dsh-root --detach submits in background"
+  else
+    fail "detach job rc=$det_job_rc out=[$det_job_out] err=$(cat "$TMP/detach.err")"
+  fi
+  dsh-root "rm -rf '$ANDROID_CHAN/done/$det_id'" >/dev/null 2>&1 || true
+else
+  fail "dsh-root --detach rc=$det_rc out=[$det_out] err=$(cat "$TMP/detach.err")"
+fi
+
+ct_file="$CHAN/chroot-timeout"
+ct_state=/data/adb/dsh-ksu-bridge/config/chroot-timeout
+ct_state_before=$(dsh-root "if [ -f '$ct_state' ]; then cat '$ct_state'; else echo ABSENT; fi" 2>/dev/null)
+ct_had=0
+ct_old=""
+if [ -f "$ct_file" ]; then
+  ct_had=1
+  ct_old=$(cat "$ct_file" 2>/dev/null)
+fi
+dsh-root "mkdir -p /data/adb/dsh-ksu-bridge/config; printf '3\\n' > '$ct_state'; chmod 600 '$ct_state'" >/dev/null 2>&1
+ct_state_rc=$?
+if [ "$ct_state_rc" -eq 0 ] && printf '3\n' > "$ct_file" 2>/dev/null; then
+  chmod 0644 "$ct_file" 2>/dev/null
+  ct_out=$(DSH_CHROOT_TIMEOUT= dsh-chroot --detach 'sleep 10' 2>"$TMP/chroot-timeout.err")
+  ct_rc=$?
+  ct_id=$(printf '%s\n' "$ct_out" | sed -n 's/^job=//p' | head -n 1)
+  if [ "$ct_rc" -eq 0 ] && [ -n "$ct_id" ]; then
+    i=0
+    while [ "$i" -lt 120 ] && [ ! -f "$CHAN/done/$ct_id/rc" ]; do sleep 0.1; i=$((i + 1)); done
+    ct_job_rc=$(cat "$CHAN/done/$ct_id/rc" 2>/dev/null || echo missing)
+    ct_job_err=$(tail -n 3 "$CHAN/done/$ct_id/stderr" 2>/dev/null || true)
+    if [ "$ct_job_rc" = "124" ] && printf '%s\n' "$ct_job_err" | grep -q 'timed out after 3s'; then
+      pass "chroot-timeout config applies to new chroot jobs"
+    else
+      fail "chroot-timeout job rc=$ct_job_rc err=[$ct_job_err] submit=$(cat "$TMP/chroot-timeout.err")"
+    fi
+    dsh-root "rm -rf '$ANDROID_CHAN/done/$ct_id'" >/dev/null 2>&1 || true
+  else
+    fail "dsh-chroot --detach rc=$ct_rc out=[$ct_out] err=$(cat "$TMP/chroot-timeout.err")"
+  fi
+else
+  fail "cannot write chroot-timeout config"
+fi
+if [ "$ct_had" = "1" ]; then
+  printf '%s\n' "$ct_old" > "$ct_file" 2>/dev/null
+else
+  rm -f "$ct_file" 2>/dev/null
+fi
+if [ "$ct_state_before" = "ABSENT" ]; then
+  dsh-root "rm -f '$ct_state'" >/dev/null 2>&1
+else
+  dsh-root "printf '%s\\n' '$ct_state_before' > '$ct_state'; chmod 600 '$ct_state'" >/dev/null 2>&1
+fi
+
+fl_path=/data/adb/dsh-ksu-bridge/config/file-limit-kb
+fl_before=$(dsh-root "if [ -f '$fl_path' ]; then cat '$fl_path'; else echo ABSENT; fi" 2>/dev/null)
+dsh-root 'mkdir -p /data/adb/dsh-ksu-bridge/config; printf "1024\n" > /data/adb/dsh-ksu-bridge/config/file-limit-kb; chmod 600 /data/adb/dsh-ksu-bridge/config/file-limit-kb' >/dev/null 2>&1
+fl_out=$(DSH_CHROOT_TIMEOUT=60 dsh-chroot 'python3 -c "import resource; print(resource.getrlimit(resource.RLIMIT_FSIZE)[0])"' 2>"$TMP/file-limit.err")
+fl_rc=$?
+fl_last=$(printf '%s\n' "$fl_out" | tail -n 1)
+if [ "$fl_rc" -eq 0 ] && [ "$fl_last" = "1048576" ]; then
+  pass "file-limit-kb config applies to new jobs"
+else
+  fail "file-limit rc=$fl_rc out=[$fl_out] err=$(cat "$TMP/file-limit.err")"
+fi
+if [ "$fl_before" = "ABSENT" ]; then
+  dsh-root "rm -f '$fl_path'" >/dev/null 2>&1
+else
+  dsh-root "printf '%s\\n' '$fl_before' > '$fl_path'; chmod 600 '$fl_path'" >/dev/null 2>&1
+fi
+
 # 7) job input validation: oversized script and a symlink script
 id="limit-$(date +%s)-$$"
 new="$CHAN/.new.$id"
@@ -313,6 +393,15 @@ if [ "$ptrace_rc" -eq 0 ] && printf '%s\n' "$ptrace_out" | grep -q 'ptrace_ret -
   pass "restricted root cannot ptrace its parent"
 else
   fail "ptrace boundary rc=$ptrace_rc out=[$ptrace_out] err=$(cat "$TMP/ptrace.err")"
+fi
+
+# 9c) restricted root jobs deny the extra high-risk syscalls (aarch64 numbers)
+seccomp_out=$(DSH_CHROOT_TIMEOUT=60 dsh-chroot --root 'python3 -c "import ctypes; l=ctypes.CDLL(None,use_errno=True); nrs=[282,280,241,219,425,265,97,268]; bad=sum(1 for n in nrs if (ctypes.set_errno(0), l.syscall(n,0,0,0,0,0,0), ctypes.get_errno()!=1)[2]); print(1 if bad==0 else 0)"' 2>"$TMP/seccomp.err")
+seccomp_rc=$?
+if [ "$seccomp_rc" -eq 0 ] && [ "$(printf '%s\n' "$seccomp_out" | tail -n 1)" = "1" ]; then
+  pass "restricted root denies extra seccomp syscalls"
+else
+  fail "seccomp boundary rc=$seccomp_rc out=[$seccomp_out] err=$(cat "$TMP/seccomp.err")"
 fi
 
 # 10) security self-check result and event wake state

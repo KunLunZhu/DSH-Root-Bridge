@@ -20,6 +20,23 @@ load_worker_log_limit() {
   WORKER_LOG_MAX_BYTES=$((wl_kb * 1024))
 }
 
+load_job_file_limit_kb() {
+  jfl_kb=${JOB_FILE_LIMIT_KB:-524288}
+  if [ -r "$STATEDIR/config/file-limit-kb" ]; then
+    jfl_raw=""
+    IFS= read -r jfl_raw < "$STATEDIR/config/file-limit-kb" 2>/dev/null || true
+    case "$jfl_raw" in
+      ''|*[!0-9]*) ;;
+      *)
+        if [ "$jfl_raw" -ge 1024 ] && [ "$jfl_raw" -le 16777216 ]; then
+          jfl_kb=$jfl_raw
+        fi
+        ;;
+    esac
+  fi
+  printf '%s\n' "$jfl_kb"
+}
+
 log_msg() {
   printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
 }

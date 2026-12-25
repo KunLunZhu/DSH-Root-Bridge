@@ -1,4 +1,4 @@
-// dsh-root-bridge:v3.17.2:prompt
+// dsh-root-bridge:v3.18.0:prompt
 import { readFileSync } from 'node:fs'
 
 const PROMPT_FILE = process.env.DSH_ROOT_BRIDGE_PROMPT_FILE || '/root/.dsh/root-bridge-prompt/prompt.txt'

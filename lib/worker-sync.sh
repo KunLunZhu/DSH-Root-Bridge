@@ -81,7 +81,7 @@ install_prompt_plugin() {
   chown "$APP_UID:$APP_UID" "$ppp_dir" 2>/dev/null
   chcon_rootfs_paths "$ppp_dir"
   if [ "$ppp_force" = "1" ] || [ ! -f "$ppp_file" ] || \
-     ! grep -F -q 'dsh-root-bridge:v3.17.2:prompt' "$ppp_file" 2>/dev/null; then
+     ! grep -F -q 'dsh-root-bridge:v3.18.0:prompt' "$ppp_file" 2>/dev/null; then
     cp "$ppp_src" "$ppp_file.new.$$" 2>/dev/null &&
       chmod 0644 "$ppp_file.new.$$" &&
       chown "$APP_UID:$APP_UID" "$ppp_file.new.$$" 2>/dev/null &&
@@ -221,6 +221,30 @@ channel_layout_ok() {
     [ -d "$RUNNING" ] && [ -d "$DONE" ]
 }
 
+sync_chroot_timeout_channel() {
+  [ -d "$CHAN" ] || return 0
+  [ -r "$STATEDIR/config/chroot-timeout" ] || return 0
+  sct_raw=""
+  IFS= read -r sct_raw < "$STATEDIR/config/chroot-timeout" 2>/dev/null || true
+  case "$sct_raw" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  [ "$sct_raw" -ge 1 ] && [ "$sct_raw" -le 86400 ] || return 0
+  sct_cur=""
+  if [ -r "$CHAN/chroot-timeout" ]; then
+    IFS= read -r sct_cur < "$CHAN/chroot-timeout" 2>/dev/null || true
+  fi
+  [ "$sct_cur" = "$sct_raw" ] && return 0
+  sct_tmp="$CHAN/.chroot-timeout.$$"
+  if printf '%s\n' "$sct_raw" > "$sct_tmp" 2>/dev/null &&
+     chmod 0644 "$sct_tmp" 2>/dev/null &&
+     mv -f "$sct_tmp" "$CHAN/chroot-timeout" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$sct_tmp" 2>/dev/null
+  return 0
+}
+
 remove_agents_note() {
   rag_file="$ROOTFS/root/.agents/AGENTS.md"
   [ -f "$rag_file" ] || return 0
@@ -270,6 +294,7 @@ setup_channel() {
   chown 0:0 "$RUNNING" "$DONE" 2>/dev/null
   chmod 0755 "$RUNNING" "$DONE" 2>/dev/null
   refresh_accel_channel
+  sync_chroot_timeout_channel
   dsh_publish_state_aliases
 }
 
@@ -778,6 +803,7 @@ run_worker_maintenance() {
   # Cheap builtin checks run every interval; heavier repair only when the
   # rootfs/module signature changed or a critical file is missing.
   refresh_accel_channel
+  sync_chroot_timeout_channel
   confirm_overlay_boot
   rotate_worker_log
   : > "$WORKER_MAINT_MARK" 2>/dev/null

@@ -9,11 +9,11 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#安装)
 
-作者：渣男 · 当前版本：v3.17.2
+作者：渣男 · 当前版本：v3.18.0
+
+> **v3.18.0 更新：** 长任务可以后台提交了：`dsh-root` / `dsh-chroot` / `dsh-apply` 前加 `--detach`，提交后马上返回 job 号，再用 `dsh-root --status` 查结果。WebUI 新增“Chroot 超时时间”和“单个文件写入上限”两项设置：前者默认 1 小时、最长 24 小时；后者默认 512 MB、最大 16 GB，改完新任务生效。自动加速又认了 uv、bun、deno、poetry、composer、dotnet、bazel、sbt；受限 root chroot 还多禁了几类高风险系统调用。默认值都没改，老用户升级不用改配置。
 
 > **v3.17.2 更新：** 修复一个会让 DSH Go 起不来的问题：DSH Go 新建 profile 时，配置文件默认有一行 `[]`，模块以前直接往后面加提示词，把文件写坏了。现在会先去掉这行再写，已经被旧版本写坏的配置也会自动修好；卸载时也不会再动到 DSH 后加进同一列表的其他插件行。
-
-> **v3.17.1 更新：** 提示词里不再重复写“默认 300 秒超时”，超时统一在 WebUI 设置，每轮少带一点内容；WebUI 的超时帮助也说明清楚了，只影响 `dsh-root` / `dsh-apply`，chroot 任务默认 3600 秒不受影响。
 
 ## 它能帮你做什么
 
@@ -29,7 +29,7 @@
 
 ## 为什么值得装
 
-- **真 root，权限还收着**：看系统、装 APK、改系统文件不用绕弯；`apt` / `dpkg` 这类装包任务只拿安装需要的能力，跑在私有环境里，结束后自动恢复文件归属和安全上下文。chroot 由模块自带的受信任 helper 先 chroot 再降权，降权前不再执行 rootfs 里的 `setpriv` 或 `env`；受限 root 还会禁掉 ptrace 等进程操作。
+- **真 root，权限还收着**：看系统、装 APK、改系统文件不用绕弯；`apt` / `dpkg` 这类装包任务只拿安装需要的能力，跑在私有环境里，结束后自动恢复文件归属和安全上下文。chroot 由模块自带的受信任 helper 先 chroot 再降权，降权前不再执行 rootfs 里的 `setpriv` 或 `env`；受限 root 还会用 seccomp 禁掉 ptrace、bpf、io_uring 等进程和内核操作。
 - **排队、限时、能取消**：只有一个后台执行器，root、文件事务和加速任务一次只跑一个，不会一边改一边抢；超时会清理整个进程组，正在跑的任务可以在 WebUI 里取消；手机重启后没执行的标「未执行」、跑一半的标「状态未知」，绝不会偷偷重跑。
 - **改文件有退路**：`dsh-apply` 改前先备份，写入前核对权限、属主和安全标签，替换后再验一遍；不满意可以按事务号回滚。只读分区可以只做「暂存」，等下次开机生效；如果开不了机，下次会自动停用整批改动。后台被杀后重启会按内容哈希自动对账没写完的事务，正在跑事务时 WebUI 会阻止直接重启后台。
 - **重活自动加速**：装包、编译、跑测试自动走 chroot 快车道；普通命令、交互终端、管道输入继续留在 proot。两边共用同一套 Ubuntu 目录，加速不可用时会退回 proot，不影响正常使用。App 进程晚于 worker 启动也会补齐附加组，chroot 里能正常访问 `/sdcard`。
@@ -41,7 +41,7 @@
 
 ## 安装
 
-1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.17.2.zip`
+1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.18.0.zip`
 2. 在 KernelSU / SukiSU 里刷入
 3. 重启手机
 4. 启动或重启 DSH Go
@@ -53,7 +53,7 @@
 - 已安装 DSH Go，且至少初始化了一个 profile；如果刷模块时还没初始化，等 DSH Go 启动后再重启一次
 - 模块会自动探测受信任 DSH Go 包的应用目录、rootfs 和 busybox。改过包名的版本、有多个 DSH Go 目录或自定义路径时，用 `config/app-package`、`config/app-data-dir`、`config/rootfs-dir`、`config/busybox` 指定
 
-装好后通常不用重启：worker 会把提示词插件写进所有 profile，DSH 的热加载会接上。如果新对话里还没有 root 提示词，再重启一次 DSH Go 引擎（或重启手机）即可。
+重启手机后，通常不用再重启 DSH Go 引擎：worker 会把提示词插件写进所有 profile，DSH 的热加载会接上。如果新对话里还没有 root 提示词，再重启一次 DSH Go 引擎即可。
 
 ## 平时怎么用
 
@@ -114,7 +114,7 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 - 队列在 app 私有目录的 `.dsh-root.v3/` 下，`queue/` 和 `queue-chroot/` 只表示优先级；worker 用 `inotifyd` + FIFO 事件唤醒，空闲时不做高频轮询。
 - 文件事务由 `bin/dsh-txn` 执行：先备份原文件并记录哈希、权限、属主、SELinux 上下文和 xattr，写临时文件后再原子替换；回滚前会确认目标还是本次事务写入的内容，别人改过就拒绝覆盖。worker 启动会把停在 `prepared` 的事务按目标哈希对账（已写入就补记已提交、未写入就记未执行、其他情况保留备份并记冲突），WebUI 在事务运行时会阻止重启后台。
 - 只读分区走 Overlay 暂存：`dsh-apply stage` 把文件放进状态目录的 `overlay/files/` 并写入 `manifest`；`post-fs-data.sh` 开机挂载前先写 `pending`，`boot-confirm.sh` 等待 `sys.boot_completed=1`，超过 600 秒没确认或中途重启，下次会自动停用整批。
-- chroot 任务由 `chroot-run.sh` 在私有 mount namespace 里执行，再由模块自带的 `bin/dsh-chroot-helper` 进入 rootfs 并降权：app 模式降为 App UID 并保留附加组，能拿到 App 的 SELinux 域时切到 App 域（切不了会自动退回，退出后仍补文件上下文）；root 模式只保留 chown/dac_override/fowner/fsetid/setgid/setuid 等装包需要的能力，用 seccomp 禁止 ptrace 等操作，不挂宿主 `/proc`、`/sys`、`/sdcard`；root 模式退出后恢复文件属主和 SELinux 上下文。降权前不再执行 rootfs 里的 setpriv/env/readlink。
+- chroot 任务由 `chroot-run.sh` 在私有 mount namespace 里执行，再由模块自带的 `bin/dsh-chroot-helper` 进入 rootfs 并降权：app 模式降为 App UID 并保留附加组，能拿到 App 的 SELinux 域时切到 App 域（切不了会自动退回，退出后仍补文件上下文）；root 模式只保留 chown/dac_override/fowner/fsetid/setgid/setuid 等装包需要的能力，用 seccomp 禁止 ptrace、userfaultfd、bpf、perf_event_open、keyctl、io_uring、open_by_handle_at、unshare、setns 等操作，不挂宿主 `/proc`、`/sys`、`/sdcard`；root 模式退出后恢复文件属主和 SELinux 上下文。降权前不再执行 rootfs 里的 setpriv/env/readlink。
 - 自动加速策略只有一张表：`client/accel-policy`。shim、`dsh-run`、安装器都读它；不在表里或交互式、带管道输入的命令留在 proot。
 
 ### 路径、配置与环境变量
@@ -144,9 +144,11 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 | `txn-keep` / `done-keep` / `done-max-mb` | 事务备份条数、任务记录条数和占用上限 |
 | `audit-max-kb` / `audit-rotations` / `audit-full-cmd` / `audit-chain` | 审计日志大小、轮转、完整命令和防篡改链 |
 | `worker-log-kb` / `error-log` | worker 日志上限、异常日志开关 |
+| `file-limit-kb` | root / chroot 任务单文件写入上限（KiB），默认 524288（512 MiB），范围 1024-16777216 |
+| `chroot-timeout` | WebUI 的 chroot 超时（秒，1-86400），默认 3600；worker 会镜像到通道目录的同名文件 |
 | `chroot-root-allow` | 可选的 root-chroot 命令前缀白名单；启用后单条脚本最长 4096 字节，且 root 任务不加载提交的环境变量 |
 
-环境变量：`DSH_ROOT_TIMEOUT`（根命令超时，默认 300 秒，排队不算）、`DSH_CHROOT_TIMEOUT`（chroot 超时，默认 3600 秒）、`DSH_ACCEL_DISABLE=1`（单次留在 proot）、`DSH_ROOT_STATEDIR`、`DSH_ROOT_CHANNEL_NAME`、以及下面几个路径覆盖变量：
+环境变量：`DSH_ROOT_TIMEOUT`（root 命令单次超时覆盖，默认取 WebUI 设置的 300 秒，排队不算）、`DSH_CHROOT_TIMEOUT`（chroot 单次超时覆盖，默认取 WebUI 设置的 3600 秒）、`DSH_JOB_DETACH=1`（后台提交）、`DSH_ACCEL_DISABLE=1`（单次留在 proot）、`DSH_ROOT_STATEDIR`、`DSH_ROOT_CHANNEL_NAME`、以及下面几个路径覆盖变量：
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
@@ -157,19 +159,22 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 | `DSH_ROOT_MAX_OUTPUT_BYTES` | `8388608` | 每个输出流上限（8 MiB） |
 | `DSH_ROOT_SCRIPT_MAX_BYTES` | `1048576` | root/chroot 脚本上限（1 MiB） |
 | `DSH_ROOT_PAYLOAD_MAX_BYTES` | `134217728` | 文件事务 payload 上限（128 MiB） |
+| `DSH_ROOT_FILE_LIMIT_KB` | `524288` | root/chroot 任务单文件写入上限（KiB）；`config/file-limit-kb` 优先 |
 
 ### 命令与退出码
 
 | 命令 | 用途 |
 | --- | --- |
-| `dsh-root '命令'` | 执行 Android root 命令；`--status JOB` 查任务结果 |
-| `dsh-apply replace/delete/stage/unstage/rollback` | 改文件、暂存只读分区、回滚事务 |
+| `dsh-root [--detach] '命令'` | 执行 Android root 命令；`--status JOB` 查任务结果 |
+| `dsh-apply [--detach] replace/delete/stage/unstage/rollback` | 改文件、暂存只读分区、回滚事务 |
 | `dsh-run '命令'` | 自动在 proot / chroot 之间选路；`--root` 强制走受限 root 的 chroot，不能和 `--proot` 同用 |
-| `dsh-chroot [--root] '命令'` | 手动走 chroot；默认 App UID，`--root` 用受限 root |
+| `dsh-chroot [--root] [--detach] '命令'` | 手动走 chroot；默认 App UID，`--root` 用受限 root |
+
+长任务（下载、装包、编译）可以在 `dsh-root` / `dsh-chroot` / `dsh-apply` 前加 `--detach`，或设置 `DSH_JOB_DETACH=1`：提交后立即输出 `job=<id>` 并返回 0，之后用 `dsh-root --status <id>` 查询。worker 仍然一次只跑一个任务，长任务运行期间其他任务会排队；超时仍按对应超时设置执行。
 
 | 退出码 | 含义 |
 | --- | --- |
-| `0` | 成功 |
+| `0` | 成功；`--detach` 时表示任务已提交 |
 | 其他 | 命令自己的返回码 |
 | `124` | 超时，进程组已清理 |
 | `125` | 输出超过上限、worker 重启时任务正在跑（状态未知），或客户端等待超时（可用 job 号继续查） |
@@ -197,7 +202,8 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 
 ### 测试与开发
 
-- 本地有 20 组 Node 测试，覆盖持久 WebUI shell、日志渲染、审计/哈希链、加速策略、队列、事务对账和删除竞态、卸载归属、chroot 安全边界、晚起 App 附加组和 App 上下文匹配、启动保护、伪硬链接缓存、worker 单元和恢复校验、路径兼容、提示词热加载和版本一致性等。
+- 本地 Node 测试用 `bash tests/run-all.sh` 一次跑完，覆盖持久 WebUI shell、日志渲染、审计/哈希链、加速策略、队列、事务对账和删除竞态、卸载归属、chroot 安全边界、晚起 App 附加组和 App 上下文匹配、启动保护、伪硬链接缓存、worker 单元和恢复校验、路径兼容、提示词热加载和版本一致性等。
+- 发布打包用 `python3 scripts/package-release.py`（默认要求工作树干净），按 Git 跟踪的文件生成清单、固定权限并输出文件数和 `.sha256`。
 - 真机脚本 `tests/device-live-check.sh` 覆盖 30 多项端到端检查：单 worker、超时、取消、stdout/stderr、chroot/proot、附加组和 `/sdcard`、`dsh-run --root`、ptrace 边界、输入限制、审计链、白名单、文件事务对账、路径别名、通道自愈、安全自检、cgroup 和重启恢复。
 - 发布包附带 `DEVELOPMENT.md` 和 `tests/`，方便自行复验。
 - 更完整的约束、真机验收清单、发布步骤和安全模型见 [DEVELOPMENT.md](DEVELOPMENT.md)。

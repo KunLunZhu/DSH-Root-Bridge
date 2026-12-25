@@ -578,6 +578,7 @@ run_job() {
   log_msg "start job=$id kind=$kind remaining=${remaining}s"
   job_start=$now
   printf '%s\n' "$now" > "$jobdir/started"
+  job_file_limit_kb=$(load_job_file_limit_kb)
 
   (
     # Lock descriptors are owned by the flock parents. Do not let a job shell
@@ -586,7 +587,7 @@ run_job() {
     { exec 3>&-; } 2>/dev/null
     { exec 4>&-; } 2>/dev/null
     # ulimit -f counts 512-byte blocks in mksh; *_KB is in KiB.
-    ulimit -f "$((JOB_FILE_LIMIT_KB * 2))" 2>/dev/null
+    ulimit -f "$((job_file_limit_kb * 2))" 2>/dev/null
     if [ "$kind" = "txn" ]; then
       exec /system/bin/setsid /system/bin/sh "$TXN_BIN" "$jobdir"
     elif [ "$kind" = "chroot" ]; then

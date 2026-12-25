@@ -14,6 +14,15 @@ if [ ! -d "$dsh_channel" ] || ! dsh_ready; then
   exit 126
 fi
 
+detach=$(dsh_detach_default) || {
+  echo "dsh-root: DSH_JOB_DETACH must be 0 or 1" >&2
+  exit 2
+}
+if [ "$#" -ge 1 ] && [ "$1" = "--detach" ]; then
+  detach=1
+  shift
+fi
+
 if [ "$#" -ge 1 ] && [ "$1" = "--status" ]; then
   [ "$#" -eq 2 ] || { echo "usage: dsh-root --status JOB_ID" >&2; exit 2; }
   id=$2
@@ -62,6 +71,12 @@ dsh_submit_job "$job" "$id" root || {
   echo "dsh-root: failed to submit job" >&2
   exit 126
 }
+
+if [ "$detach" = 1 ]; then
+  printf 'job=%s\n' "$id"
+  printf 'dsh-root: 已后台提交（job=%s）；用 dsh-root --status %s 查询，不要重复提交\n' "$id" "$id" >&2
+  exit 0
+fi
 
 if ! dsh_wait_done "$id" $((timeout + 30)); then
   if [ -d "$dsh_queue_root/$id" ]; then

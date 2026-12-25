@@ -214,6 +214,31 @@ async function main() {
       assert.match(out, /^saved=600$/m);
     });
 
+    await check('save chroot timeout valid and invalid paths', async () => {
+      const fn = evalCommandFunction('buildSaveChrootTimeoutCmd');
+      let out = await runExpect(shell, 'save chroot timeout valid', fn('7200'), 0);
+      assert.match(out, /^saved=7200$/m);
+      assert.equal(fs.readFileSync(path.join(chan, 'chroot-timeout'), 'utf8'), '7200\n');
+      assert.equal(fs.readFileSync(path.join(state, 'config', 'chroot-timeout'), 'utf8'), '7200\n');
+      await runExpect(shell, 'save chroot timeout too low', fn('0'), 2);
+      await runExpect(shell, 'save chroot timeout too high', fn('86401'), 2);
+      await runExpect(shell, 'save chroot timeout invalid', fn('abc'), 2);
+      out = await runExpect(shell, 'save chroot timeout restore', fn('3600'), 0);
+      assert.match(out, /^saved=3600$/m);
+    });
+
+    await check('save single file limit valid and invalid paths', async () => {
+      const fn = evalCommandFunction('buildSaveFileLimitCmd');
+      let out = await runExpect(shell, 'save file limit valid', fn('1048576'), 0);
+      assert.match(out, /^saved=1048576$/m);
+      assert.equal(fs.readFileSync(path.join(state, 'config', 'file-limit-kb'), 'utf8'), '1048576\n');
+      await runExpect(shell, 'save file limit too low', fn('1023'), 2);
+      await runExpect(shell, 'save file limit too high', fn('16777217'), 2);
+      await runExpect(shell, 'save file limit invalid', fn('abc'), 2);
+      out = await runExpect(shell, 'save file limit restore', fn('524288'), 0);
+      assert.match(out, /^saved=524288$/m);
+    });
+
     await check('save transaction keep count', async () => {
       const fn = evalCommandFunction('buildSaveKeepCmd');
       let out = await runExpect(shell, 'save keep valid', fn('20'), 0);
@@ -479,6 +504,18 @@ async function main() {
       assert.match(out, /^audit_full=0$/m);
       assert.match(out, /^audit_files=0$/m);
       assert.match(out, /^worker_log_kb=1024$/m);
+      assert.match(out, /^chroot_timeout=3600$/m);
+      assert.match(out, /^file_limit_kb=524288$/m);
+
+      fs.writeFileSync(path.join(chan, 'chroot-timeout'), '7200\n');
+      fs.writeFileSync(path.join(state, 'config', 'chroot-timeout'), '7200\n');
+      fs.writeFileSync(path.join(state, 'config', 'file-limit-kb'), '1048576\n');
+      const configured = await runExpect(shell, 'status configured limits', evalTemplate('STATUS_CMD'), 0);
+      assert.match(configured, /^chroot_timeout=7200$/m);
+      assert.match(configured, /^file_limit_kb=1048576$/m);
+      fs.rmSync(path.join(chan, 'chroot-timeout'), { force: true });
+      fs.rmSync(path.join(state, 'config', 'chroot-timeout'), { force: true });
+      fs.rmSync(path.join(state, 'config', 'file-limit-kb'), { force: true });
 
       fs.writeFileSync(path.join(state, 'audit.log'), 'x'.repeat(100) + '\n');
       fs.writeFileSync(path.join(state, 'audit.log.1'), 'x'.repeat(50) + '\n');

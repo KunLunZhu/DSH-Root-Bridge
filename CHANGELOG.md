@@ -1,5 +1,43 @@
 # 更新日志
 
+## v3.18.0 — 长任务能放手跑，Chroot 超时和文件大小能自己调
+
+这一版主要解决大文件、长时间任务不好跑的问题；默认值都没改，升级后不用改配置。
+
+### ⏱️ 长任务可以后台提交
+
+- `dsh-root`、`dsh-chroot`、`dsh-apply` 可以加 `--detach`，或者设 `DSH_JOB_DETACH=1`：提交后马上返回 `job=<id>`，不用在原地等。
+- 之后用 `dsh-root --status <id>` 查结果，WebUI 状态页也能看到正在运行的任务。
+- 后台执行器仍然一次只跑一个任务；长任务运行期间其他任务照常排队，超时规则不变。
+
+### 🎛️ 两个以前写死的限制，现在能在 WebUI 里改
+
+- 新增“Chroot 超时时间”：默认 1 小时，范围 1 秒到 24 小时；只影响 chroot 任务，`dsh-root` / `dsh-apply` 仍用原来的“命令超时时间”。单次还可用 `DSH_CHROOT_TIMEOUT` 覆盖。
+- 新增“单个文件写入上限”：默认 512 MB，范围 1 MB 到 16 GB；超过上限的写入会被内核中断。改完新任务就生效，不用重启后台。
+- 两个设置都有说明和帮助，保持默认不影响原来的用法。
+
+### ⚡ 自动加速多认了一些工具
+
+- 新增 `uv`、`uvx`、`poetry`、`bun`、`bunx`、`deno`、`composer`、`dotnet`、`bazel`、`sbt`。
+- `--help`、`--version`、`dev`、`watch`、`serve` 这类用法仍留在 proot；没装这些命令的机器不受影响。
+
+### 🔒 Chroot root 模式再收紧一点
+
+- 受限 root 的 seccomp 在原来的 ptrace 等限制之外，又禁止了 `userfaultfd`、`bpf`、`perf_event_open`、`keyctl`、`io_uring_setup`、`open_by_handle_at`、`unshare`、`setns`。
+- 受信任 helper 重新编译；`apt-get`、`dpkg` 等常见装包操作仍正常。
+
+### 📝 其他
+
+- 提示词补了 `--detach` 用法，并修正安装说明：重启手机后通常不用再重启 DSH Go 引擎。
+- 开发/测试：本地回归统一用 `sh tests/run-all.sh`，新增打包脚本 `scripts/package-release.py`；CI 改为编译原生 helper 并跑统一入口，helper 相关测试不再静默跳过。
+
+### 验证
+
+- 23 组本地 Node 测试全过。
+- 真机 41 项 live check 全过，包括后台提交、Chroot 超时、单文件上限、seccomp、chroot root 白名单、事务对账和 worker 重启恢复。
+- 真机空闲 60 秒：7 ticks、单核约 0.116%，PASS。
+- 实际打开 SukiSU 里的模块 WebUI，确认两个新设置和帮助入口正常显示。
+
 ## v3.17.2 — 修复新 profile 让 DSH Go 起不来的问题
 
 这一版是热修，建议所有在用模块的用户升级。

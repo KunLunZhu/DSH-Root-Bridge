@@ -4,13 +4,54 @@
 // Regression test for the long-lived fake-link scan cache in fix-fake-links.sh.
 
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
 const repoRoot = path.resolve(__dirname, '..');
 const script = path.join(repoRoot, 'fix-fake-links.sh');
+
+function shellQuote(value) {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+function symlinkWorks() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-symlink-probe-'));
+  try {
+    // DSH Go's proot view rejects the tawcroot pseudo-link target specifically,
+    // so probe with the same prefix the suite uses below.
+    fs.symlinkSync('tawcroot:link:probe', path.join(dir, 'link'));
+    return true;
+  } catch (_) {
+    return false;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The DSH Go proot environment blocks symlink creation. Re-run this suite in
+// a real chroot when the bridge is available instead of silently skipping.
+if (!symlinkWorks() && process.env.DSH_TEST_CHROOT_BOOTSTRAPPED !== '1'
+    && process.env.DSH_CHROOT_ACTIVE !== '1') {
+  const probe = spawnSync('sh', ['-c', 'command -v dsh-chroot'], { encoding: 'utf8' });
+  if (probe.status === 0) {
+    console.log('note: symlinks are blocked here; rerunning through dsh-chroot');
+    const self = path.join(repoRoot, 'tests', 'fake-links-cache.test.js');
+    const envPrefix = ['DSH_TEST_CHROOT_BOOTSTRAPPED=1'];
+    if (process.env.DSH_TEST_HELPER) envPrefix.push(`DSH_TEST_HELPER=${shellQuote(process.env.DSH_TEST_HELPER)}`);
+    if (process.env.DSH_TEST_REQUIRE_HELPER) {
+      envPrefix.push(`DSH_TEST_REQUIRE_HELPER=${shellQuote(process.env.DSH_TEST_REQUIRE_HELPER)}`);
+    }
+    const command = `cd ${shellQuote(repoRoot)} && ${envPrefix.join(' ')} node ${shellQuote(self)}`;
+    const rerun = spawnSync('dsh-chroot', [command], { stdio: 'inherit' });
+    if (rerun.error) throw rerun.error;
+    process.exit(rerun.status ?? 1);
+  }
+  console.error('symlinks are not permitted here and dsh-chroot is unavailable; cannot run fake-link cache test');
+  process.exit(1);
+}
+
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-fake-links-test-'));
 const rootfs = path.join(tmpRoot, 'rootfs');
 const linkDir = path.join(tmpRoot, 'tawcroot', 'link');
@@ -34,13 +75,18 @@ fs.writeFileSync(path.join(linkDir, 'a.cnt'), '0000000001\n');
 fs.writeFileSync(keepDshfix, 'do not delete me\n');
 fs.symlinkSync('tawcroot:link:a', linkA);
 
+const helperPath = path.resolve(process.env.DSH_TEST_HELPER || path.join(repoRoot, 'bin', 'dsh-chroot-helper'));
 let helperWorks = false;
 try {
-  execFileSync(path.join(repoRoot, 'bin', 'dsh-chroot-helper'), ['--version'], { stdio: 'ignore' });
+  execFileSync(helperPath, ['--version'], { stdio: 'ignore' });
   helperWorks = true;
-} catch (_) {
-  helperWorks = false;
+} catch (err) {
+  if (process.env.DSH_TEST_REQUIRE_HELPER === '1') {
+    throw new Error(`DSH_TEST_REQUIRE_HELPER=1 but the helper cannot run: ${helperPath}\n${err.message}`);
+  }
+  console.warn(`skip - helper-dependent fake-link assertions skipped: ${helperPath} cannot run on this host`);
 }
+if (helperWorks) console.log(`helper enabled: ${helperPath}`);
 
 function runFixer(extraEnv = {}) {
   return execFileSync('sh', [script, rootfs, '0', '0', marker], {
@@ -49,6 +95,7 @@ function runFixer(extraEnv = {}) {
       ...process.env,
       DSH_FIND: 'find',
       TMPDIR: tmpRoot,
+      DSH_FIX_HELPER: helperPath,
       ...extraEnv,
     },
   });

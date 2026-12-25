@@ -40,6 +40,10 @@
   let cancelBusy = false;
   let timeoutDirty = false;
   let lastStatusTimeout = '300';
+  let chrootTimeoutDirty = false;
+  let lastStatusChrootTimeout = '3600';
+  let fileLimitDirty = false;
+  let lastStatusFileLimit = '524288';
   let keepDirty = false;
   let lastStatusKeep = '20';
   let doneKeepDirty = false;
@@ -878,6 +882,16 @@
     if (flag) flag.hidden = !timeoutDirty;
   }
 
+  function updateChrootTimeoutDirtyFlag() {
+    const flag = $('chrootTimeoutDirty');
+    if (flag) flag.hidden = !chrootTimeoutDirty;
+  }
+
+  function updateFileLimitDirtyFlag() {
+    const flag = $('fileLimitDirty');
+    if (flag) flag.hidden = !fileLimitDirty;
+  }
+
   function updateKeepDirtyFlag() {
     const flag = $('keepDirty');
     if (flag) flag.hidden = !keepDirty;
@@ -1033,6 +1047,24 @@ echo "run_elapsed=$RUN_ELAPSED"
 T=$(cat "$CHAN/timeout" 2>/dev/null)
 [ -n "$T" ] || T=300
 echo "timeout=$T"
+CT=$(cat "$STATE/config/chroot-timeout" 2>/dev/null)
+case "$CT" in
+  ''|*[!0-9]*) CT="" ;;
+esac
+if [ -z "$CT" ] || [ "$CT" -lt 1 ] || [ "$CT" -gt 86400 ]; then
+  CT=$(cat "$CHAN/chroot-timeout" 2>/dev/null)
+fi
+case "$CT" in
+  ''|*[!0-9]*) CT=3600 ;;
+esac
+[ "$CT" -ge 1 ] && [ "$CT" -le 86400 ] || CT=3600
+echo "chroot_timeout=$CT"
+FL=$(cat "$STATE/config/file-limit-kb" 2>/dev/null)
+case "$FL" in
+  ''|*[!0-9]*) FL=524288 ;;
+esac
+[ "$FL" -ge 1024 ] && [ "$FL" -le 16777216 ] || FL=524288
+echo "file_limit_kb=$FL"
 K=$(cat "$STATE/config/txn-keep" 2>/dev/null)
 case "$K" in
   ''|*[!0-9]*) K=20 ;;
@@ -1573,6 +1605,57 @@ echo "saved=$T"
 `;
   }
 
+  function buildSaveChrootTimeoutCmd(value) {
+    return `
+(
+T='${value}'
+STATE='${STATE}'
+CHAN='${CHAN}'
+case "$T" in
+  ''|*[!0-9]*) echo '无效的 Chroot 超时值' >&2; exit 2 ;;
+esac
+[ "$T" -ge 1 ] && [ "$T" -le 86400 ] || { echo 'Chroot 超时必须在 1-86400 秒之间' >&2; exit 2; }
+mkdir -p "$STATE/config" 2>/dev/null || { echo '无法创建配置目录' >&2; exit 1; }
+chmod 0700 "$STATE/config" 2>/dev/null
+TMP="$STATE/config/chroot-timeout.new.$$"
+printf '%s\\n' "$T" > "$TMP" 2>/dev/null || { echo '写入 Chroot 超时配置失败' >&2; exit 1; }
+chmod 0600 "$TMP" 2>/dev/null
+mv -f "$TMP" "$STATE/config/chroot-timeout" 2>/dev/null || { rm -f "$TMP"; echo '写入 Chroot 超时配置失败' >&2; exit 1; }
+if [ -d "$CHAN" ]; then
+  TMP2="$CHAN/.chroot-timeout.$$"
+  printf '%s\\n' "$T" > "$TMP2" 2>/dev/null || { rm -f "$TMP2"; echo '写入通道超时配置失败' >&2; exit 1; }
+  chmod 0644 "$TMP2" 2>/dev/null
+  mv -f "$TMP2" "$CHAN/chroot-timeout" 2>/dev/null || { rm -f "$TMP2"; echo '写入通道超时配置失败' >&2; exit 1; }
+fi
+echo "saved=$T"
+)
+`;
+  }
+
+  function buildSaveFileLimitCmd(value) {
+    return `
+(
+T='${value}'
+STATE='${STATE}'
+case "$T" in
+  ''|*[!0-9]*) echo '无效的单文件上限' >&2; exit 2 ;;
+esac
+[ "$T" -ge 1024 ] && [ "$T" -le 16777216 ] || { echo '单文件上限必须在 1024-16777216 KB 之间' >&2; exit 2; }
+mkdir -p "$STATE/config" 2>/dev/null || { echo '无法创建配置目录' >&2; exit 1; }
+chmod 0700 "$STATE/config" 2>/dev/null
+TMP="$STATE/config/file-limit-kb.new.$$"
+printf '%s\\n' "$T" > "$TMP" 2>/dev/null || { echo '写入配置失败' >&2; exit 1; }
+chmod 0600 "$TMP" 2>/dev/null
+mv -f "$TMP" "$STATE/config/file-limit-kb" 2>/dev/null || {
+  rm -f "$TMP"
+  echo '写入配置失败' >&2
+  exit 1
+}
+echo "saved=$T"
+)
+`;
+  }
+
   function buildSaveKeepCmd(value) {
     return `
 (
@@ -1890,6 +1973,28 @@ echo "enabled=${value}"
         timeoutDirty = false;
       }
       updateTimeoutDirtyFlag();
+    }
+    const chrootTimeout = /^\d+$/.test(data.chroot_timeout || '') ? data.chroot_timeout : '3600';
+    lastStatusChrootTimeout = chrootTimeout;
+    const chrootTimeoutInput = $('chrootTimeoutInput');
+    if (chrootTimeoutInput) {
+      if (!chrootTimeoutDirty) {
+        if (document.activeElement !== chrootTimeoutInput) chrootTimeoutInput.value = chrootTimeout;
+      } else if (chrootTimeoutInput.value.trim() === chrootTimeout) {
+        chrootTimeoutDirty = false;
+      }
+      updateChrootTimeoutDirtyFlag();
+    }
+    const fileLimit = /^\d+$/.test(data.file_limit_kb || '') ? data.file_limit_kb : '524288';
+    lastStatusFileLimit = fileLimit;
+    const fileLimitInput = $('fileLimitInput');
+    if (fileLimitInput) {
+      if (!fileLimitDirty) {
+        if (document.activeElement !== fileLimitInput) fileLimitInput.value = fileLimit;
+      } else if (fileLimitInput.value.trim() === fileLimit) {
+        fileLimitDirty = false;
+      }
+      updateFileLimitDirtyFlag();
     }
     const keep = /^\d+$/.test(data.keep || '') ? data.keep : '20';
     lastStatusKeep = keep;
@@ -2698,7 +2803,10 @@ echo "enabled=${value}"
         lines.push('正在运行: ' + runningJobLabel(data.run_kind, data.run_mode) +
           ' · job=' + data.run_job + ' · 已运行 ' + (data.run_elapsed || '0') + ' 秒');
       }
-      lines.push('默认超时: ' + (data.timeout || '?') + ' 秒 · 异常日志记录: ' + (data.errlog === '1' ? '开启' : '关闭'));
+      lines.push('默认超时: ' + (data.timeout || '?') + ' 秒 · Chroot 超时: ' +
+        (data.chroot_timeout || '3600') + ' 秒 · 单文件上限: ' +
+        (data.file_limit_kb || '524288') + ' KB · 异常日志记录: ' +
+        (data.errlog === '1' ? '开启' : '关闭'));
       if (data.accel === '0') {
         lines.push('Chroot（app）: 已关闭 · Chroot（root）: 已关闭');
       } else {
@@ -2813,6 +2921,68 @@ echo "enabled=${value}"
       timeoutDirty = false;
       updateTimeoutDirtyFlag();
       toast('已保存默认超时：' + value + ' 秒');
+      await refreshStatus(false);
+    } catch (err) {
+      toast('保存失败：' + describeError(err));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label || '保存';
+    }
+  }
+
+  async function saveChrootTimeout() {
+    const btn = $('btnSaveChrootTimeout');
+    if (btn.disabled) return;
+    const raw = $('chrootTimeoutInput').value.trim();
+    if (!/^\d+$/.test(raw)) {
+      toast('请输入整数秒数');
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 1 || value > 86400) {
+      toast('Chroot 超时范围是 1-86400 秒');
+      return;
+    }
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const r = await ksuExec(buildSaveChrootTimeoutCmd(String(value)));
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      chrootTimeoutDirty = false;
+      updateChrootTimeoutDirtyFlag();
+      toast('已保存 Chroot 超时：' + value + ' 秒');
+      await refreshStatus(false);
+    } catch (err) {
+      toast('保存失败：' + describeError(err));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label || '保存';
+    }
+  }
+
+  async function saveFileLimit() {
+    const btn = $('btnSaveFileLimit');
+    if (btn.disabled) return;
+    const raw = $('fileLimitInput').value.trim();
+    if (!/^\d+$/.test(raw)) {
+      toast('请输入整数 KB 数');
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 1024 || value > 16777216) {
+      toast('单文件上限范围是 1024-16777216 KB');
+      return;
+    }
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const r = await ksuExec(buildSaveFileLimitCmd(String(value)));
+      if (r.errno !== 0) throw new Error((r.stderr || '').trim() || ('exit ' + r.errno));
+      fileLimitDirty = false;
+      updateFileLimitDirtyFlag();
+      toast('已保存单文件上限：' + formatBytes(value * 1024) + '（新任务生效）');
       await refreshStatus(false);
     } catch (err) {
       toast('保存失败：' + describeError(err));
@@ -3507,6 +3677,56 @@ echo "enabled=${value}"
       });
     });
 
+    $('chrootTimeoutInput').addEventListener('input', () => {
+      chrootTimeoutDirty = true;
+      updateChrootTimeoutDirtyFlag();
+    });
+    $('chrootTimeoutInput').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        saveChrootTimeout();
+      } else if (ev.key === 'Escape') {
+        $('chrootTimeoutInput').value = lastStatusChrootTimeout;
+        chrootTimeoutDirty = false;
+        updateChrootTimeoutDirtyFlag();
+        $('chrootTimeoutInput').blur();
+      }
+    });
+    document.querySelectorAll('.chip[data-chroot-timeout]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const input = $('chrootTimeoutInput');
+        input.value = btn.dataset.chrootTimeout;
+        chrootTimeoutDirty = true;
+        updateChrootTimeoutDirtyFlag();
+        input.focus();
+      });
+    });
+
+    $('fileLimitInput').addEventListener('input', () => {
+      fileLimitDirty = true;
+      updateFileLimitDirtyFlag();
+    });
+    $('fileLimitInput').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        saveFileLimit();
+      } else if (ev.key === 'Escape') {
+        $('fileLimitInput').value = lastStatusFileLimit;
+        fileLimitDirty = false;
+        updateFileLimitDirtyFlag();
+        $('fileLimitInput').blur();
+      }
+    });
+    document.querySelectorAll('.chip[data-file-limit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const input = $('fileLimitInput');
+        input.value = btn.dataset.fileLimit;
+        fileLimitDirty = true;
+        updateFileLimitDirtyFlag();
+        input.focus();
+      });
+    });
+
     $('keepInput').addEventListener('input', () => {
       keepDirty = true;
       updateKeepDirtyFlag();
@@ -3665,6 +3885,8 @@ echo "enabled=${value}"
     $('btnCopyTestResult').addEventListener('click', copyTestResult);
     $('btnCopyDiag').addEventListener('click', copyDiagnostics);
     $('btnSaveTimeout').addEventListener('click', saveTimeout);
+    $('btnSaveChrootTimeout').addEventListener('click', saveChrootTimeout);
+    $('btnSaveFileLimit').addEventListener('click', saveFileLimit);
     $('btnSaveKeep').addEventListener('click', saveKeep);
     $('btnSaveDoneKeep').addEventListener('click', saveDoneKeep);
     $('btnSaveDoneMax').addEventListener('click', saveDoneMax);

@@ -42,3 +42,16 @@ zip|0|any|-|listmode
 rsync|0|any|-|daemon,listmode
 yarn|0|subcommand|install add remove upgrade up dedupe rebuild pack publish test run run-script build|serverish
 yarnpkg|0|subcommand|install add remove upgrade up dedupe rebuild pack publish test run run-script build|serverish
+# Additional package managers and heavy toolchains. Missing commands are
+# skipped by accel-install.sh; help/version, interactive use and server-like
+# invocations stay in proot.
+uv|0|subcommand|sync lock run build publish venv init add remove pip tool python cache export|serverish
+uvx|0|any|-|serverish
+poetry|0|subcommand|install update add remove lock build publish run export sync|serverish
+bun|0|subcommand|install i add remove rm update upgrade run test t build x|serverish
+bunx|0|any|-|serverish
+deno|0|subcommand|install add remove run test bench bundle compile cache check task doc publish upgrade init|serverish
+composer|0|subcommand|install update require remove dump-autoload run-script exec|serverish
+dotnet|0|subcommand|build restore test pack publish clean|serverish
+bazel|0|subcommand|build test coverage run fetch sync clean query cquery aquery|serverish
+sbt|0|any|-|serverish

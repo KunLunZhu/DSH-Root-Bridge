@@ -49,6 +49,29 @@ dsh_timeout_default() {
   printf '%s\n' "$dsh_td"
 }
 
+dsh_chroot_timeout_default() {
+  dsh_ctd=${DSH_CHROOT_TIMEOUT:-}
+  if [ -z "$dsh_ctd" ] && [ -r "$dsh_channel/chroot-timeout" ]; then
+    dsh_ctd=$(cat "$dsh_channel/chroot-timeout" 2>/dev/null)
+    case "$dsh_ctd" in
+      ''|*[!0-9]*) dsh_ctd= ;;
+      *) [ "$dsh_ctd" -ge 1 ] && [ "$dsh_ctd" -le 86400 ] || dsh_ctd= ;;
+    esac
+  fi
+  if [ -z "$dsh_ctd" ]; then
+    dsh_ctd=${DSH_ROOT_TIMEOUT:-3600}
+  fi
+  printf '%s\n' "$dsh_ctd"
+}
+
+dsh_detach_default() {
+  case "${DSH_JOB_DETACH:-0}" in
+    0) printf '0\n' ;;
+    1) printf '1\n' ;;
+    *) return 2 ;;
+  esac
+}
+
 dsh_new_id() {
   dsh_new_ts=$(date +%s%N 2>/dev/null) || dsh_new_ts=$(date +%s)
   printf '%s-%s\n' "$dsh_new_ts" "$$"
