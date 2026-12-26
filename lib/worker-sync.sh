@@ -81,7 +81,7 @@ install_prompt_plugin() {
   chown "$APP_UID:$APP_UID" "$ppp_dir" 2>/dev/null
   chcon_rootfs_paths "$ppp_dir"
   if [ "$ppp_force" = "1" ] || [ ! -f "$ppp_file" ] || \
-     ! grep -F -q 'dsh-root-bridge:v3.18.0:prompt' "$ppp_file" 2>/dev/null; then
+     ! grep -F -q 'dsh-root-bridge:v3.18.1:prompt' "$ppp_file" 2>/dev/null; then
     cp "$ppp_src" "$ppp_file.new.$$" 2>/dev/null &&
       chmod 0644 "$ppp_file.new.$$" &&
       chown "$APP_UID:$APP_UID" "$ppp_file.new.$$" 2>/dev/null &&
@@ -351,19 +351,31 @@ detect_app_groups() {
   [ -x "$BB" ] || return 0
   [ -n "$APP_UID" ] || return 0
   dsh_proc_root=${DSH_PROC_ROOT:-/proc}
+  # Pick the lowest numeric PID among App processes. The App main process is
+  # the oldest App-UID process; a transient proot/client command can have the
+  # same UID/groups but exit immediately, leaving APP_PID stale and forcing
+  # every app chroot job through the slower ownership/context fallback.
   dsh_groups_out=$("$BB" awk -v uid="$APP_UID" '
     /^Uid:/ { mine = ($2 == uid) }
     mine && /^Groups:/ {
       s = ""
       for (i = 2; i <= NF; i++) s = s (i > 2 ? "," : "") $i
-      if (s != "") { print FILENAME ";" s; exit }
+      if (s != "") {
+        f = FILENAME
+        sub(/\/status$/, "", f)
+        sub(/^.*\//, "", f)
+        if (best_pid == "" || f + 0 < best_pid + 0) {
+          best_pid = f
+          best_groups = s
+        }
+      }
+      mine = 0
     }
-  ' "$dsh_proc_root"/[0-9]*/status 2>/dev/null | head -n 1)
+    END { if (best_pid != "") print best_pid ";" best_groups }
+  ' "$dsh_proc_root"/[0-9]*/status 2>/dev/null)
   case "$dsh_groups_out" in
     *";"*)
       APP_PID=${dsh_groups_out%%;*}
-      APP_PID=${APP_PID%/*}
-      APP_PID=${APP_PID##*/}
       APP_GROUPS=${dsh_groups_out#*;}
       ;;
   esac
@@ -807,6 +819,7 @@ run_worker_maintenance() {
   confirm_overlay_boot
   rotate_worker_log
   : > "$WORKER_MAINT_MARK" 2>/dev/null
+  retry_chroot_owner_cleanup
 
   if [ -z "$APP_GROUPS" ] || \
      [ "$SECONDS" -ge "${APP_GROUPS_NEXT_CHECK:-0}" ]; then

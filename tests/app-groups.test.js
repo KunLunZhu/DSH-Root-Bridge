@@ -81,6 +81,16 @@ try {
     `rm -rf ${JSON.stringify(procRoot)}/*`,
     'refresh_app_groups',
     'echo "kept_groups=${APP_GROUPS}"',
+    // Multiple App processes: the lowest numeric PID is preferred so a
+    // short-lived proot/client command cannot become APP_PID.
+    'echo "phase=multi"',
+    `rm -rf ${JSON.stringify(procRoot)}/*`,
+    `mkdir -p ${JSON.stringify(path.join(procRoot, '900'))} ${JSON.stringify(path.join(procRoot, '10000'))}`,
+    `printf 'Uid:\\t10333\\t10333\\t10333\\t10333\\nGroups:\\t1079 3003\\n' > ${JSON.stringify(path.join(procRoot, '900', 'status'))}`,
+    `printf 'Uid:\\t10333\\t10333\\t10333\\t10333\\nGroups:\\t1079 9997\\n' > ${JSON.stringify(path.join(procRoot, '10000', 'status'))}`,
+    'refresh_app_groups',
+    'echo "multi_pid=${APP_PID}"',
+    'echo "multi_groups=${APP_GROUPS}"',
     // App SELinux context: only usable when the categories match the rootfs.
     'ROOTFS_CONTEXT="u:object_r:app_data_file:s0:c77,c257,c512,c768"',
     'APP_PID=5151',
@@ -107,6 +117,8 @@ try {
   assert.match(out, /^changed_groups=1079,9997,20333$/m);
   assert.match(out, /^marker_after_change=gone$/m);
   assert.match(out, /^kept_groups=1079,9997,20333$/m);
+  assert.match(out, /^multi_pid=900$/m);
+  assert.match(out, /^multi_groups=1079,3003$/m);
   assert.match(out, /^ctx_app=u:r:untrusted_app_27:s0:c77,c257,c512,c768$/m);
   assert.match(out, /^ctx_ksu=none$/m);
   assert.match(out, /^ctx_mismatch=none$/m);

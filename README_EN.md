@@ -9,7 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
 
-Author: KunLunZhu (渣男) · Current version: v3.18.0
+Author: KunLunZhu (渣男) · Current version: v3.18.1
+
+> **v3.18.1 update:** fixes a problem that could stop DSH Go from reaching model services. After installing a large package set in root Chroot, the post-job ownership restore could fail when there were too many files, leaving `/etc/resolv.conf` owned by root so DSH Go could not read it. The restore now runs in batches; failures are logged and retried automatically; and key files such as `resolv.conf` and `hosts` are restored first, so a failed full restore no longer breaks networking immediately. Chroot teardown and app-mode jobs are also a bit faster, and each Chroot job now records phase timings. Defaults are unchanged.
 
 > **v3.18.0 update:** long jobs can now be submitted in the background: add `--detach` to `dsh-root` / `dsh-chroot` / `dsh-apply` and get a job number immediately, then check it with `dsh-root --status`. The WebUI has two new settings: a chroot timeout (default 1 hour, up to 24 hours) and a per-file write limit (default 512 MB, up to 16 GB), applied to new jobs. Auto-acceleration adds uv, bun, deno, poetry, composer, dotnet, bazel, and sbt; restricted-root chroot blocks a few more high-risk syscalls. Defaults are unchanged, so upgrading needs no configuration changes.
 
@@ -34,14 +36,14 @@ In one sentence: it gives the agent a **root operator that queues work, keeps a 
 - **A way back for edits**: `dsh-apply` backs up before changing, checks permissions, owner, and security label before writing, verifies after replacing, and supports rollback by transaction ID. Read-only files can be staged for the next boot; if boot fails, the next boot disables the whole staged batch. After a worker crash, startup reconciles unfinished transactions by target hash; the WebUI blocks restart while a transaction is running.
 - **Heavy work gets a fast lane**: package installs, builds, and tests automatically use chroot; ordinary commands, interactive terminals, and piped input stay on proot. Both share the same Ubuntu tree, and if chroot is unavailable the command falls back to proot without breaking normal use. Supplementary groups are rediscovered if the App starts after the worker, so `/sdcard` works in chroot.
 - **Visible errors and history**: error output written by a command is now shown and recorded in the error log. Every root, chroot, and file-transaction job leaves an audit summary; logs can be filtered, searched, and copied, and an optional hash chain is available. Verification now catches missing chain fields, a missing anchor, and truncated chain starts.
-- **Quiet background that recovers**: an idle worker sleeps on events instead of polling; on this phone, 60 idle seconds used about 2 CPU ticks (about 0.03% of one core). While a job runs, the monitor uses shell built-ins for waiting/timing and one `stat` per 100ms for both stdout/stderr caps instead of forking `sleep`/`date` every tick. A missing state directory or channel subdirectory is rebuilt, and logs, backups, and job records have retention limits.
+- **Quiet background that recovers**: an idle worker sleeps on events instead of polling; on this phone, 60 idle seconds used about 5 CPU ticks (about 0.08% of one core). While a job runs, the monitor uses shell built-ins for waiting/timing and one `stat` per 100ms for both stdout/stderr caps instead of forking `sleep`/`date` every tick. A missing state directory or channel subdirectory is rebuilt, and logs, backups, and job records have retention limits.
 - **Finds its way in a new environment**: auto-detection only trusts known DSH Go package names, so another app cannot impersonate DSH Go by faking directories. The app data directory, Ubuntu rootfs, and busybox are auto-detected and can be configured under `config/`. The prompt is installed in every DSH profile, including profiles created later.
 - **A plain-language web console**: Status, Settings, Logs, Maintenance, and About pages, with a small question-mark help button for each status and setting. Test the root bridge, restart the service, copy diagnostics, undo a staged file, or roll back a change without learning jargon.
 - **Local first, nothing sneaky**: module scripts do not access the network and never self-upgrade. Updates are only suggested in the UI and are applied by you in SukiSU.
 
 ## Installation
 
-1. Download `DSH-Root-Bridge-v3.18.0.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
+1. Download `DSH-Root-Bridge-v3.18.1.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
 2. Flash it in KernelSU / SukiSU
 3. Reboot the phone
 4. Start or restart DSH Go
@@ -202,7 +204,7 @@ The plugin reads `prompt.txt` each time it assembles the system prompt, so chang
 
 ### Tests and development
 
-- Run all local Node test suites with `bash tests/run-all.sh`; they cover the persistent WebUI shell, log rendering, audit and hash chain, acceleration policy, queues, transaction reconciliation and delete races, uninstall ownership, the chroot security boundary, late-starting App groups and App-context matching, boot guard, fake-link cache, worker units and recovery validation, path compatibility, prompt hot reload, and version consistency.
+- Run all local Node test suites with `sh tests/run-all.sh`; they cover the persistent WebUI shell, log rendering, audit and hash chain, acceleration policy, queues, transaction reconciliation and delete races, uninstall ownership, the chroot security boundary, late-starting App groups and App-context matching, large Chroot cleanup and retry, boot guard, fake-link cache, worker units and recovery validation, path compatibility, prompt hot reload, and version consistency.
 - Release packages are built with `python3 scripts/package-release.py` (a clean working tree is required by default), which derives the file list from Git, fixes permissions, and prints the file count and `.sha256`.
 - The on-device script `tests/device-live-check.sh` covers 30-plus end-to-end checks: single worker, timeout, cancel, stdout/stderr, chroot/proot, supplementary groups and `/sdcard`, `dsh-run --root`, ptrace boundaries, input limits, audit chain, allowlist, transaction reconciliation, path aliases, channel self-heal, security self-check, cgroup, and restart recovery.
 - The release zip includes `DEVELOPMENT.md` and `tests/` for local verification.

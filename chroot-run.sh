@@ -18,6 +18,10 @@ STATEDIR=${DSH_ROOT_STATEDIR:-/data/adb/dsh-ksu-bridge}
 if [ -r "$CR_MODDIR/lib/paths.sh" ]; then
   . "$CR_MODDIR/lib/paths.sh"
 fi
+if ! command -v dsh_timing_add >/dev/null 2>&1; then
+  dsh_timing_add() { return 0; }
+  dsh_elapsed_ms() { printf '0'; return 0; }
+fi
 BB=""
 if command -v dsh_busybox_path >/dev/null 2>&1; then
   BB=$(dsh_busybox_path 2>/dev/null) || BB=""
@@ -265,12 +269,19 @@ run_job_inner() {
     esac
   fi
 
+  if [ -n "${DSH_CHROOT_LAUNCH_T:-}" ]; then
+    dsh_timing_add "$job_dir" startup "$(dsh_elapsed_ms "$DSH_CHROOT_LAUNCH_T")"
+    unset DSH_CHROOT_LAUNCH_T
+  fi
+  mount_t0=${EPOCHREALTIME:-}
   if [ "$mode" = root ]; then
     mount_root_world "$job_root" || return 1
   else
     mount_app_world "$job_root" || return 1
   fi
+  dsh_timing_add "$job_dir" mount "$(dsh_elapsed_ms "$mount_t0")"
 
+  stage_t0=${EPOCHREALTIME:-}
   tmp_dir="$job_root/tmp"
   mkdir -p "$tmp_dir" 2>/dev/null || fail "missing rootfs /tmp"
   guest_script="/tmp/.dsh-chroot-$job_id.sh"
@@ -298,6 +309,7 @@ run_job_inner() {
   # Only the staged temp files above use 0600. User commands keep the normal
   # DSH shell umask so builds do not create 0600/0700 artifacts.
   umask 022
+  dsh_timing_add "$job_dir" stage "$(dsh_elapsed_ms "$stage_t0")"
 
   trap 'rm -f "$host_script" "$host_env" 2>/dev/null' EXIT
 
@@ -314,6 +326,7 @@ export DSH_CHROOT_ACTIVE=1
 cd -- "$2" || { echo "dsh-chroot: 无法进入工作目录 $2" >&2; exit 126; }
 exec /bin/bash --noprofile --norc "$3"'
 
+  exec_t0=${EPOCHREALTIME:-}
   rc=0
   if [ "$mode" = root ]; then
     # Drop every capability except what package management needs. Without
@@ -334,6 +347,7 @@ exec /bin/bash --noprofile --norc "$3"'
         -- /bin/bash --noprofile --norc -c "$inner" bash "$guest_env" "$cwd" "$guest_script" "$job_skip_env" || rc=$?
     fi
   fi
+  dsh_timing_add "$job_dir" exec "$(dsh_elapsed_ms "$exec_t0")"
   rm -f "$host_script" "$host_env" 2>/dev/null
   exit "$rc"
 }

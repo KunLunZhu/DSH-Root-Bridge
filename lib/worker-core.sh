@@ -43,7 +43,8 @@ log_msg() {
 
 harden_state_permissions() {
   for hsp_dir in "$STATEDIR" "$STATEDIR/config" "$STATEDIR/overlay" \
-      "$STATEDIR/backups" "$STATEDIR/transactions"; do
+      "$STATEDIR/backups" "$STATEDIR/transactions" \
+      "$STATEDIR/chroot-owner-pending"; do
     [ -d "$hsp_dir" ] && chmod 0700 "$hsp_dir" 2>/dev/null
   done
   for hsp_file in "$STATEDIR"/*; do

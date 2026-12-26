@@ -9,7 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#安装)
 
-作者：渣男 · 当前版本：v3.18.0
+作者：渣男 · 当前版本：v3.18.1
+
+> **v3.18.1 更新：** 修好一个会让 DSH Go 连不上模型的问题：在 root Chroot 里装了很多包后，收尾恢复文件归属时可能因为文件太多失败，`/etc/resolv.conf` 留成 root 的，DSH Go 读不了。现在改成分批恢复；失败会进日志并自动重试；还会先恢复 `resolv.conf`、`hosts` 这些关键文件，万一全量恢复出问题也不会马上断网。顺带让 Chroot 收尾和 App 模式快了一点，每个 Chroot 任务也会记录分段耗时。默认设置没改，直接升级即可。
 
 > **v3.18.0 更新：** 长任务可以后台提交了：`dsh-root` / `dsh-chroot` / `dsh-apply` 前加 `--detach`，提交后马上返回 job 号，再用 `dsh-root --status` 查结果。WebUI 新增“Chroot 超时时间”和“单个文件写入上限”两项设置：前者默认 1 小时、最长 24 小时；后者默认 512 MB、最大 16 GB，改完新任务生效。自动加速又认了 uv、bun、deno、poetry、composer、dotnet、bazel、sbt；受限 root chroot 还多禁了几类高风险系统调用。默认值都没改，老用户升级不用改配置。
 
@@ -34,14 +36,14 @@
 - **改文件有退路**：`dsh-apply` 改前先备份，写入前核对权限、属主和安全标签，替换后再验一遍；不满意可以按事务号回滚。只读分区可以只做「暂存」，等下次开机生效；如果开不了机，下次会自动停用整批改动。后台被杀后重启会按内容哈希自动对账没写完的事务，正在跑事务时 WebUI 会阻止直接重启后台。
 - **重活自动加速**：装包、编译、跑测试自动走 chroot 快车道；普通命令、交互终端、管道输入继续留在 proot。两边共用同一套 Ubuntu 目录，加速不可用时会退回 proot，不影响正常使用。App 进程晚于 worker 启动也会补齐附加组，chroot 里能正常访问 `/sdcard`。
 - **出错看得见，事后查得到**：命令自己打印的错误输出现在会正常显示，也会进异常日志；每次 root、加速、文件事务任务都会留下审计摘要，日志可以筛选、搜索、复制，还能选开防篡改链。链校验会检查缺链记录、锚点丢失和开头被截断。
-- **后台安静，还会自己恢复**：没任务时用事件唤醒，不空转轮询；这台手机上空闲 60 秒只消耗约 2 个 CPU tick（单核约 0.03%）。任务运行期间也尽量走 shell 内建等待/计时，每 100ms 只用一次 `stat` 检查 stdout/stderr 上限，不再每轮 fork `sleep`/`date`。状态目录丢了会重建，队列子目录缺了会自动补齐，日志和备份都有保留上限。
+- **后台安静，还会自己恢复**：没任务时用事件唤醒，不空转轮询；这台手机上空闲 60 秒只消耗约 5 个 CPU tick（单核约 0.08%）。任务运行期间也尽量走 shell 内建等待/计时，每 100ms 只用一次 `stat` 检查 stdout/stderr 上限，不再每轮 fork `sleep`/`date`。状态目录丢了会重建，队列子目录缺了会自动补齐，日志和备份都有保留上限。
 - **换环境也找得到路**：自动探测只认受信任的 DSH Go 包名，别的应用仿造目录不会被当成 DSH Go；应用目录、Ubuntu rootfs、busybox 都能自动找，也能在 `config/` 里手动指定。提示词会装进所有 DSH profile，新建 profile 也会自动补上。
 - **网页控制台，说人话**：状态、设置、日志、维护、关于五个页面；每个状态和设置旁边都有小问号说明。可以测试 root 通道、重启后台、复制诊断、撤销暂存、回滚改动；不用记一堆术语。
 - **本机运行，不偷偷联网**：模块脚本不联网，也不会自己升级；更新只在页面里提示，由你去 SukiSU 确认。
 
 ## 安装
 
-1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.18.0.zip`
+1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.18.1.zip`
 2. 在 KernelSU / SukiSU 里刷入
 3. 重启手机
 4. 启动或重启 DSH Go
@@ -202,7 +204,7 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 
 ### 测试与开发
 
-- 本地 Node 测试用 `bash tests/run-all.sh` 一次跑完，覆盖持久 WebUI shell、日志渲染、审计/哈希链、加速策略、队列、事务对账和删除竞态、卸载归属、chroot 安全边界、晚起 App 附加组和 App 上下文匹配、启动保护、伪硬链接缓存、worker 单元和恢复校验、路径兼容、提示词热加载和版本一致性等。
+- 本地 Node 测试用 `sh tests/run-all.sh` 一次跑完，覆盖持久 WebUI shell、日志渲染、审计/哈希链、加速策略、队列、事务对账和删除竞态、卸载归属、chroot 安全边界、晚起 App 附加组和 App 上下文匹配、Chroot 大文件量收尾和失败重试、启动保护、伪硬链接缓存、worker 单元和恢复校验、路径兼容、提示词热加载和版本一致性等。
 - 发布打包用 `python3 scripts/package-release.py`（默认要求工作树干净），按 Git 跟踪的文件生成清单、固定权限并输出文件数和 `.sha256`。
 - 真机脚本 `tests/device-live-check.sh` 覆盖 30 多项端到端检查：单 worker、超时、取消、stdout/stderr、chroot/proot、附加组和 `/sdcard`、`dsh-run --root`、ptrace 边界、输入限制、审计链、白名单、文件事务对账、路径别名、通道自愈、安全自检、cgroup 和重启恢复。
 - 发布包附带 `DEVELOPMENT.md` 和 `tests/`，方便自行复验。

@@ -1,7 +1,7 @@
 id=dsh-ksu-bridge
 name=DSH Root Bridge
-version=v3.18.0
-versionCode=30180
+version=v3.18.1
+versionCode=30181
 author=渣男
 updateJson=https://raw.githubusercontent.com/KunLunZhu/DSH-Root-Bridge/main/update.json
-description=给 DSH GO 用上手机真 root：命令排队、改坏能回滚、开机有启动保护；装包/编译/测试自动加速，路径自动适配，自动探测只认受信任的 DSH Go；启动不被全盘扫描拖住，提示词精简且改提示词不用重启，空闲和长任务监控省电，带网页控制台和好读的审计日志；Chroot 超时和单文件上限可调，长任务可后台提交，更多命令自动加速；修复新 profile 的提示词写入导致 DSH Go 起不来的问题。
+description=给 DSH Go 用手机真 root：排队、回滚、自动加速

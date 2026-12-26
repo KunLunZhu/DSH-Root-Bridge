@@ -34,7 +34,7 @@ sanitize_job_links() {
   [ -n "$sjl_dir" ] || return 0
   for sjl_name in kind timeout deadline mode cwd op target txid allow_empty source \
       script env payload started ended rc stdout stderr pgid owner-marker cancel \
-      app-context rootfs-context context-status audit-pending; do
+      app-context rootfs-context context-status audit-pending timing; do
     [ -L "$sjl_dir/$sjl_name" ] && rm -f "$sjl_dir/$sjl_name" 2>/dev/null
   done
   return 0
@@ -60,7 +60,7 @@ validate_job_inputs() {
   VJI_ERROR=""
   VJI_KIND=""
   for vji_name in kind timeout deadline mode cwd op target txid allow_empty source \
-      started ended rc stdout stderr pgid owner-marker cancel; do
+      started ended rc stdout stderr pgid owner-marker cancel timing; do
     validate_job_file "$vji_dir/$vji_name" "$vji_name" || return 1
   done
   if [ ! -r "$vji_dir/kind" ]; then
@@ -87,7 +87,8 @@ validate_job_inputs() {
     "$vji_dir/cwd" "$vji_dir/op" "$vji_dir/target" "$vji_dir/txid" \
     "$vji_dir/allow_empty" "$vji_dir/source" "$vji_dir/started" "$vji_dir/ended" \
     "$vji_dir/rc" "$vji_dir/stdout" "$vji_dir/stderr" "$vji_dir/pgid" \
-    "$vji_dir/owner-marker" "$vji_dir/cancel" "$vji_dir/script" "$vji_dir/env"
+    "$vji_dir/owner-marker" "$vji_dir/cancel" "$vji_dir/script" "$vji_dir/env" \
+    "$vji_dir/timing"
   [ "$VJI_KIND" = "txn" ] && set -- "$@" "$vji_dir/payload"
   vji_sizes=$(stat -c '%s %n' "$@" 2>/dev/null) || :
   if [ -e "$vji_dir/kind" ] && [ -z "$vji_sizes" ]; then
@@ -185,6 +186,199 @@ chroot_root_allowed() {
   [ "$cra_ok" -eq 1 ]
 }
 
+# Apply chown/chcon to a NUL-separated path list. mode=root restores both
+# ownership and context; mode=app restores context only. Diagnostics go to $3.
+chroot_owner_apply_list() {
+  cal_list=$1
+  cal_mode=$2
+  cal_diag=$3
+  cal_xargs=${DSH_TEST_XARGS:-/system/bin/xargs}
+  cal_chown=${DSH_TEST_CHOWN:-/system/bin/chown}
+  cal_chcon=${DSH_TEST_CHCON:-/system/bin/chcon}
+  cal_fail=0
+  [ -s "$cal_list" ] || return 0
+  if [ "$cal_mode" = "root" ]; then
+    "$cal_xargs" -0 -r -n 1000 -s 65536 "$cal_chown" -h "$APP_UID:$APP_GID" \
+      < "$cal_list" >> "$cal_diag" 2>&1 || cal_fail=1
+  fi
+  if [ -n "$ROOTFS_CONTEXT" ]; then
+    "$cal_xargs" -0 -r -n 1000 -s 65536 "$cal_chcon" -h "$ROOTFS_CONTEXT" \
+      < "$cal_list" >> "$cal_diag" 2>&1 || cal_fail=1
+  fi
+  [ "$cal_fail" -eq 0 ]
+}
+
+# Fast repair for the few paths needed by DNS and hostname lookup. This runs
+# before the full rootfs scan so even a failed full cleanup cannot leave the
+# App unable to read or replace resolv.conf/hosts.
+chroot_owner_restore_critical() {
+  crc_work=$1
+  crc_log=$2
+  crc_list="$crc_work/critical-paths"
+  crc_diag="$crc_work/critical-errors"
+  crc_stat=${DSH_TEST_STAT:-/system/bin/stat}
+  crc_fail=0
+  set --
+  for crc_guest in /etc /etc/resolv.conf /etc/hosts; do
+    crc_path="$ROOTFS$crc_guest"
+    if [ -e "$crc_path" ] || [ -L "$crc_path" ]; then
+      set -- "$@" "$crc_path"
+    fi
+  done
+  crc_helper=""
+  [ -n "${MODDIR:-}" ] && crc_helper="$MODDIR/bin/dsh-chroot-helper"
+  if [ -n "$crc_helper" ] && [ -x "$crc_helper" ]; then
+    for crc_guest in /etc/resolv.conf /etc/hosts; do
+      [ -L "$ROOTFS$crc_guest" ] || continue
+      crc_target=$("$crc_helper" resolve --rootfs "$ROOTFS" --path "$crc_guest" 2>/dev/null) || crc_target=""
+      case "$crc_target" in
+        /*) ;;
+        *) continue ;;
+      esac
+      crc_path="$ROOTFS$crc_target"
+      if [ -e "$crc_path" ] || [ -L "$crc_path" ]; then
+        set -- "$@" "$crc_path"
+      fi
+      crc_anc=$crc_target
+      while :; do
+        crc_anc=${crc_anc%/*}
+        [ -n "$crc_anc" ] || break
+        [ "$crc_anc" = "/" ] && break
+        crc_path="$ROOTFS$crc_anc"
+        if [ -e "$crc_path" ] || [ -L "$crc_path" ]; then
+          set -- "$@" "$crc_path"
+        fi
+      done
+    done
+  fi
+  crc_need=0
+  if [ "$#" -gt 0 ]; then
+    if crc_stat_out=$("$crc_stat" -c '%u %g %C %n' "$@" 2>/dev/null); then
+      crc_seen=0
+      while IFS= read -r crc_line; do
+        [ -n "$crc_line" ] || continue
+        crc_seen=$((crc_seen + 1))
+        crc_u=${crc_line%% *}
+        crc_rest=${crc_line#* }
+        crc_g=${crc_rest%% *}
+        crc_rest=${crc_rest#* }
+        crc_ctx=${crc_rest%% *}
+        if [ "$crc_u" != "$APP_UID" ] || [ "$crc_g" != "$APP_GID" ]; then
+          crc_need=1
+          break
+        fi
+        if [ -n "$ROOTFS_CONTEXT" ] && [ "$crc_ctx" != "$ROOTFS_CONTEXT" ]; then
+          crc_need=1
+          break
+        fi
+      done <<EOF
+$crc_stat_out
+EOF
+      [ "$crc_seen" -eq "$#" ] || crc_need=1
+    else
+      crc_need=1
+    fi
+  fi
+  if [ "$crc_need" -eq 1 ]; then
+    if ! printf '%s\0' "$@" > "$crc_list" 2>/dev/null || \
+       ! : > "$crc_diag" 2>/dev/null; then
+      printf '%s\n' "dsh-chroot: warning: 恢复关键文件归属或安全上下文失败（无法创建临时清单）" >> "$crc_log" 2>/dev/null
+      rm -f "$crc_list" "$crc_diag" 2>/dev/null
+      return 1
+    fi
+    if ! chroot_owner_apply_list "$crc_list" root "$crc_diag"; then
+      crc_fail=1
+    fi
+  fi
+  if [ "$crc_fail" -ne 0 ]; then
+    crc_lines=$(wc -l < "$crc_diag" 2>/dev/null)
+    case "$crc_lines" in
+      ''|*[!0-9]*) crc_lines=0 ;;
+    esac
+    {
+      printf '%s\n' "dsh-chroot: warning: 恢复关键文件归属或安全上下文失败（错误 $crc_lines 行）"
+      head -n 5 "$crc_diag" 2>/dev/null
+    } >> "$crc_log" 2>/dev/null
+  fi
+  rm -f "$crc_list" "$crc_diag" 2>/dev/null
+  [ "$crc_fail" -eq 0 ]
+}
+
+# Restore ownership and/or SELinux context for paths whose metadata changed
+# after the marker. Toybox find's "-exec ... {} +" tries to pass the entire
+# path list on large installations and fails with E2BIG, so collect a
+# NUL-separated list once and run chown/chcon through bounded xargs batches.
+# Returns nonzero on any failure; a bounded error summary goes to $4.
+chroot_owner_restore() {
+  cor_marker=$1
+  cor_mode=$2
+  cor_work=$3
+  cor_log=$4
+  cor_find=${DSH_TEST_FIND:-/system/bin/find}
+  cor_list="$cor_work/owner-paths"
+  cor_diag="$cor_work/owner-errors"
+  cor_fail=0
+  if ! : > "$cor_list" 2>/dev/null || ! : > "$cor_diag" 2>/dev/null; then
+    printf '%s\n' "dsh-chroot: warning: 恢复文件归属或安全上下文失败（无法创建临时清单）" >> "$cor_log" 2>/dev/null
+    return 1
+  fi
+  if ! "$cor_find" "$ROOTFS" -xdev -newercm "$cor_marker" -print0 \
+      > "$cor_list" 2>> "$cor_diag"; then
+    cor_fail=1
+  fi
+  if ! chroot_owner_apply_list "$cor_list" "$cor_mode" "$cor_diag"; then
+    cor_fail=1
+  fi
+  if [ "$cor_fail" -ne 0 ]; then
+    cor_lines=$(wc -l < "$cor_diag" 2>/dev/null)
+    case "$cor_lines" in
+      ''|*[!0-9]*) cor_lines=0 ;;
+    esac
+    {
+      printf '%s\n' "dsh-chroot: warning: 恢复文件归属或安全上下文失败（错误 $cor_lines 行）"
+      head -n 5 "$cor_diag" 2>/dev/null
+    } >> "$cor_log" 2>/dev/null
+  fi
+  rm -f "$cor_list" "$cor_diag" 2>/dev/null
+  [ "$cor_fail" -eq 0 ]
+}
+
+# Keep a failed cleanup anchor outside the job directory so maintenance can
+# retry even after the job moves to done/ and is later cleaned up.
+chroot_owner_pending_record() {
+  copr_job=$1
+  copr_mode=$2
+  copr_id=${copr_job##*/}
+  case "$copr_id" in
+    ''|.|..|*[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  case "$copr_mode" in
+    root|app) ;;
+    *) return 1 ;;
+  esac
+  copr_root="$STATEDIR/chroot-owner-pending"
+  mkdir -p "$copr_root" 2>/dev/null || return 1
+  chmod 0700 "$copr_root" 2>/dev/null
+  copr_tmp="$copr_root/.tmp.$$"
+  rm -rf "$copr_tmp" 2>/dev/null
+  mkdir -p "$copr_tmp" 2>/dev/null || return 1
+  if ! cp -p "$copr_job/owner-marker" "$copr_tmp/marker" 2>/dev/null; then
+    rm -rf "$copr_tmp" 2>/dev/null
+    return 1
+  fi
+  if ! printf '%s\n' "$copr_mode" > "$copr_tmp/mode" 2>/dev/null; then
+    rm -rf "$copr_tmp" 2>/dev/null
+    return 1
+  fi
+  rm -rf "$copr_root/$copr_id" 2>/dev/null
+  if ! mv "$copr_tmp" "$copr_root/$copr_id" 2>/dev/null; then
+    rm -rf "$copr_tmp" 2>/dev/null
+    return 1
+  fi
+  chmod 0700 "$copr_root/$copr_id" 2>/dev/null
+  return 0
+}
+
 cleanup_chroot_owner() {
   cco_job=$1
   cco_marker="$cco_job/owner-marker"
@@ -199,26 +393,77 @@ cleanup_chroot_owner() {
     fi
   fi
   [ -n "$ROOTFS_CONTEXT" ] || detect_rootfs_context
-  cco_rc=0
-  if [ "$cco_mode" = "root" ] && [ -n "$ROOTFS_CONTEXT" ]; then
-    # One traversal restores both ownership and SELinux context for root jobs.
-    /system/bin/find "$ROOTFS" -xdev -newercm "$cco_marker" \
-      -exec /system/bin/chown -h "$APP_UID:$APP_GID" {} + \
-      -exec /system/bin/chcon -h "$ROOTFS_CONTEXT" {} + \
-      >>"$cco_job/stderr" 2>&1 || cco_rc=$?
-  elif [ "$cco_mode" = "root" ]; then
-    /system/bin/find "$ROOTFS" -xdev -newercm "$cco_marker" \
-      -exec /system/bin/chown -h "$APP_UID:$APP_GID" {} + \
-      >>"$cco_job/stderr" 2>&1 || cco_rc=$?
-  elif [ -n "$ROOTFS_CONTEXT" ]; then
-    /system/bin/find "$ROOTFS" -xdev -newercm "$cco_marker" \
-      -exec /system/bin/chcon -h "$ROOTFS_CONTEXT" {} + \
-      >>"$cco_job/stderr" 2>&1 || cco_rc=$?
+  cco_work="$STATEDIR/owner-cleanup.$$"
+  rm -rf "$cco_work" 2>/dev/null
+  if ! mkdir -p "$cco_work" 2>/dev/null; then
+    printf '%s\n' "dsh-chroot: warning: 恢复文件归属或安全上下文失败（无法创建临时目录）" >> "$cco_job/stderr"
+    return 1
   fi
-  rm -f "$cco_marker" 2>/dev/null
-  if [ "$cco_rc" -ne 0 ]; then
-    printf '%s\n' "dsh-chroot: warning: 恢复文件归属或安全上下文失败" >> "$cco_job/stderr"
+  chmod 0700 "$cco_work" 2>/dev/null
+  cco_fail=0
+  cco_t0=${EPOCHREALTIME:-}
+  if ! chroot_owner_restore_critical "$cco_work" "$cco_job/stderr"; then
+    cco_fail=1
   fi
+  dsh_timing_add "$cco_job" critical "$(dsh_elapsed_ms "$cco_t0")"
+  cco_t0=${EPOCHREALTIME:-}
+  if ! chroot_owner_restore "$cco_marker" "$cco_mode" "$cco_work" "$cco_job/stderr"; then
+    cco_fail=1
+  fi
+  dsh_timing_add "$cco_job" cleanup "$(dsh_elapsed_ms "$cco_t0")"
+  rm -rf "$cco_work" 2>/dev/null
+  if [ "$cco_fail" -eq 0 ]; then
+    rm -f "$cco_marker" 2>/dev/null
+    return 0
+  fi
+  if chroot_owner_pending_record "$cco_job" "$cco_mode"; then
+    rm -f "$cco_marker" 2>/dev/null
+    printf '%s\n' "dsh-chroot: warning: 已登记后台重试恢复文件归属，job=${cco_job##*/}" >> "$cco_job/stderr"
+  else
+    printf '%s\n' "dsh-chroot: warning: 无法登记后台重试，owner-marker 仍保留在任务目录" >> "$cco_job/stderr"
+  fi
+  return 1
+}
+
+retry_chroot_owner_cleanup() {
+  rco_root="$STATEDIR/chroot-owner-pending"
+  [ -d "$rco_root" ] || return 0
+  rco_now=$(date +%s)
+  for rco_dir in "$rco_root"/*; do
+    [ -d "$rco_dir" ] || continue
+    [ -L "$rco_dir" ] && continue
+    rco_id=${rco_dir##*/}
+    case "$rco_id" in
+      ''|*[!A-Za-z0-9._-]*) continue ;;
+    esac
+    rco_mode=""
+    IFS= read -r rco_mode < "$rco_dir/mode" 2>/dev/null || true
+    case "$rco_mode" in
+      root|app) ;;
+      *) continue ;;
+    esac
+    [ -f "$rco_dir/marker" ] && [ ! -L "$rco_dir/marker" ] || continue
+    rco_wait=$(cat "$rco_dir/retry-at" 2>/dev/null)
+    case "$rco_wait" in
+      ''|*[!0-9]*) rco_wait=0 ;;
+    esac
+    [ "$rco_now" -ge "$rco_wait" ] || continue
+    [ -n "$ROOTFS_CONTEXT" ] || detect_rootfs_context
+    rco_work="$rco_dir/work"
+    rm -rf "$rco_work" 2>/dev/null
+    mkdir -p "$rco_work" 2>/dev/null || continue
+    chmod 0700 "$rco_work" 2>/dev/null
+    rco_log="$rco_dir/errors.log"
+    : > "$rco_log" 2>/dev/null
+    if chroot_owner_restore "$rco_dir/marker" "$rco_mode" "$rco_work" "$rco_log"; then
+      log_msg "chroot owner cleanup recovered job=$rco_id"
+      rm -rf "$rco_dir" 2>/dev/null
+    else
+      log_msg "chroot owner cleanup retry failed job=$rco_id; see $rco_dir/errors.log"
+      printf '%s\n' "$((rco_now + 300))" > "$rco_dir/retry-at" 2>/dev/null
+    fi
+    rm -rf "$rco_work" 2>/dev/null
+  done
   return 0
 }
 
@@ -451,6 +696,10 @@ run_job() {
   chroot_mode=""
   chroot_cwd=""
   chroot_skip_env=0
+  chroot_owner_failed=0
+  if [ "$kind" = "chroot" ]; then
+    : > "$jobdir/timing" 2>/dev/null
+  fi
   case "$kind" in
     shell)
       if [ ! -f "$jobdir/script" ]; then
@@ -500,7 +749,12 @@ run_job() {
           root_ctx_cat=${ROOTFS_CONTEXT#*:s0}
           [ "$app_ctx_cat" = "$root_ctx_cat" ] || APP_CONTEXT=""
         fi
-        [ -n "${APP_CONTEXT:-}" ] || detect_app_context || true
+        if [ -z "${APP_CONTEXT:-}" ]; then
+          if ! detect_app_context; then
+            refresh_app_groups
+            detect_app_context || true
+          fi
+        fi
         if [ -n "${APP_CONTEXT:-}" ] && [ -n "${ROOTFS_CONTEXT:-}" ]; then
           rm -rf "$jobdir/app-context" "$jobdir/rootfs-context" 2>/dev/null
           printf '%s\n' "$APP_CONTEXT" > "$jobdir/app-context" 2>/dev/null
@@ -511,8 +765,10 @@ run_job() {
       # must not wait for it. The first chroot job repairs the links and then
       # caches the result long-term; every later job is a cheap metadata check.
       fix_start=$SECONDS
+      fix_t0=${EPOCHREALTIME:-}
       fix_rootfs_fake_links
       fix_elapsed=$((SECONDS - fix_start))
+      dsh_timing_add "$jobdir" fix_links "$(dsh_elapsed_ms "$fix_t0")"
       if [ "$fix_elapsed" -gt 0 ]; then
         # Module-internal repair must not consume the user's job timeout.
         deadline=$((deadline + fix_elapsed))
@@ -579,6 +835,14 @@ run_job() {
   job_start=$now
   printf '%s\n' "$now" > "$jobdir/started"
   job_file_limit_kb=$(load_job_file_limit_kb)
+
+  if [ "$kind" = "chroot" ]; then
+    chroot_launch_t=${EPOCHREALTIME:-}
+    DSH_CHROOT_LAUNCH_T=$chroot_launch_t
+    export DSH_CHROOT_LAUNCH_T
+  else
+    chroot_launch_t=""
+  fi
 
   (
     # Lock descriptors are owned by the flock parents. Do not let a job shell
@@ -675,7 +939,10 @@ run_job() {
 
   if [ "$kind" = "chroot" ]; then
     cleanup_chroot_tmp "$jobdir"
-    cleanup_chroot_owner "$jobdir"
+    if ! cleanup_chroot_owner "$jobdir"; then
+      chroot_owner_failed=1
+    fi
+    dsh_timing_add "$jobdir" total "$(dsh_elapsed_ms "$chroot_launch_t")"
     rm -rf "$jobdir/app-context" "$jobdir/rootfs-context" "$jobdir/context-status" 2>/dev/null
   fi
 
@@ -697,6 +964,10 @@ run_job() {
     audit_reason=exit
   elif [ "$output_truncated" = "1" ]; then
     audit_reason=output_truncated
+  fi
+  if [ "$chroot_owner_failed" = "1" ]; then
+    audit_status=failed
+    [ -n "$audit_reason" ] || audit_reason=owner_cleanup_failed
   fi
   rm -rf "$jobdir/audit-pending" 2>/dev/null
   printf '%s %s %s %s %s %s\n' "$rc" "$audit_status" "${audit_reason:-none}" \
@@ -724,6 +995,9 @@ run_job() {
     if [ -d "$audit_dir" ]; then
       append_error_log "$log_reason" "$audit_dir" "$rc"
     fi
+  fi
+  if [ "$chroot_owner_failed" = "1" ] && [ -d "$audit_dir" ]; then
+    append_error_log "owner_cleanup_failed" "$audit_dir" "$rc"
   fi
   if [ -d "$audit_dir" ]; then
     rm -rf "$audit_dir/audit-pending" 2>/dev/null

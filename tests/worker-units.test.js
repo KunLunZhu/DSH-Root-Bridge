@@ -131,6 +131,7 @@ try {
       'refresh_app_groups() { :; }',
       'maintain_chroot_ready() { echo maintain >> "$CALLS"; }',
       'ensure_accel_shims() { echo shims >> "$CALLS"; }',
+      'retry_chroot_owner_cleanup() { :; }',
       fn('rootfs_stamp'),
       fn('chroot_marker_ok'),
       fn('chroot_app_marker_ok'),

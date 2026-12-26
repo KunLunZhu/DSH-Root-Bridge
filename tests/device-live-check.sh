@@ -210,18 +210,22 @@ else
 fi
 
 ct_file="$CHAN/chroot-timeout"
+ct_android_file="$ANDROID_CHAN/chroot-timeout"
 ct_state=/data/adb/dsh-ksu-bridge/config/chroot-timeout
 ct_state_before=$(dsh-root "if [ -f '$ct_state' ]; then cat '$ct_state'; else echo ABSENT; fi" 2>/dev/null)
 ct_had=0
 ct_old=""
+ct_meta=""
 if [ -f "$ct_file" ]; then
   ct_had=1
   ct_old=$(cat "$ct_file" 2>/dev/null)
+  ct_meta=$(dsh-root "stat -c '%u:%g %a' '$ct_android_file'" 2>/dev/null)
 fi
 dsh-root "mkdir -p /data/adb/dsh-ksu-bridge/config; printf '3\\n' > '$ct_state'; chmod 600 '$ct_state'" >/dev/null 2>&1
 ct_state_rc=$?
-if [ "$ct_state_rc" -eq 0 ] && printf '3\n' > "$ct_file" 2>/dev/null; then
-  chmod 0644 "$ct_file" 2>/dev/null
+dsh-root "printf '3\\n' > '$ct_android_file'; chmod 0644 '$ct_android_file'" >/dev/null 2>&1
+ct_file_rc=$?
+if [ "$ct_state_rc" -eq 0 ] && [ "$ct_file_rc" -eq 0 ]; then
   ct_out=$(DSH_CHROOT_TIMEOUT= dsh-chroot --detach 'sleep 10' 2>"$TMP/chroot-timeout.err")
   ct_rc=$?
   ct_id=$(printf '%s\n' "$ct_out" | sed -n 's/^job=//p' | head -n 1)
@@ -230,7 +234,10 @@ if [ "$ct_state_rc" -eq 0 ] && printf '3\n' > "$ct_file" 2>/dev/null; then
     while [ "$i" -lt 120 ] && [ ! -f "$CHAN/done/$ct_id/rc" ]; do sleep 0.1; i=$((i + 1)); done
     ct_job_rc=$(cat "$CHAN/done/$ct_id/rc" 2>/dev/null || echo missing)
     ct_job_err=$(tail -n 3 "$CHAN/done/$ct_id/stderr" 2>/dev/null || true)
-    if [ "$ct_job_rc" = "124" ] && printf '%s\n' "$ct_job_err" | grep -q 'timed out after 3s'; then
+    # Queue wait counts against the chroot deadline, so the final message can
+    # report 1-3s even though the configured timeout is 3s.
+    if [ "$ct_job_rc" = "124" ] &&
+       printf '%s\n' "$ct_job_err" | grep -Eq 'timed out after [1-3]s'; then
       pass "chroot-timeout config applies to new chroot jobs"
     else
       fail "chroot-timeout job rc=$ct_job_rc err=[$ct_job_err] submit=$(cat "$TMP/chroot-timeout.err")"
@@ -243,9 +250,12 @@ else
   fail "cannot write chroot-timeout config"
 fi
 if [ "$ct_had" = "1" ]; then
-  printf '%s\n' "$ct_old" > "$ct_file" 2>/dev/null
+  dsh-root "printf '%s\\n' '$ct_old' > '$ct_android_file'" >/dev/null 2>&1 || true
+  if [ -n "$ct_meta" ]; then
+    dsh-root "chown '${ct_meta%% *}' '$ct_android_file'; chmod '${ct_meta##* }' '$ct_android_file'" >/dev/null 2>&1 || true
+  fi
 else
-  rm -f "$ct_file" 2>/dev/null
+  dsh-root "rm -f '$ct_android_file'" >/dev/null 2>&1 || true
 fi
 if [ "$ct_state_before" = "ABSENT" ]; then
   dsh-root "rm -f '$ct_state'" >/dev/null 2>&1
@@ -268,6 +278,156 @@ if [ "$fl_before" = "ABSENT" ]; then
   dsh-root "rm -f '$fl_path'" >/dev/null 2>&1
 else
   dsh-root "printf '%s\\n' '$fl_before' > '$fl_path'; chmod 600 '$fl_path'" >/dev/null 2>&1
+fi
+
+# 6e) a root chroot change set in the tens of thousands of paths must still
+# restore App ownership/context; the old find -exec {} + path failed with
+# "Argument list too long" and silently dropped the restoration.
+live_owner_dir="/tmp/.dsh-owner-live-$$"
+owner_out=$(DSH_CHROOT_TIMEOUT=240 dsh-chroot --root \
+  "d='$live_owner_dir'; mkdir -p \"\$d\" && i=0 && while [ \"\$i\" -lt 12000 ]; do : > \"\$d/file \$i\"; i=\$((i + 1)); done && echo owner-live-created" \
+  2>"$TMP/owner-create.err")
+owner_create_rc=$?
+owner_err=$(cat "$TMP/owner-create.err" 2>/dev/null || true)
+if [ "$owner_create_rc" -eq 0 ] && printf '%s\n' "$owner_out" | grep -q '^owner-live-created$'; then
+  pass "root chroot creates a large change set"
+else
+  fail "owner-live create rc=$owner_create_rc out=[$owner_out] err=[$owner_err]"
+fi
+if printf '%s\n' "$owner_err" | grep -q 'Argument list too long' ||
+   printf '%s\n' "$owner_err" | grep -q '恢复文件归属'; then
+  fail "large change set cleanup failed: $(printf '%s\n' "$owner_err" | tail -n 3)"
+else
+  pass "large change set cleanup has no ARG_MAX/restore warning"
+fi
+owner_bad=$(DSH_CHROOT_TIMEOUT=120 dsh-chroot \
+  "find '$live_owner_dir' -xdev -user root | head -n 1" 2>/dev/null)
+if [ -z "$owner_bad" ]; then
+  pass "large change set restored to App ownership"
+else
+  fail "large change set still has root-owned files: $owner_bad"
+fi
+live_android_rootfs=$(dsh-root 'readlink -f /data/adb/dsh-ksu-bridge/rootfs' 2>/dev/null)
+if [ -n "$live_android_rootfs" ]; then
+  dsh-root "rm -rf '$live_android_rootfs$live_owner_dir'" >/dev/null 2>&1 || true
+fi
+
+# 6f) critical DNS/hosts fast repair + cleanup failure -> pending -> retry
+cat > "$TMP/owner-retry-live.sh" <<'EOS'
+#!/system/bin/sh
+set -u
+MOD=/data/adb/modules/dsh-ksu-bridge
+. "$MOD/lib/paths.sh"
+. "$MOD/lib/worker-job.sh"
+BASE=/data/local/tmp/dsh-owner-retry-live-$$
+trap 'rm -rf "$BASE"' EXIT
+mkdir -p "$BASE/rootfs/etc" "$BASE/rootfs/run/systemd/resolve" \
+  "$BASE/rootfs/other" "$BASE/state" "$BASE/job" || exit 1
+printf 'x\n' > "$BASE/rootfs/etc/a b"
+printf 'x\n' > "$BASE/rootfs/etc/c"
+ln -s ../run/systemd/resolve/stub-resolv.conf "$BASE/rootfs/etc/resolv.conf"
+printf '127.0.0.1 localhost\n' > "$BASE/rootfs/etc/hosts"
+printf 'nameserver 192.168.1.1\n' > "$BASE/rootfs/run/systemd/resolve/stub-resolv.conf"
+printf 'x\n' > "$BASE/rootfs/other/poison-name"
+printf 'root\n' > "$BASE/job/mode"
+: > "$BASE/job/stderr"
+: > "$BASE/job/owner-marker"
+touch -t 202612261000.00 "$BASE/job/owner-marker"
+cat > "$BASE/fail-chown" <<'EOF'
+#!/system/bin/sh
+[ "$1" = "-h" ] || exit 40
+ug=$2
+shift 2
+rc=0
+for a in "$@"; do
+  case "$a" in
+    *poison-name*) rc=1; continue ;;
+  esac
+  /system/bin/chown -h "$ug" "$a" 2>/dev/null || rc=1
+done
+exit "$rc"
+EOF
+chmod 755 "$BASE/fail-chown"
+CHAN_R=$(readlink -f /data/adb/dsh-ksu-bridge/channel)
+ROOTFS=$BASE/rootfs
+APP_UID=$(stat -c %u "$CHAN_R")
+APP_GID=$(stat -c %g "$CHAN_R")
+STATEDIR=$BASE/state
+MODDIR=$MOD
+ROOTFS_CONTEXT=""
+log_msg() { printf 'log: %s\n' "$1"; }
+detect_rootfs_context() { :; }
+export DSH_TEST_CHOWN="$BASE/fail-chown"
+if cleanup_chroot_owner "$BASE/job"; then echo cleanup_rc=0; else echo cleanup_rc=$?; fi
+echo "marker_left=$([ -f "$BASE/job/owner-marker" ] && echo yes || echo no)"
+echo "pending=$([ -d "$STATEDIR/chroot-owner-pending/job" ] && echo yes || echo no)"
+echo "critical_owner=$(stat -c '%u:%g' "$BASE/rootfs/etc/resolv.conf" "$BASE/rootfs/run/systemd/resolve/stub-resolv.conf" "$BASE/rootfs/etc/hosts" 2>&1 | tr '\n' ' ')"
+unset DSH_TEST_CHOWN
+retry_chroot_owner_cleanup
+echo "pending_after=$([ -d "$STATEDIR/chroot-owner-pending/job" ] && echo yes || echo no)"
+echo "owners=$(stat -c '%u:%g' "$BASE/rootfs/etc/a b" "$BASE/rootfs/etc/c" 2>&1 | tr '\n' ' ')"
+EOS
+owner_expected=$(dsh-root 'CH=$(readlink -f /data/adb/dsh-ksu-bridge/channel); printf "%s:%s" "$(stat -c %u "$CH")" "$(stat -c %g "$CH")"' 2>/dev/null)
+owner_retry_b64=$(base64 -w0 "$TMP/owner-retry-live.sh")
+owner_retry_out=$(dsh-root "echo $owner_retry_b64 | /data/adb/dsh-ksu-bridge/busybox base64 -d > /data/local/tmp/dsh-owner-retry-live.sh; chmod 755 /data/local/tmp/dsh-owner-retry-live.sh; /system/bin/sh /data/local/tmp/dsh-owner-retry-live.sh; rc=\$?; rm -f /data/local/tmp/dsh-owner-retry-live.sh; exit \$rc" 2>"$TMP/owner-retry.err")
+owner_retry_rc=$?
+if [ "$owner_retry_rc" -eq 0 ] &&
+   [ -n "$owner_expected" ] &&
+   printf '%s\n' "$owner_retry_out" | grep -q '^cleanup_rc=1$' &&
+   printf '%s\n' "$owner_retry_out" | grep -q '^pending=yes$' &&
+   printf '%s\n' "$owner_retry_out" | grep -Fxq "critical_owner=$owner_expected $owner_expected $owner_expected " &&
+   printf '%s\n' "$owner_retry_out" | grep -q '^pending_after=no$' &&
+   printf '%s\n' "$owner_retry_out" | grep -Fxq "owners=$owner_expected $owner_expected "; then
+  pass "critical paths survive full cleanup failure and retry on device"
+else
+  fail "owner cleanup retry rc=$owner_retry_rc out=[$owner_retry_out] err=$(cat "$TMP/owner-retry.err" 2>/dev/null)"
+fi
+
+# 6g) chroot phase timing record
+timing_out=$(DSH_CHROOT_TIMEOUT=60 dsh-chroot --root --detach 'true' 2>"$TMP/timing.err")
+timing_rc=$?
+timing_id=$(printf '%s\n' "$timing_out" | sed -n 's/^job=//p' | head -n 1)
+if [ "$timing_rc" -eq 0 ] && [ -n "$timing_id" ]; then
+  i=0
+  while [ "$i" -lt 200 ] && [ ! -f "$CHAN/done/$timing_id/rc" ]; do sleep 0.1; i=$((i + 1)); done
+  timing_job_rc=$(cat "$CHAN/done/$timing_id/rc" 2>/dev/null || echo missing)
+  timing_text=$(cat "$CHAN/done/$timing_id/timing" 2>/dev/null || true)
+  if [ "$timing_job_rc" = "0" ] &&
+     printf '%s\n' "$timing_text" | grep -q '^fix_links_ms=' &&
+     printf '%s\n' "$timing_text" | grep -q '^mount_ms=' &&
+     printf '%s\n' "$timing_text" | grep -q '^exec_ms=' &&
+     printf '%s\n' "$timing_text" | grep -q '^cleanup_ms=' &&
+     printf '%s\n' "$timing_text" | grep -q '^total_ms='; then
+    pass "chroot phase timing recorded"
+  else
+    fail "chroot timing job rc=$timing_job_rc timing=[$timing_text] err=$(cat "$TMP/timing.err")"
+  fi
+  dsh-root "rm -rf '$ANDROID_CHAN/done/$timing_id'" >/dev/null 2>&1 || true
+else
+  fail "chroot timing submit rc=$timing_rc out=[$timing_out] err=$(cat "$TMP/timing.err")"
+fi
+
+# 6h) app chroot must use the context fast path, not the full cleanup fallback
+app_timing_out=$(DSH_CHROOT_TIMEOUT=60 dsh-chroot --detach 'true' 2>"$TMP/app-timing.err")
+app_timing_rc=$?
+app_timing_id=$(printf '%s\n' "$app_timing_out" | sed -n 's/^job=//p' | head -n 1)
+if [ "$app_timing_rc" -eq 0 ] && [ -n "$app_timing_id" ]; then
+  i=0
+  while [ "$i" -lt 200 ] && [ ! -f "$CHAN/done/$app_timing_id/rc" ]; do sleep 0.1; i=$((i + 1)); done
+  app_timing_job_rc=$(cat "$CHAN/done/$app_timing_id/rc" 2>/dev/null || echo missing)
+  app_timing_text=$(cat "$CHAN/done/$app_timing_id/timing" 2>/dev/null || true)
+  if [ "$app_timing_job_rc" = "0" ] &&
+     printf '%s\n' "$app_timing_text" | grep -q '^mount_ms=' &&
+     printf '%s\n' "$app_timing_text" | grep -q '^exec_ms=' &&
+     ! printf '%s\n' "$app_timing_text" | grep -q '^cleanup_ms=' &&
+     ! printf '%s\n' "$app_timing_text" | grep -q '^critical_ms='; then
+    pass "app chroot uses context fast path"
+  else
+    fail "app chroot timing rc=$app_timing_job_rc timing=[$app_timing_text] err=$(cat "$TMP/app-timing.err")"
+  fi
+  dsh-root "rm -rf '$ANDROID_CHAN/done/$app_timing_id'" >/dev/null 2>&1 || true
+else
+  fail "app chroot timing submit rc=$app_timing_rc out=[$app_timing_out] err=$(cat "$TMP/app-timing.err")"
 fi
 
 # 7) job input validation: oversized script and a symlink script

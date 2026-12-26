@@ -197,3 +197,46 @@ dsh_publish_state_aliases() {
   [ -n "${ROOTFS:-}" ] && dsh_state_link "$STATEDIR/rootfs" "$ROOTFS"
   return 0
 }
+
+# Millisecond timing helpers for the worker and chroot runner. EPOCHREALTIME
+# is maintained by the Android mksh, so the common path does not fork a date
+# process. Timing is diagnostic only and must never fail the job.
+dsh_elapsed_ms() {
+  dem_start=$1
+  dem_end=${EPOCHREALTIME:-}
+  case "$dem_start" in
+    [0-9]*.[0-9]*) ;;
+    *) printf '0'; return 0 ;;
+  esac
+  case "$dem_end" in
+    [0-9]*.[0-9]*) ;;
+    *) printf '0'; return 0 ;;
+  esac
+  dem_s_sec=${dem_start%%.*}
+  dem_s_frac=${dem_start#*.}
+  dem_e_sec=${dem_end%%.*}
+  dem_e_frac=${dem_end#*.}
+  dem_s_frac=${dem_s_frac}000
+  dem_e_frac=${dem_e_frac}000
+  dem_s_ms=${dem_s_frac%"${dem_s_frac#???}"}
+  dem_e_ms=${dem_e_frac%"${dem_e_frac#???}"}
+  dem_ms=$(( (dem_e_sec - dem_s_sec) * 1000 + 10#$dem_e_ms - 10#$dem_s_ms ))
+  [ "$dem_ms" -lt 0 ] && dem_ms=0
+  printf '%s' "$dem_ms"
+  return 0
+}
+
+dsh_timing_add() {
+  dta_job=$1
+  dta_phase=$2
+  dta_ms=$3
+  [ -n "$dta_job" ] && [ -d "$dta_job" ] || return 0
+  case "$dta_phase" in
+    ''|*[!A-Za-z0-9_-]*) return 0 ;;
+  esac
+  case "$dta_ms" in
+    ''|*[!0-9]*) dta_ms=0 ;;
+  esac
+  printf '%s_ms=%s\n' "$dta_phase" "$dta_ms" >> "$dta_job/timing" 2>/dev/null || true
+  return 0
+}
