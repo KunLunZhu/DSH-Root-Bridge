@@ -13,29 +13,48 @@ Author: KunLunZhu (渣男) · Current version: v3.19.0
 
 > **v3.19.0 update:** fixes the “channel unavailable” case when DSH Go starts with classic proot. The module used to look for the `dev-view` directory created by the other launch mode (tawcroot/Direct), which classic proot does not create, so the worker never found DSH Go. Both modes are now recognized and the root channel lives at `/root/.dsh-root.v3` inside Ubuntu; upgrades migrate the old channel automatically. Defaults are unchanged — flash and reboot.
 
-## What it lets you do
+## 🎯 At a glance
 
-With this module, the agent inside DSH Go can:
+| What you worry about | How the module answers |
+| --- | --- |
+| An agent with root goes rogue | **One serial queue + restricted root**: one job at a time; restricted root keeps only the capabilities package tools need and blocks ptrace, bpf, io_uring and similar operations |
+| A bad edit cannot be undone | **Transactional rollback**: back up first, check mode, owner and security label, then roll back by transaction ID; read-only files can be staged and are disabled automatically if a boot goes wrong |
+| Package installs, builds and tests are slow | **Automatic fast lane**: heavy commands take chroot automatically, ordinary commands stay on proot, and the module falls back automatically when chroot is unavailable |
+| No idea what the agent did | **Audit + error log + WebUI**: job summaries, error output and live status can be browsed, searched and copied |
+| It breaks when DSH Go starts differently | **Both modes recognized**: tawcroot/Direct and classic proot both find DSH Go; the root channel lives at `/root/.dsh-root.v3` inside Ubuntu |
 
-- inspect Android apps, modules, and system files with real root
-- install APKs and edit system files as root, with an automatic backup and rollback
-- stage files on read-only partitions for the next boot, with automatic disablement if boot goes wrong
-- run package installs, builds, and tests on a faster route while ordinary commands stay unchanged
-- queue every job, with time limits, cancellation, and a record of what ran
+> **In one sentence:** it gives the agent a **root operator** that queues work, keeps a way back, and chooses its own road.
 
-In one sentence: it gives the agent a **root operator that queues work, keeps a way back, and knows which road to take**.
+### 📊 Capability radar
 
-## Why it is worth installing
+![DSH Root Bridge capability radar: root safety, rollback, auto acceleration, task order, audit trail, DSH integration](https://cdn.jsdelivr.net/gh/KunLunZhu/DSH-Root-Bridge@main/.github/assets/advantage-radar-en.png)
 
-- **Real root with limits**: inspect the system, install APKs, and edit system files without detours. Package tasks such as `apt` / `dpkg` keep only the capabilities they need, run in a private environment, and restore file ownership and security context afterwards. Chroot enters the rootfs through a trusted helper shipped with the module and drops privileges before running anything from the rootfs; root mode also blocks ptrace, bpf, io_uring, and similar operations with seccomp.
-- **One at a time, time-limited, cancellable**: a single background worker runs root, file-transaction, and acceleration jobs one by one, so nothing fights over the same files. Timeouts clean up the whole process group; a running job can be cancelled in the WebUI. After a reboot, queued jobs are marked “not executed” and interrupted jobs “state unknown”; nothing silently re-runs.
-- **A way back for edits**: `dsh-apply` backs up before changing, checks permissions, owner, and security label before writing, verifies after replacing, and supports rollback by transaction ID. Read-only files can be staged for the next boot; if boot fails, the next boot disables the whole staged batch. After a worker crash, startup reconciles unfinished transactions by target hash; the WebUI blocks restart while a transaction is running.
-- **Heavy work gets a fast lane**: package installs, builds, and tests automatically use chroot; ordinary commands, interactive terminals, and piped input stay on proot. Both share the same Ubuntu tree, and if chroot is unavailable the command falls back to proot without breaking normal use. Supplementary groups are rediscovered if the App starts after the worker, so `/sdcard` works in chroot.
-- **Visible errors and history**: error output written by a command is now shown and recorded in the error log. Every root, chroot, and file-transaction job leaves an audit summary; logs can be filtered, searched, and copied, and an optional hash chain is available. Verification now catches missing chain fields, a missing anchor, and truncated chain starts.
-- **Quiet background that recovers**: an idle worker sleeps on events instead of polling; on this phone, 60 idle seconds used about 5 CPU ticks (about 0.08% of one core). While a job runs, the monitor uses shell built-ins for waiting/timing and one `stat` per 100ms for both stdout/stderr caps instead of forking `sleep`/`date` every tick. A missing state directory or channel subdirectory is rebuilt, and logs, backups, and job records have retention limits.
-- **Finds its way in a new environment**: auto-detection only trusts known DSH Go package names, so another app cannot impersonate DSH Go by faking directories. The app data directory, Ubuntu rootfs, and busybox are auto-detected and can be configured under `config/`. DSH Go is recognized whether it starts in tawcroot or classic proot, and the root channel lives at `/root/.dsh-root.v3` inside Ubuntu. The prompt is installed in every DSH profile, including profiles created later.
-- **A plain-language web console**: Status, Settings, Logs, Maintenance, and About pages, with a small question-mark help button for each status and setting. Test the root bridge, restart the service, copy diagnostics, undo a staged file, or roll back a change without learning jargon.
-- **Local first, nothing sneaky**: module scripts do not access the network and never self-upgrade. Updates are only suggested in the UI and are applied by you in SukiSU.
+> Qualitative illustration by capability, not a benchmark; higher is better.
+
+### 📏 Key numbers
+
+| Metric | Value |
+| --- | --- |
+| Background worker | **1**, one serial queue |
+| Auto-accelerated commands | **47 command classes** |
+| Idle for 60 seconds | about **0.08%** of one core (author's test phone) |
+| File rollback | **transactional**, with content-hash checks |
+| Runtime modes | **tawcroot/Direct + classic proot** |
+| Local regression | **25 suites** passing |
+
+## 💪 Why it is worth installing
+
+| Advantage | What it actually does |
+| --- | --- |
+| 🛡️ **Real root, but held back** | Inspect the system, install APKs and edit system files without detours; restricted root keeps only package-management capabilities and blocks ptrace, bpf, io_uring and similar operations; chroot enters the rootfs through the module's trusted helper and drops privileges first, without running rootfs `setpriv` / `env` before the drop, and restores file ownership and security context afterwards. |
+| 🚦 **One at a time, time-limited, cancellable** | A single background worker runs root, file-transaction and acceleration jobs one by one; timeouts clean up the whole process group; a running job can be cancelled in the WebUI; after a reboot, queued jobs are marked “not executed” and interrupted jobs “state unknown” — nothing is silently re-run. |
+| 🧯 **A way back for edits** | `dsh-apply` backs up first, checks permissions, owner and security label before writing, verifies after replacing, and rolls back by transaction ID. Read-only files can be staged for the next boot; if boot fails, the next boot disables the whole batch. After a worker crash, startup reconciles unfinished transactions by content hash; the WebUI blocks restart while a transaction is running. |
+| ⚡ **Heavy work gets a fast lane** | Package installs, builds and tests automatically use chroot; ordinary commands, interactive terminals and piped input stay on proot. Both share the same Ubuntu tree, and if chroot is unavailable the command falls back to proot; supplementary groups are rediscovered if the App starts after the worker, so `/sdcard` works in chroot. |
+| 🔍 **Visible errors and history** | Error output is shown and recorded in the error log; every root, chroot and file-transaction job leaves an audit summary; logs can be filtered, searched and copied, with an optional hash chain; verification catches missing chain entries, a missing anchor, and a truncated chain start. |
+| 🌙 **Quiet background that recovers** | Idle time waits on events instead of polling; on the author's test phone, 60 idle seconds used about 5 CPU ticks (about 0.08% of one core). A missing state directory or channel subdirectory is rebuilt, and logs and backups have retention limits. |
+| 🧭 **Finds its way in a new environment** | Auto-detection only trusts known DSH Go package names, so another app cannot impersonate DSH Go by faking directories. The app data directory, Ubuntu rootfs and busybox are auto-detected and can be configured under `config/`. DSH Go is recognized whether it starts in tawcroot or classic proot, and the root channel lives at `/root/.dsh-root.v3` inside Ubuntu. The prompt is installed in every DSH profile, including profiles created later. |
+| 🖥️ **A plain-language web console** | Status, Settings, Logs, Maintenance and About pages, with a small question-mark help button for each status and setting. Test the root bridge, restart the service, copy diagnostics, undo a staged file, or roll back a change. |
+| 📴 **Local first, nothing sneaky** | Module scripts do not access the network and never self-upgrade. Updates are only suggested in the UI and are applied by you in SukiSU. |
 
 ## Installation
 
@@ -43,64 +62,68 @@ In one sentence: it gives the agent a **root operator that queues work, keeps a 
 2. Flash it in KernelSU / SukiSU
 3. Reboot the phone
 4. Start or restart DSH Go
-5. In SukiSU, open **DSH Root Bridge → WebUI → Test Root** and check for `uid=0(root)`
+5. In KernelSU / SukiSU, open **DSH Root Bridge → WebUI → Test Root** and check for `uid=0(root)`
 
 **Requirements**
 
 - Rooted with KernelSU / SukiSU, with busybox available
 - DSH Go installed with at least one profile initialized. If the module is flashed before that, start DSH Go and reboot once.
-- The module auto-detects the app directory, rootfs, and busybox for trusted DSH Go packages. For a renamed build, multiple DSH Go installations, or custom paths, set `config/app-package`, `config/app-data-dir`, `config/rootfs-dir`, or `config/busybox`.
+- The module auto-detects the app directory, rootfs and busybox for trusted DSH Go packages. For a renamed build, multiple DSH Go installations, or custom paths, set `config/app-package`, `config/app-data-dir`, `config/rootfs-dir`, or `config/busybox`.
 
-After the phone reboots, the DSH Go engine usually does not need another restart: the worker writes the prompt plugin into every profile and DSH hot-reloads it. If a new conversation still has no root prompt, restart the DSH Go engine once.
+> Flashing or upgrading the module zip still requires a phone reboot. After the reboot, the DSH Go engine usually does not need another restart: the worker writes the prompt plugin into every profile and DSH hot-reloads it. If a new conversation still has no root prompt, restart the DSH Go engine once. DSH Go can start in either tawcroot/Direct or classic proot mode.
 
-## Everyday use
+## 💬 Everyday use
 
 No need to memorize commands — just ask the agent in DSH Go:
 
-- “Use root to list the modules installed on my phone.”
-- “Install this APK.”
-- “Change this system file, but back it up first so I can roll back.”
-- “Stage this hosts file for `/system`; I want it active after the next reboot.”
-- “Install the dependencies / build the project / run the tests.”
+| Scenario | What you say |
+| --- | --- |
+| Inspect the system and modules | “Use root to list the modules installed on my phone.” |
+| Install an APK | “Install this APK.” |
+| Edit a system file | “Change this system file, but back it up first so I can roll back.” |
+| Swap the hosts file on a system partition | “Stage this hosts file for the system partition; I want it active after the next reboot.” |
+| Install dependencies, build, run tests | “Install the dependencies / build the project / run the tests.” |
 
 The agent automatically uses `dsh-root`, `dsh-apply`, or `dsh-run`. You can also run commands yourself:
 
 ```sh
-dsh-root 'id'                    # run an Android command
+dsh-root 'id'                    # run one Android command
 dsh-apply replace /data/... --from ./new.conf
 dsh-apply rollback TXID
-dsh-run 'npm ci'                 # auto-select proot or chroot
-dsh-chroot 'make -j8'            # explicitly run in chroot
+dsh-run 'npm ci'                 # choose proot or chroot automatically
+dsh-chroot 'make -j8'            # force chroot
 ```
 
-- `dsh-apply` handles single files only; `stage` requires an existing file on a read-only partition and cannot add new files.
-- To install an APK, copy it to `/data/local/tmp/` first, then ask the agent to run `pm install -r`.
-- To force proot for one command: `dsh-run --proot -- 'command'`.
-- `dsh-run --root -- 'command'` forces the restricted-root chroot; it fails instead of falling back to proot fake root, and cannot be combined with `--proot`.
+- `dsh-apply` works on one file at a time; `stage` only stages an existing file on a read-only partition, it cannot add new files
+- To install an APK, put it in `/data/local/tmp/` first and ask the agent to run `pm install -r`
+- If acceleration is not what you want, force proot with `dsh-run --proot -- 'command'`
+- `dsh-run --root -- 'command'` runs in a restricted-root chroot; if the root probe is unavailable it fails instead of silently staying on proot's fake root; `--proot` and `--root` cannot be used together
 
-## What it does not do
+## 🚫 What it does not do
 
-- **It does not give you root**: KernelSU / SukiSU must already be installed.
-- **It is not a brick rescue tool**: if Android cannot boot, you still need recovery / a rescue plan. Boot protection only covers the case where the module starts normally.
-- **It is not a full sandbox**: the DSH Go Ubuntu environment is still proot by default; chroot is an on-demand acceleration route, not a security box. The trusted helper keeps rootfs programs from running before the privilege drop, but it is not isolation against a malicious rootfs.
-- **It does not decide for you**: which command to run and which file to change is still your decision or your agent’s.
-- Primarily tested on KernelSU / SukiSU. Other root managers can still be detected through busybox, but full behavior has not been verified everywhere.
+- **It does not get you root**: the phone must already have KernelSU / SukiSU.
+- **It is not a brick rescue tool**: if an edit prevents the system from booting, you still need recovery or a rescue plan; boot protection only covers cases where the module can still start.
+- **It is not a complete sandbox**: DSH Go's Ubuntu environment is still proot by default; chroot is an on-demand acceleration path, not a security sandbox. The trusted helper only guarantees that rootfs programs do not run before the drop; it does not defend against a malicious rootfs.
+- **It does not make decisions for you**: which commands to run and which files to change are up to you or the agent.
+- Primarily verified on KernelSU / SukiSU; other root managers can auto-detect busybox, but their full behavior has not been verified.
 
-## Troubleshooting
+## 🩺 Troubleshooting
 
-- **Bridge not ready / test fails**: tap **Restart background service** in the WebUI; if that does not help, reboot the phone.
-- **Acceleration unavailable**: check the reason under the status rows or `/data/adb/dsh-ksu-bridge/chroot-probe.log`; heavy commands stay on proot and `dsh-root` keeps working.
-- **No root prompt in a new conversation**: first check that `profiles/*/cordis.patch.yml` points to `index-v2.js`; if it still does not appear, restart the DSH Go engine.
-- **Update check shows no new version**: refresh the module list in SukiSU; if a new release is still hidden, clear SukiSU’s cache (not data).
-- **A staged file did not take effect**: make sure you rebooted. If boot protection triggered, the whole staged batch was disabled and must be staged again.
-- **Need to roll back a change**: use the change record on the WebUI Maintenance page or `dsh-apply rollback TXID`.
-- **Want to see what ran before**: open **Logs → Audit log** in the WebUI; summaries remain even after task records are cleaned.
+| Symptom | What to do |
+| --- | --- |
+| Channel not ready / test failed | In the WebUI, tap “Restart background”; if it still fails, reboot the phone |
+| Acceleration shows unavailable | Read the reason under the status bar or `/data/adb/dsh-ksu-bridge/chroot-probe.log`; heavy commands stay on proot automatically and `dsh-root` still works |
+| A new conversation has no root prompt | First check that `profiles/*/cordis.patch.yml` points to `index-v2.js`; if it still does not appear, restart the DSH Go engine once |
+| An update is not shown | Pull to refresh the module list in SukiSU; right after a release a cache may be stale (clear the SukiSU cache, not its data) |
+| Overlays did not apply | Make sure the phone was rebooted; if boot protection fired, the whole staged batch was disabled and must be staged again |
+| An edit went wrong and I want it back | Find the transaction in the WebUI's Maintenance page, or run `dsh-apply rollback TXID` |
+| I want to see what ran before | Open the WebUI's Logs → Audit log; audit summaries remain after job records are pruned |
 
-## Uninstall
+## 🧹 Uninstall
 
-Uninstall the module in KernelSU / SukiSU and reboot. Uninstalling stops background processes, removes the root clients and the prompt plugin, clears the app-private queue directory, and restores the original `npm` / `pnpm` / `apt` command entry points that were shadowed by acceleration. Transaction backups and the audit log remain under `/data/adb/dsh-ksu-bridge/` for debugging or recovery.
+Uninstall the module in KernelSU / SukiSU and reboot. Uninstall stops the background processes, removes the root clients and prompt plugin, deletes the app-private queue directory, and restores command entries such as `npm` / `pnpm` / `apt` that were shadowed by acceleration; transaction backups and audit logs remain under `/data/adb/dsh-ksu-bridge/` for troubleshooting or recovery.
 
-If it saves you some trouble, a Star is welcome; you can also scan the QR code under **About** in the WebUI to support the author. Completely optional.
+> If you find it useful, a Star is appreciated. You can also scan the QR codes on the WebUI's About page to support the author. It is entirely optional; the module works the same without it.
 
 ---
 
