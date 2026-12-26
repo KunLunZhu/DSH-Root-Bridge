@@ -13,12 +13,6 @@ Author: KunLunZhu (渣男) · Current version: v3.19.0
 
 > **v3.19.0 update:** fixes the “channel unavailable” case when DSH Go starts with classic proot. The module used to look for the `dev-view` directory created by the other launch mode (tawcroot/Direct), which classic proot does not create, so the worker never found DSH Go. Both modes are now recognized and the root channel lives at `/root/.dsh-root.v3` inside Ubuntu; upgrades migrate the old channel automatically. Defaults are unchanged — flash and reboot.
 
-> **v3.18.1 update:** fixes a problem that could stop DSH Go from reaching model services. After installing a large package set in root Chroot, the post-job ownership restore could fail when there were too many files, leaving `/etc/resolv.conf` owned by root so DSH Go could not read it. The restore now runs in batches; failures are logged and retried automatically; and key files such as `resolv.conf` and `hosts` are restored first, so a failed full restore no longer breaks networking immediately. Chroot teardown and app-mode jobs are also a bit faster, and each Chroot job now records phase timings. Defaults are unchanged.
-
-> **v3.18.0 update:** long jobs can now be submitted in the background: add `--detach` to `dsh-root` / `dsh-chroot` / `dsh-apply` and get a job number immediately, then check it with `dsh-root --status`. The WebUI has two new settings: a chroot timeout (default 1 hour, up to 24 hours) and a per-file write limit (default 512 MB, up to 16 GB), applied to new jobs. Auto-acceleration adds uv, bun, deno, poetry, composer, dotnet, bazel, and sbt; restricted-root chroot blocks a few more high-risk syscalls. Defaults are unchanged, so upgrading needs no configuration changes.
-
-> **v3.17.2 update:** fixes a problem that could stop DSH Go from starting. A new profile's config file contains a single `[]`; the module used to append its prompt entry after it, which broke the YAML. It now removes that line first, and profiles broken by older versions are repaired automatically. Uninstall also leaves other plugin rows that DSH added to the same insert list alone.
-
 ## What it lets you do
 
 With this module, the agent inside DSH Go can:
