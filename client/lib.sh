@@ -2,7 +2,19 @@
 # DSH Root Bridge v3 client library.
 # All jobs go through one root-side worker; never submit a second job from here.
 
-dsh_channel="${DSH_ROOT_CHANNEL:-/dev/.dsh-root.v3}"
+# The worker puts the channel under DSH Go's Ubuntu rootfs (/root/...), so
+# this path works in both tawcroot/Direct and classic proot. Keep the old
+# /dev path as a fallback for upgrades or a legacy helper installation.
+dsh_channel=${DSH_ROOT_CHANNEL:-}
+if [ -z "$dsh_channel" ]; then
+  if [ -d /root/.dsh-root.v3 ]; then
+    dsh_channel=/root/.dsh-root.v3
+  elif [ -d /dev/.dsh-root.v3 ]; then
+    dsh_channel=/dev/.dsh-root.v3
+  else
+    dsh_channel=/root/.dsh-root.v3
+  fi
+fi
 dsh_queue_root="$dsh_channel/queue"
 dsh_queue_chroot="$dsh_channel/queue-chroot"
 dsh_queue="$dsh_queue_root"

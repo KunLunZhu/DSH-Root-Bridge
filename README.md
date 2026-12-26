@@ -9,7 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#安装)
 
-作者：渣男 · 当前版本：v3.18.1
+作者：渣男 · 当前版本：v3.19.0
+
+> **v3.19.0 更新：** 修好 DSH Go 用普通 proot 启动时一直显示“通道不可用”的问题。以前模块只认另一种启动方式（tawcroot/Direct）留下的 `dev-view` 目录，普通 proot 没有这个目录，后台就一直找不到 DSH Go。现在两种启动方式都能认，root 通道统一放在 Ubuntu 的 `/root/.dsh-root.v3`；老版本升级会自动搬旧通道。默认设置没改，刷入重启即可。
 
 > **v3.18.1 更新：** 修好一个会让 DSH Go 连不上模型的问题：在 root Chroot 里装了很多包后，收尾恢复文件归属时可能因为文件太多失败，`/etc/resolv.conf` 留成 root 的，DSH Go 读不了。现在改成分批恢复；失败会进日志并自动重试；还会先恢复 `resolv.conf`、`hosts` 这些关键文件，万一全量恢复出问题也不会马上断网。顺带让 Chroot 收尾和 App 模式快了一点，每个 Chroot 任务也会记录分段耗时。默认设置没改，直接升级即可。
 
@@ -37,13 +39,13 @@
 - **重活自动加速**：装包、编译、跑测试自动走 chroot 快车道；普通命令、交互终端、管道输入继续留在 proot。两边共用同一套 Ubuntu 目录，加速不可用时会退回 proot，不影响正常使用。App 进程晚于 worker 启动也会补齐附加组，chroot 里能正常访问 `/sdcard`。
 - **出错看得见，事后查得到**：命令自己打印的错误输出现在会正常显示，也会进异常日志；每次 root、加速、文件事务任务都会留下审计摘要，日志可以筛选、搜索、复制，还能选开防篡改链。链校验会检查缺链记录、锚点丢失和开头被截断。
 - **后台安静，还会自己恢复**：没任务时用事件唤醒，不空转轮询；这台手机上空闲 60 秒只消耗约 5 个 CPU tick（单核约 0.08%）。任务运行期间也尽量走 shell 内建等待/计时，每 100ms 只用一次 `stat` 检查 stdout/stderr 上限，不再每轮 fork `sleep`/`date`。状态目录丢了会重建，队列子目录缺了会自动补齐，日志和备份都有保留上限。
-- **换环境也找得到路**：自动探测只认受信任的 DSH Go 包名，别的应用仿造目录不会被当成 DSH Go；应用目录、Ubuntu rootfs、busybox 都能自动找，也能在 `config/` 里手动指定。提示词会装进所有 DSH profile，新建 profile 也会自动补上。
+- **换环境也找得到路**：自动探测只认受信任的 DSH Go 包名，别的应用仿造目录不会被当成 DSH Go；应用目录、Ubuntu rootfs、busybox 都能自动找，也能在 `config/` 里手动指定。DSH Go 用 tawcroot 还是普通 proot 启动都能认，root 通道固定放在 Ubuntu 的 `/root/.dsh-root.v3`。提示词会装进所有 DSH profile，新建 profile 也会自动补上。
 - **网页控制台，说人话**：状态、设置、日志、维护、关于五个页面；每个状态和设置旁边都有小问号说明。可以测试 root 通道、重启后台、复制诊断、撤销暂存、回滚改动；不用记一堆术语。
 - **本机运行，不偷偷联网**：模块脚本不联网，也不会自己升级；更新只在页面里提示，由你去 SukiSU 确认。
 
 ## 安装
 
-1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.18.1.zip`
+1. 在 [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest) 下载 `DSH-Root-Bridge-v3.19.0.zip`
 2. 在 KernelSU / SukiSU 里刷入
 3. 重启手机
 4. 启动或重启 DSH Go
@@ -113,7 +115,7 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 ### 工作方式
 
 - `service.sh` 拉起一个 supervisor（用 `supervisor.lock` 保证唯一），里面的 `watchdog.sh` 再用 `worker.lock` 守住**唯一一个** `dsh-rootd.sh`；任务按 root、文件事务、chroot 的顺序从队列里取，一次只执行一个。
-- 队列在 app 私有目录的 `.dsh-root.v3/` 下，`queue/` 和 `queue-chroot/` 只表示优先级；worker 用 `inotifyd` + FIFO 事件唤醒，空闲时不做高频轮询。
+- 队列在 DSH Go 应用私有目录的 Ubuntu rootfs 里（宿主 `files/runtime/rootfs/root/.dsh-root.v3`，Ubuntu 环境内是 `/root/.dsh-root.v3`）；`queue/` 和 `queue-chroot/` 只表示优先级，worker 用 `inotifyd` + FIFO 事件唤醒，空闲时不做高频轮询。
 - 文件事务由 `bin/dsh-txn` 执行：先备份原文件并记录哈希、权限、属主、SELinux 上下文和 xattr，写临时文件后再原子替换；回滚前会确认目标还是本次事务写入的内容，别人改过就拒绝覆盖。worker 启动会把停在 `prepared` 的事务按目标哈希对账（已写入就补记已提交、未写入就记未执行、其他情况保留备份并记冲突），WebUI 在事务运行时会阻止重启后台。
 - 只读分区走 Overlay 暂存：`dsh-apply stage` 把文件放进状态目录的 `overlay/files/` 并写入 `manifest`；`post-fs-data.sh` 开机挂载前先写 `pending`，`boot-confirm.sh` 等待 `sys.boot_completed=1`，超过 600 秒没确认或中途重启，下次会自动停用整批。
 - chroot 任务由 `chroot-run.sh` 在私有 mount namespace 里执行，再由模块自带的 `bin/dsh-chroot-helper` 进入 rootfs 并降权：app 模式降为 App UID 并保留附加组，能拿到 App 的 SELinux 域时切到 App 域（切不了会自动退回，退出后仍补文件上下文）；root 模式只保留 chown/dac_override/fowner/fsetid/setgid/setuid 等装包需要的能力，用 seccomp 禁止 ptrace、userfaultfd、bpf、perf_event_open、keyctl、io_uring、open_by_handle_at、unshare、setns 等操作，不挂宿主 `/proc`、`/sys`、`/sdcard`；root 模式退出后恢复文件属主和 SELinux 上下文。降权前不再执行 rootfs 里的 setpriv/env/readlink。
@@ -131,8 +133,9 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 
 路径探测顺序：
 
-- DSH Go 应用目录：`DSH_ROOT_APP_DATA` > `config/app-data-dir` > `config/app-package` > 自动扫描 `/data/user/0/*/files/runtime`（只认受信任包名；要求同时有 `rootfs` 和 `dev-view`，且只有一个受信任候选；其他应用的目录会被忽略）
-- dev-view：`DSH_ROOT_APPDIR` > `config/dev-view-dir` > 应用目录推导
+- DSH Go 应用目录：`DSH_ROOT_APP_DATA` > `config/app-data-dir` > `config/app-package` > 自动扫描 `/data/user/0/*/files/runtime`（只认受信任包名；要求 `rootfs` 和 `rootfs/root` 存在；tawcroot/Direct 模式有 `dev-view`，经典 proot 模式没有，两种都支持；只有一个受信任候选才会自动采用；其他应用的目录会被忽略）
+- dev-view：`DSH_ROOT_APPDIR` > `config/dev-view-dir` > 应用目录推导；这是旧版通道位置，只在升级时用来迁移旧通道
+- 通道：固定在 `$ROOTFS/root/.dsh-root.v3`，Ubuntu 环境里是 `/root/.dsh-root.v3`；升级时如果旧 dev-view 通道还在而新通道还没有，worker 会自动搬过去
 - rootfs：`DSH_ROOT_ROOTFS` > `config/rootfs-dir` > 应用目录推导
 - busybox：`DSH_ROOT_BUSYBOX` > `config/busybox` > 常见 root 管理器路径 > `command -v busybox`
 
@@ -140,7 +143,7 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 
 | 文件 | 作用 |
 | --- | --- |
-| `app-package` / `app-data-dir` / `dev-view-dir` / `rootfs-dir` | 手动指定 DSH Go 包名或路径（改过包名的版本用） |
+| `app-package` / `app-data-dir` / `rootfs-dir` | 手动指定 DSH Go 包名或路径（改过包名的版本用）；旧的 `dev-view-dir` 只在迁移旧通道时参考 |
 | `busybox` | 手动指定 busybox 路径 |
 | `accel` | `0` 关闭自动加速，缺省或 `1` 开启 |
 | `txn-keep` / `done-keep` / `done-max-mb` | 事务备份条数、任务记录条数和占用上限 |
@@ -155,7 +158,7 @@ dsh-chroot 'make -j8'            # 手动走 chroot
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `DSH_ROOT_APP_DATA` | 自动探测 | DSH Go 应用数据目录 |
-| `DSH_ROOT_APPDIR` | 自动探测 | DSH Go 的 `dev-view` 目录 |
+| `DSH_ROOT_APPDIR` | 自动探测 | 旧版 DSH Go 的 `dev-view` 目录（仅迁移旧通道，可省略） |
 | `DSH_ROOT_ROOTFS` | 自动探测 | Ubuntu rootfs 目录 |
 | `DSH_ROOT_BUSYBOX` | 自动探测 | busybox 路径 |
 | `DSH_ROOT_MAX_OUTPUT_BYTES` | `8388608` | 每个输出流上限（8 MiB） |

@@ -14,19 +14,27 @@ fi
 if [ -L "$STATEDIR/channel" ]; then
   CHAN=$(readlink -f "$STATEDIR/channel" 2>/dev/null) || CHAN=""
 fi
-if [ -z "$ROOTFS" ] || [ -z "$CHAN" ]; then
-  if [ -r "$MODDIR/lib/paths.sh" ]; then
-    . "$MODDIR/lib/paths.sh"
-  fi
-  if command -v dsh_runtime_paths >/dev/null 2>&1 && dsh_runtime_paths; then
-    [ -n "$ROOTFS" ] || ROOTFS=$DSH_ROOTFS
-    [ -n "$CHAN" ] || CHAN="$DSH_APPDIR/$CHAN_NAME"
-  fi
+if [ -r "$MODDIR/lib/paths.sh" ]; then
+  . "$MODDIR/lib/paths.sh"
+fi
+if command -v dsh_runtime_paths >/dev/null 2>&1 && dsh_runtime_paths; then
+  [ -n "$ROOTFS" ] || ROOTFS=$DSH_ROOTFS
+fi
+CHAN_CANON=""
+if [ -n "$ROOTFS" ]; then
+  CHAN_CANON="$ROOTFS/root/$CHAN_NAME"
+fi
+[ -n "$CHAN" ] || CHAN=$CHAN_CANON
+CHAN_LEGACY=""
+if [ -n "${DSH_APPDIR:-}" ] && [ "$DSH_APPDIR/$CHAN_NAME" != "$CHAN" ]; then
+  CHAN_LEGACY="$DSH_APPDIR/$CHAN_NAME"
 fi
 ROOTFS_OK=0
 CHAN_OK=0
 [ -n "$ROOTFS" ] && ROOTFS_OK=1
 [ -n "$CHAN" ] && CHAN_OK=1
+[ -n "$CHAN_CANON" ] && CHAN_OK=1
+[ -n "$CHAN_LEGACY" ] && CHAN_OK=1
 ROOTFS_CTX=""
 if [ "$ROOTFS_OK" = 1 ] && [ -d "$ROOTFS/usr/local/bin" ]; then
   ctx_line=$(/system/bin/ls -Zd "$ROOTFS/usr/local/bin" 2>/dev/null)
@@ -120,9 +128,19 @@ sleep 1
 
 # The app-private channel holds job scripts, captured environment variables,
 # and command output. Remove it with the module; transaction backups under
-# STATEDIR are intentionally kept for recovery.
+# STATEDIR are intentionally kept for recovery. Clean both the canonical
+# rootfs channel and any legacy dev-view channel from before the upgrade.
+remove_channel_dir() {
+  rcd_path=$1
+  [ -n "$rcd_path" ] || return 0
+  case "$rcd_path" in /*) ;; *) return 0 ;; esac
+  [ "${rcd_path##*/}" = "$CHAN_NAME" ] || return 0
+  rm -rf "$rcd_path" 2>/dev/null
+}
 if [ "$CHAN_OK" = 1 ]; then
-  rm -rf "$CHAN" 2>/dev/null
+  remove_channel_dir "$CHAN"
+  remove_channel_dir "$CHAN_CANON"
+  remove_channel_dir "$CHAN_LEGACY"
 fi
 
 # Remove the managed instruction block so a leftover note does not claim

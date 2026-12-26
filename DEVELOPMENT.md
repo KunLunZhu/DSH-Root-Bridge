@@ -238,10 +238,12 @@ WebUI 的 shell 命令遵守以下规则：
   漏洞边界。通道目录在 app 私有目录、0700，只有 App UID 和 root 可访问；提交来源
   `source` 是自报字段。
 - **自动探测只认身份**：`lib/paths.sh` 自动探测只接受 `DSH_TRUSTED_APP_PACKAGES`
-  里的 DSH Go 包名；同时有 `rootfs` 和 `dev-view` 只是必要条件，不是身份证明。
-  其他应用在自己的 `files/runtime` 下伪造这两个目录会被忽略，worker 不会把通道
+  里的 DSH Go 包名；`rootfs` 和 `rootfs/root` 存在只是可用性检查，不是身份证明。
+  其他应用在自己的 `files/runtime` 下伪造目录会被忽略，worker 不会把通道
   chown 给未受信任的 UID。改包名的版本必须显式配置 `config/app-package` 或
-  `config/app-data-dir`。
+  `config/app-data-dir`。DSH Go 有两种运行模式：tawcroot/Direct 会创建
+  `runtime/dev-view`，经典 proot 没有；两种模式都必须支持，不能把 `dev-view`
+  当成候选的必要条件。
 - **输入校验**：worker 执行前检查 job 文件不是符号链接、类型正确；脚本 ≤ 1 MiB、
   env ≤ 1 MiB、元数据 ≤ 64 KiB、txn payload ≤ 128 MiB（`DSH_ROOT_*_MAX_BYTES`
   可调），超限按无效任务拒绝。worker 重启恢复时也先校验排队任务，再清理所有
@@ -298,12 +300,17 @@ WebUI 的 shell 命令遵守以下规则：
   `/data/adb/ksu/bin/busybox`。路径统一走 `lib/paths.sh`；身份识别的唯一例外是
   `lib/paths.sh` 里的 `DSH_TRUSTED_APP_PACKAGES` 受信任包名清单：
   - DSH Go 应用目录：`DSH_ROOT_APP_DATA` > `config/app-data-dir` >
-    `config/app-package` > 自动扫描 `/data/user/0/*/files/runtime`（要求同时有
-    `rootfs` 和 `dev-view`，且包名在受信任清单里；只有一个受信任候选才会自动采用）。
+    `config/app-package` > 自动扫描 `/data/user/0/*/files/runtime`（要求 `rootfs`
+    和 `rootfs/root` 存在，且包名在受信任清单里；只有一个受信任候选才会自动采用）。
     其他应用的目录直接忽略，不算候选；多个受信任候选时必须配置，不能随便挑一个。
+    tawcroot/Direct 模式有 `runtime/dev-view`，经典 proot 模式没有；两种都必须兼容。
     新增官方 DSH Go 包名时更新这个清单；改过包名的版本走 `config/app-package`。
-  - dev-view：`DSH_ROOT_APPDIR` > `config/dev-view-dir` > 应用目录推导。
+  - dev-view：`DSH_ROOT_APPDIR` > `config/dev-view-dir` > 应用目录推导；
+    只用于定位旧版通道并在升级时迁移，不再是候选的必要条件。
   - rootfs：`DSH_ROOT_ROOTFS` > `config/rootfs-dir` > 应用目录推导。
+  - 通道：固定放在 `$ROOTFS/root/.dsh-root.v3`（Ubuntu 环境内
+    `/root/.dsh-root.v3`），两种模式都看得见；旧版 dev-view 通道在新通道不存在时
+    由 `migrate_legacy_channel` 整体搬过去，两边都有时不覆盖、不删旧目录。
   - busybox：`DSH_ROOT_BUSYBOX` > `config/busybox` > 常见 root 管理器路径 >
     `command -v busybox`。
 - worker 启动时解析路径；找不到候选时每 2 秒重试并写一条日志，不静默空转。
@@ -427,6 +434,7 @@ cat /data/local/tmp/dsh-idle-check.out
 - 事件唤醒 helper 启停、加速入口按条件安装、主循环不再 0.1 秒轮询（`worker-idle-wake.test.js`）
 - 维护签名快路径、rootfs 指纹、job 输入校验/大小限制/一次批量 stat、队列优先级、chroot root 白名单（含 4096 字节边界及启用标记）、重启恢复不跟随控制文件符号链接、audit-pending 补审计（`worker-units.test.js`，mksh）
 - DSH Go 应用目录/busybox 探测、配置和环境变量覆盖、状态路径别名、多 profile 提示词注入（`path-discovery.test.js`）
+- 普通 proot 无 `dev-view` 时的通道位置、旧 dev-view 通道迁移、客户端新旧路径兼容（`channel-path.test.js`）
 - 提示词插件动态读取 prompt.txt、文件更新后无需重新加载（`prompt-plugin.test.js`）
 - 审计 hash 链、校验命令、篡改或状态锚点不一致检测（`audit-chain.test.js`）
 - 版本号在所有运行时/文档位置一致及 `set-version.js`（`version-consistency.test.js`）

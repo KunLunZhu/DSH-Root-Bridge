@@ -9,7 +9,9 @@
 [![Downloads](https://img.shields.io/github/downloads/KunLunZhu/DSH-Root-Bridge/total?style=flat-square&color=2bb8e6)](https://github.com/KunLunZhu/DSH-Root-Bridge/releases)
 [![Platform](https://img.shields.io/badge/platform-KernelSU%20%2F%20SukiSU-6d5dfc?style=flat-square)](#installation)
 
-Author: KunLunZhu (渣男) · Current version: v3.18.1
+Author: KunLunZhu (渣男) · Current version: v3.19.0
+
+> **v3.19.0 update:** fixes the “channel unavailable” case when DSH Go starts with classic proot. The module used to look for the `dev-view` directory created by the other launch mode (tawcroot/Direct), which classic proot does not create, so the worker never found DSH Go. Both modes are now recognized and the root channel lives at `/root/.dsh-root.v3` inside Ubuntu; upgrades migrate the old channel automatically. Defaults are unchanged — flash and reboot.
 
 > **v3.18.1 update:** fixes a problem that could stop DSH Go from reaching model services. After installing a large package set in root Chroot, the post-job ownership restore could fail when there were too many files, leaving `/etc/resolv.conf` owned by root so DSH Go could not read it. The restore now runs in batches; failures are logged and retried automatically; and key files such as `resolv.conf` and `hosts` are restored first, so a failed full restore no longer breaks networking immediately. Chroot teardown and app-mode jobs are also a bit faster, and each Chroot job now records phase timings. Defaults are unchanged.
 
@@ -37,13 +39,13 @@ In one sentence: it gives the agent a **root operator that queues work, keeps a 
 - **Heavy work gets a fast lane**: package installs, builds, and tests automatically use chroot; ordinary commands, interactive terminals, and piped input stay on proot. Both share the same Ubuntu tree, and if chroot is unavailable the command falls back to proot without breaking normal use. Supplementary groups are rediscovered if the App starts after the worker, so `/sdcard` works in chroot.
 - **Visible errors and history**: error output written by a command is now shown and recorded in the error log. Every root, chroot, and file-transaction job leaves an audit summary; logs can be filtered, searched, and copied, and an optional hash chain is available. Verification now catches missing chain fields, a missing anchor, and truncated chain starts.
 - **Quiet background that recovers**: an idle worker sleeps on events instead of polling; on this phone, 60 idle seconds used about 5 CPU ticks (about 0.08% of one core). While a job runs, the monitor uses shell built-ins for waiting/timing and one `stat` per 100ms for both stdout/stderr caps instead of forking `sleep`/`date` every tick. A missing state directory or channel subdirectory is rebuilt, and logs, backups, and job records have retention limits.
-- **Finds its way in a new environment**: auto-detection only trusts known DSH Go package names, so another app cannot impersonate DSH Go by faking directories. The app data directory, Ubuntu rootfs, and busybox are auto-detected and can be configured under `config/`. The prompt is installed in every DSH profile, including profiles created later.
+- **Finds its way in a new environment**: auto-detection only trusts known DSH Go package names, so another app cannot impersonate DSH Go by faking directories. The app data directory, Ubuntu rootfs, and busybox are auto-detected and can be configured under `config/`. DSH Go is recognized whether it starts in tawcroot or classic proot, and the root channel lives at `/root/.dsh-root.v3` inside Ubuntu. The prompt is installed in every DSH profile, including profiles created later.
 - **A plain-language web console**: Status, Settings, Logs, Maintenance, and About pages, with a small question-mark help button for each status and setting. Test the root bridge, restart the service, copy diagnostics, undo a staged file, or roll back a change without learning jargon.
 - **Local first, nothing sneaky**: module scripts do not access the network and never self-upgrade. Updates are only suggested in the UI and are applied by you in SukiSU.
 
 ## Installation
 
-1. Download `DSH-Root-Bridge-v3.18.1.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
+1. Download `DSH-Root-Bridge-v3.19.0.zip` from [Releases](https://github.com/KunLunZhu/DSH-Root-Bridge/releases/latest)
 2. Flash it in KernelSU / SukiSU
 3. Reboot the phone
 4. Start or restart DSH Go
@@ -113,7 +115,7 @@ If it saves you some trouble, a Star is welcome; you can also scan the QR code u
 ### How it works
 
 - `service.sh` starts one supervisor held by `supervisor.lock`; inside it, `watchdog.sh` uses `worker.lock` to keep exactly one `dsh-rootd.sh` running. Jobs are taken from the root, file-transaction, and chroot queues one at a time.
-- The queue lives in the app-private `.dsh-root.v3/` directory; `queue/` and `queue-chroot/` only set priority. The worker wakes on `inotifyd` events plus a FIFO and does not poll at high frequency while idle.
+- The queue lives in DSH Go's app-private Ubuntu rootfs (host `files/runtime/rootfs/root/.dsh-root.v3`, guest `/root/.dsh-root.v3`); `queue/` and `queue-chroot/` only set priority. The worker wakes on `inotifyd` events plus a FIFO and does not poll at high frequency while idle.
 - File transactions are handled by `bin/dsh-txn`: the original is backed up with hash, mode, owner, SELinux context, and xattrs; new content is written to a temporary file and atomically renamed; rollback refuses to overwrite a target that changed after the transaction. Startup reconciles `prepared` transactions (new target → committed, old target → aborted, otherwise conflict with backup kept); a running transaction blocks WebUI restart.
 - Read-only partitions use staged Overlay files: `dsh-apply stage` writes `overlay/files/` and the `manifest`; `post-fs-data.sh` writes `pending` before mounting, `boot-confirm.sh` waits for `sys.boot_completed=1`, and an unconfirmed or interrupted boot disables the whole batch next time.
 - Chroot jobs run under `chroot-run.sh` in a private mount namespace, then enter the rootfs through the module-owned `bin/dsh-chroot-helper`, which drops privileges first: app mode becomes the App UID and keeps supplementary groups, and switches to the App's SELinux domain when available (it falls back automatically and still restores file contexts afterwards); root mode keeps only package-management capabilities (chown/dac_override/fowner/fsetid/setgid/setuid), blocks ptrace, userfaultfd, bpf, perf_event_open, keyctl, io_uring, open_by_handle_at, unshare, and setns with seccomp, and does not mount the host `/proc`, `/sys`, or `/sdcard`; root mode restores ownership and SELinux contexts afterwards. No rootfs `setpriv`, `env`, or `readlink` runs before the drop.
@@ -131,8 +133,9 @@ The module keeps three stable aliases in its state directory; the WebUI and scri
 
 Path resolution order:
 
-- DSH Go app data: `DSH_ROOT_APP_DATA` > `config/app-data-dir` > `config/app-package` > auto-scan `/data/user/0/*/files/runtime` (trusted package names only; requires both `rootfs` and `dev-view`, and exactly one trusted candidate; directories from other apps are ignored)
-- dev-view: `DSH_ROOT_APPDIR` > `config/dev-view-dir` > derived from app data
+- DSH Go app data: `DSH_ROOT_APP_DATA` > `config/app-data-dir` > `config/app-package` > auto-scan `/data/user/0/*/files/runtime` (trusted package names only; requires `rootfs` and `rootfs/root`; tawcroot/Direct mode has `dev-view`, classic proot mode does not, and both are supported; exactly one trusted candidate is auto-selected; directories from other apps are ignored)
+- dev-view: `DSH_ROOT_APPDIR` > `config/dev-view-dir` > derived from app data; this is the legacy channel location, consulted only to migrate an old channel during upgrades
+- channel: fixed at `$ROOTFS/root/.dsh-root.v3` (guest `/root/.dsh-root.v3`); if a legacy dev-view channel exists and the new one does not, the worker moves it over on upgrade
 - rootfs: `DSH_ROOT_ROOTFS` > `config/rootfs-dir` > derived from app data
 - busybox: `DSH_ROOT_BUSYBOX` > `config/busybox` > common root-manager paths > `command -v busybox`
 
@@ -140,7 +143,7 @@ Common configuration under `/data/adb/dsh-ksu-bridge/config/`:
 
 | File | Purpose |
 | --- | --- |
-| `app-package` / `app-data-dir` / `dev-view-dir` / `rootfs-dir` | Manual DSH Go package name or paths (for renamed builds) |
+| `app-package` / `app-data-dir` / `rootfs-dir` | Manual DSH Go package name or paths (for renamed builds); legacy `dev-view-dir` is only consulted when migrating an old channel |
 | `busybox` | Manual busybox path |
 | `accel` | `0` disables auto-acceleration; missing or `1` enables it |
 | `txn-keep` / `done-keep` / `done-max-mb` | Transaction backup count, task-record count and size limits |
@@ -155,7 +158,7 @@ Environment: `DSH_ROOT_TIMEOUT` (one-off root timeout override; defaults to the 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DSH_ROOT_APP_DATA` | auto-detected | DSH Go app data directory |
-| `DSH_ROOT_APPDIR` | auto-detected | DSH Go `dev-view` directory |
+| `DSH_ROOT_APPDIR` | auto-detected | Legacy DSH Go `dev-view` directory (migration only; may be omitted) |
 | `DSH_ROOT_ROOTFS` | auto-detected | Ubuntu rootfs directory |
 | `DSH_ROOT_BUSYBOX` | auto-detected | busybox path |
 | `DSH_ROOT_MAX_OUTPUT_BYTES` | `8388608` | Per-stream output cap (8 MiB) |

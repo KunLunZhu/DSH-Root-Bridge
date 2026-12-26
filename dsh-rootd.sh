@@ -117,7 +117,8 @@ close_lock_fds supervisor
 # Resolve DSH Go app data and busybox paths. The package name is not hardcoded:
 # a unique /data/user/0/*/files/runtime candidate is used automatically, and
 # config/app-package, config/app-data-dir, config/dev-view-dir and
-# config/rootfs-dir override detection when needed.
+# config/rootfs-dir override detection when needed. The channel lives under
+# the Ubuntu rootfs so it works with both tawcroot/Direct and classic proot.
 paths_wait_logged=0
 while ! dsh_runtime_paths; do
   if [ "$paths_wait_logged" -eq 0 ]; then
@@ -126,9 +127,12 @@ while ! dsh_runtime_paths; do
   fi
   sleep 2
 done
-APPDIR=$DSH_APPDIR
 ROOTFS=$DSH_ROOTFS
-CHAN="$APPDIR/$CHAN_NAME"
+CHAN="$ROOTFS/root/$CHAN_NAME"
+LEGACY_CHAN=""
+if [ -n "$DSH_APPDIR" ] && [ "$DSH_APPDIR/$CHAN_NAME" != "$CHAN" ]; then
+  LEGACY_CHAN="$DSH_APPDIR/$CHAN_NAME"
+fi
 QUEUE_ROOT="$CHAN/queue"
 QUEUE_CHROOT="$CHAN/queue-chroot"
 RUNNING="$CHAN/running"

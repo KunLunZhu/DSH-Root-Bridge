@@ -7,7 +7,13 @@
 set -u
 
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
-CHAN=${DSH_ROOT_CHANNEL:-/dev/.dsh-root.v3}
+if [ -n "${DSH_ROOT_CHANNEL:-}" ]; then
+  CHAN=$DSH_ROOT_CHANNEL
+elif [ -d /root/.dsh-root.v3 ]; then
+  CHAN=/root/.dsh-root.v3
+else
+  CHAN=/dev/.dsh-root.v3
+fi
 ANDROID_CHAN=/data/adb/dsh-ksu-bridge/channel
 WORKER_MATCH='/data/adb/modules/dsh-ksu-bridge/dsh-rootd.sh'
 TMP=$(mktemp -d)

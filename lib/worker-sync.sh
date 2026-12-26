@@ -81,7 +81,7 @@ install_prompt_plugin() {
   chown "$APP_UID:$APP_UID" "$ppp_dir" 2>/dev/null
   chcon_rootfs_paths "$ppp_dir"
   if [ "$ppp_force" = "1" ] || [ ! -f "$ppp_file" ] || \
-     ! grep -F -q 'dsh-root-bridge:v3.18.1:prompt' "$ppp_file" 2>/dev/null; then
+     ! grep -F -q 'dsh-root-bridge:v3.19.0:prompt' "$ppp_file" 2>/dev/null; then
     cp "$ppp_src" "$ppp_file.new.$$" 2>/dev/null &&
       chmod 0644 "$ppp_file.new.$$" &&
       chown "$APP_UID:$APP_UID" "$ppp_file.new.$$" 2>/dev/null &&
@@ -272,22 +272,41 @@ remove_agents_note() {
   return 0
 }
 
+migrate_legacy_channel() {
+  # Older module versions put the channel in DSH Go's dev-view directory
+  # (tawcroot/Direct mode). The channel now lives under the Ubuntu rootfs so it
+  # works in both tawcroot and classic proot. Move the old queue across on the
+  # first start after upgrading; never overwrite an existing new channel.
+  mlc_legacy=${LEGACY_CHAN:-}
+  [ -n "$mlc_legacy" ] || return 0
+  [ "$mlc_legacy" != "$CHAN" ] || return 0
+  [ -d "$mlc_legacy" ] || return 0
+  [ ! -e "$CHAN" ] && [ ! -L "$CHAN" ] || return 0
+  if mv "$mlc_legacy" "$CHAN" 2>/dev/null; then
+    log_msg "migrated legacy channel to $CHAN"
+  else
+    log_msg "could not migrate legacy channel: $mlc_legacy"
+  fi
+  return 0
+}
+
 setup_channel() {
-  while [ ! -d "$APPDIR" ]; do
+  while [ ! -d "$ROOTFS/root" ]; do
     sleep 2
   done
 
-  APP_UID=$(stat -c %u "$APPDIR" 2>/dev/null)
+  APP_UID=$(stat -c %u "$ROOTFS/root" 2>/dev/null)
   case "$APP_UID" in
     ''|*[!0-9]*) APP_UID=10337 ;;
   esac
-  APP_GID=$(stat -c %g "$APPDIR" 2>/dev/null)
+  APP_GID=$(stat -c %g "$ROOTFS/root" 2>/dev/null)
   case "$APP_GID" in
     ''|*[!0-9]*) APP_GID=$APP_UID ;;
   esac
   refresh_app_groups
   detect_rootfs_context
 
+  migrate_legacy_channel
   mkdir -p "$CHAN" "$QUEUE_ROOT" "$QUEUE_CHROOT" "$RUNNING" "$DONE" 2>/dev/null
   chown "$APP_UID:$APP_GID" "$CHAN" "$QUEUE_ROOT" "$QUEUE_CHROOT" 2>/dev/null
   chmod 0700 "$CHAN" "$QUEUE_ROOT" "$QUEUE_CHROOT" 2>/dev/null

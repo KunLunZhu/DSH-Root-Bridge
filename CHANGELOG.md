@@ -1,5 +1,27 @@
 # 更新日志
 
+## v3.19.0 — 普通 proot 启动也能连上 root 通道
+
+这一版修的是“模块后台明明在跑，网页却一直显示通道不可用”的问题，默认设置和用法都没变。
+
+### 🧭 为什么会这样
+
+DSH Go 有两种启动方式：一种会生成 `dev-view` 目录（tawcroot/Direct），另一种是普通 proot，不生成这个目录。模块以前只认带 `dev-view` 的 DSH Go，所以普通 proot 下它一直说找不到 DSH Go 应用数据，通道也建不出来。
+
+### 🛠️ 这次改了什么
+
+- 不再要求 `dev-view`：只要能找到官方 DSH Go 和它的 Ubuntu rootfs（`rootfs/root`）就认，两种启动方式都能用。
+- root 通道统一放到 DSH Go 的 Ubuntu 里 `/root/.dsh-root.v3`（宿主是 `files/runtime/rootfs/root/.dsh-root.v3`），这样 tawcroot 和普通 proot 都能看到同一个位置。
+- 老版本升级时，原来的 `.dsh-root.v3` 通道会自动搬到新位置；两边都有时不会覆盖、不会删旧的。
+- 客户端默认走新路径，找不到时还能回退 `/dev/.dsh-root.v3`；卸载会把新、旧通道都清掉。
+- 自动探测还是只认受信任的 DSH Go 包名，别的 App 伪造目录不会被选中。
+- 找不到 DSH Go 时的日志写得更明白，会提示需要 `rootfs/root`。
+
+### ✅ 验证
+
+- 本地 25 组回归测试全过，新增了“普通 proot 没有 `dev-view`”的识别测试和旧通道迁移测试。
+- 普通 proot 场景这次发布前没有在真机上复测；如果升级后仍显示通道不可用，请打开模块 WebUI → 日志，把 `worker.log` 的最后几行发给我。
+
 ## v3.18.1 — 修好 Chroot 收尾，装大包不再把 DNS 搞坏
 
 这一版是修 bug 和提速，不改默认设置；升级后不用改配置。
